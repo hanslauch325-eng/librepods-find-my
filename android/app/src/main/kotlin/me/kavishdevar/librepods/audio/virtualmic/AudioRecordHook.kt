@@ -299,7 +299,7 @@ class AudioRecordHook(private val module: XposedModule) {
     }
 
     private fun requestCommunicationRouteDemand(source: String) {
-        if (!isEnabled() || communicationRouteDemandSent) return
+        if (!spoofEnabled() || communicationRouteDemandSent) return
         communicationRouteDemandSent = true
         log(Log.INFO, "intercepted $source; requesting AACP call audio")
         sendDemand(true)
@@ -480,7 +480,7 @@ class AudioRecordHook(private val module: XposedModule) {
             )
             module.hook(setCommunicationDevice).intercept { chain ->
                 val requested = chain.args.firstOrNull() as? AudioDeviceInfo
-                if (requested?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && isEnabled()) {
+                if (requested?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO && spoofEnabled()) {
                     requestCommunicationRouteDemand("setCommunicationDevice(BLUETOOTH_SCO)")
                     true
                 } else {
@@ -500,7 +500,7 @@ class AudioRecordHook(private val module: XposedModule) {
         try {
             val startSco = AudioManager::class.java.getDeclaredMethod("startBluetoothSco")
             module.hook(startSco).intercept { chain ->
-                if (isEnabled()) {
+                if (spoofEnabled()) {
                     requestCommunicationRouteDemand("startBluetoothSco")
                     null
                 } else {
@@ -514,7 +514,7 @@ class AudioRecordHook(private val module: XposedModule) {
         try {
             val startVirtualCall = AudioManager::class.java.getDeclaredMethod("startBluetoothScoVirtualCall")
             module.hook(startVirtualCall).intercept { chain ->
-                if (isEnabled()) {
+                if (spoofEnabled()) {
                     requestCommunicationRouteDemand("startBluetoothScoVirtualCall")
                     null
                 } else {
@@ -543,7 +543,7 @@ class AudioRecordHook(private val module: XposedModule) {
             )
             module.hook(setScoOn).intercept { chain ->
                 val enabled = chain.args.firstOrNull() as? Boolean ?: false
-                if (enabled && isEnabled()) {
+                if (enabled && spoofEnabled()) {
                     requestCommunicationRouteDemand("setBluetoothScoOn(true)")
                     null
                 } else {

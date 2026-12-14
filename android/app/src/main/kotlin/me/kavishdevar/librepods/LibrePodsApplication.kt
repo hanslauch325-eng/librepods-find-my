@@ -25,6 +25,7 @@ import me.kavishdevar.librepods.repository.AppleRepository
 import me.kavishdevar.librepods.repository.HeartRateRepository
 import me.kavishdevar.librepods.repository.RecordingRepository
 import me.kavishdevar.librepods.repository.WidgetConfigRepository
+import me.kavishdevar.librepods.workout.WorkoutManager
 import me.kavishdevar.librepods.services.LibrePodsAccessibilityService
 import me.kavishdevar.librepods.utils.XposedServiceHolder
 import me.kavishdevar.librepods.utils.XposedState
@@ -39,6 +40,12 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
 
     val recordingRepository by lazy { RecordingRepository(applicationContext) }
     val heartRateRepository by lazy { HeartRateRepository(database.heartRateDao()) }
+
+    /**
+     * Laufendes Herzfrequenz-Workout. Singleton, damit Service (Messung + Notification)
+     * und UI (Workout-Screen) denselben Zustand sehen.
+     */
+    val workoutManager by lazy { WorkoutManager() }
 
     val healthConnectClient: HealthConnectClient? by lazy {
         val status = HealthConnectClient.getSdkStatus(this)

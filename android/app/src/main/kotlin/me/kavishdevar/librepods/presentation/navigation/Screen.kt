@@ -112,6 +112,11 @@ sealed interface Screen: NavKey {
     }
 
     @Serializable
+    data class Workout(
+        override val macAddress: MacAddress
+    ): DeviceScreen
+
+    @Serializable
     data class Recording(
         override val macAddress: MacAddress
     ): DeviceScreen

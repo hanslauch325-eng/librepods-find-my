@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.api.tasks.bundling.Zip
 
 val appVersionName = rootProject.extra["appVersionName"] as String
 val appVersionCode = rootProject.extra["appVersionCode"] as Int
@@ -245,5 +246,20 @@ tasks.register<Copy>("collectReleaseArtifacts") {
 
     from(layout.buildDirectory.dir("outputs/bundle/playRelease")) {
         include("*.aab")
+    }
+}
+
+val hqCellularModuleDir = rootProject.file("../magisk/hq-cellular-audio")
+tasks.register<Zip>("packageHqCellularAudioModule") {
+    description = "Builds the experimental KernelSU/Magisk privileged-audio module ZIP."
+    dependsOn("assembleFossDebug")
+    archiveFileName.set("librepods-hq-cellular-audio-${appVersionName}.zip")
+    destinationDirectory.set(layout.buildDirectory.dir("outputs/hq-cellular-module"))
+
+    from(hqCellularModuleDir) {
+        include("module.prop", "customize.sh", "system/**")
+    }
+    from(layout.buildDirectory.file("outputs/apk/foss/debug/app-foss-debug.apk")) {
+        rename { "LibrePods.apk" }
     }
 }

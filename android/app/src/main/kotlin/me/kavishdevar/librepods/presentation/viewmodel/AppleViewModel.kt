@@ -2,11 +2,13 @@ package me.kavishdevar.librepods.presentation.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs
 import me.kavishdevar.librepods.billing.BillingManager
@@ -26,6 +28,7 @@ import me.kavishdevar.librepods.repository.AppDataRepository
 import me.kavishdevar.librepods.repository.HeartRateRepository
 import me.kavishdevar.librepods.repository.RecordingRepository
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 
 data class AppleUiState(
     val state: AppleState = AppleState(),
@@ -60,6 +63,30 @@ class AppleViewModel(
 
     private val _heartRateRange = MutableStateFlow<ClosedRange<Long>?>(null)
 
+    /**
+     * Die Aufnahmen aus dem App-Verzeichnis.
+     *
+     * Bisher wurde die Liste bei jeder Recomposition direkt von der Platte gelesen
+     * (`recordingRepository.recordings()`), also auf dem Main-Thread – und sie änderte
+     * sich nie, wenn eine Aufnahme gelöscht wurde. Jetzt ein Flow, der im IO-Scope neu
+     * geladen wird.
+     */
+    private val _recordings = MutableStateFlow<List<Recording>>(emptyList())
+
+    /**
+     * Live-Verlauf der Herzfrequenz für den Graphen.
+     *
+     * Quelle ist der vom Gerät gemeldete `currentHeartRate` (ein Wert je Messung), nicht die
+     * Datenbank: so ist der Graph ohne Verzögerung aktuell. Die Liste hält die letzten
+     * [HR_WINDOW_MINUTES] Minuten und wird entprellt über den Zeitstempel dedupliziert.
+     */
+    private val _heartRateSamples = MutableStateFlow<List<HeartRateSample>>(emptyList())
+
+    private companion object {
+        private const val HR_WINDOW_MINUTES = 30
+        private const val HR_MAX_SAMPLES = 2000
+    }
+
     private val deviceDetails = combine(
         device.state,
         device.settings,
@@ -79,7 +106,9 @@ class AppleViewModel(
         deviceDetails,
         appData,
         billingManager.provider.isPremium,
-    ) { (state, settings, metadata), (appState, appSettings), isPremium ->
+        _recordings,
+        _heartRateSamples,
+    ) { (state, settings, metadata), (appState, appSettings), isPremium, recordings, heartRateSamples ->
         val pref = XposedRemotePrefProvider.create()
         AppleUiState(
             state = state,
@@ -99,7 +128,9 @@ class AppleViewModel(
                 false
             ),
             appState = appState,
-            appSettings = appSettings
+            appSettings = appSettings,
+            recordings = recordings,
+            heartRateSamples = heartRateSamples
         )
     }.stateIn(
         viewModelScope,
@@ -115,8 +146,43 @@ class AppleViewModel(
         )
     )
 
+    init {
+        refreshRecordings()
+
+        viewModelScope.launch {
+            device.state.collect { state ->
+                val sample = state.currentHeartRate ?: return@collect
+
+                _heartRateSamples.update { current ->
+                    if (current.any { it.timestamp == sample.timestamp }) {
+                        current
+                    } else {
+                        val cutoff = sample.timestamp - HR_WINDOW_MINUTES.minutes
+                        (current + sample)
+                            .filter { it.timestamp >= cutoff }
+                            .takeLast(HR_MAX_SAMPLES)
+                    }
+                }
+            }
+        }
+    }
+
     fun disconnect() = device.disconnect()
-    fun recordings(): List<Recording> = recordingRepository.recordings()
+
+    /** Lädt die Aufnahmen neu (nach dem Aufnehmen oder Löschen). */
+    fun refreshRecordings() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _recordings.value = recordingRepository.recordings()
+        }
+    }
+
+    /** Löscht eine Aufnahme und aktualisiert die Liste. */
+    fun deleteRecording(recording: Recording) {
+        viewModelScope.launch(Dispatchers.IO) {
+            recordingRepository.delete(recording)
+            _recordings.value = recordingRepository.recordings()
+        }
+    }
 
     fun updateSettings(transform: (AppleSettings) -> AppleSettings) = device.updateSettings(transform)
 

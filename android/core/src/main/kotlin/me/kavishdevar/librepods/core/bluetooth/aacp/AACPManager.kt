@@ -1482,6 +1482,9 @@ class AACPManager(private val device: AppleDevice) {
         val EAR_AXIS_MIRRORED: FloatArray = HeadFrame.mirrored(EAR_AXIS)
     }
     private var poseLogCount = 0
+
+    /** Dämpft die Herzfrequenz-Logs (kommt im Sekundentakt). */
+    private var hrLogCount = 0
     // HID discontinuity counter (uint8); 1 until the first recenter, as before.
     private var poseDiscontinuity = 1
     private val poseTempest = TempestRecenter()
@@ -1699,10 +1702,11 @@ class AACPManager(private val device: AppleDevice) {
                             }
                         }
 
-                        Log.i(
-                            TAG,
-                            "hr: $heartRate bpm"
-                        )
+                        // Nur gedämpft loggen: kommt im Sekundentakt und verbraucht sonst
+                        // die Log-Quote des Prozesses (echte Ereignisse fallen dann weg).
+                        if (++hrLogCount % 20 == 1) {
+                            Log.i(TAG, "hr: $heartRate bpm")
+                        }
 
                         val heartRateSample = HeartRateSample(
                             bpm = heartRate,

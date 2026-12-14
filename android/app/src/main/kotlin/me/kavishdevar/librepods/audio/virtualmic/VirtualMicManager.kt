@@ -62,7 +62,7 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
     var isStreaming: Boolean = false
         private set
 
-    /** True while the virtual AACP route is serving an active VoIP capture. */
+    /** True while AACP is serving VoIP capture. */
     private var voipRouteActive = false
 
     /** Bluetooth may recreate the ACL/AACP connection and require the mic stream to restart. */
@@ -201,7 +201,8 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
 
     private suspend fun evaluate() {
         val dev = device ?: return
-        val enabled = prefs.isAvailable() && prefs.getBoolean(VirtualMicPrefs.KEY_ENABLED, false)
+        val prefsAvailable = prefs.isAvailable()
+        val enabled = prefsAvailable && prefs.getBoolean(VirtualMicPrefs.KEY_ENABLED, false)
         val connected = dev.connectionState.value == ConnectionState.CONNECTED
 
         if (!connected) {

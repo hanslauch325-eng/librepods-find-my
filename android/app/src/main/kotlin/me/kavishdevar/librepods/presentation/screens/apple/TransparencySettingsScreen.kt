@@ -180,17 +180,38 @@ fun TransparencySettingsScreen(
             }
 
             LaunchedEffect(state.transparencyData) {
-                val parsedSettings = parseTransparencySettingsResponse(data = state.transparencyData) ?: return@LaunchedEffect
-                Log.d(TAG, "Initial transparency settings: $parsedSettings")
-                enabled.value = parsedSettings.enabled
-                amplificationSliderValue.floatValue = parsedSettings.netAmplification
-                balanceSliderValue.floatValue = parsedSettings.balance
-                toneSliderValue.floatValue = parsedSettings.leftTone
-                ambientNoiseReductionSliderValue.floatValue =
-                    parsedSettings.leftAmbientNoiseReduction
-                conversationBoostEnabled.value = parsedSettings.leftConversationBoost
-                if (!eq.value.contentEquals(parsedSettings.leftEQ)) {
-                    eq.value = parsedSettings.leftEQ.copyOf()
+                // Nur **einmal** initialisieren.
+                //
+                // `state.transparencyData` wird auch von unserem eigenen Senden gesetzt.
+                // Ein erneutes Übernehmen würde die Slider mit den gerade gesendeten Werten
+                // überschreiben – und zwar mit den beim Parsen neu berechneten
+                // (`netAmplification` = Mittelwert, `balance` = Differenz), die minimal
+                // anders sind. Das feuert den Sende-Effekt erneut, der wieder sendet … eine
+                // endlose Schleife aus ATT-Writes (ein Write pro Sekunde, siehe
+                // „settings changed“ im Log) und der Grund für die Abbrüche im 30-s-Takt.
+                if (initialized.value) return@LaunchedEffect
+
+                val parsedSettings = parseTransparencySettingsResponse(data = state.transparencyData)
+                if (parsedSettings != null) {
+                    Log.d(TAG, "Initial transparency settings: $parsedSettings")
+                    enabled.value = parsedSettings.enabled
+                    amplificationSliderValue.floatValue = parsedSettings.netAmplification
+                    balanceSliderValue.floatValue = parsedSettings.balance
+                    toneSliderValue.floatValue = parsedSettings.leftTone
+                    ambientNoiseReductionSliderValue.floatValue =
+                        parsedSettings.leftAmbientNoiseReduction
+                    conversationBoostEnabled.value = parsedSettings.leftConversationBoost
+                    if (!eq.value.contentEquals(parsedSettings.leftEQ)) {
+                        eq.value = parsedSettings.leftEQ.copyOf()
+                    }
+                } else {
+                    // Keine Geräteantwort (ATT-Kanal nicht verfügbar) – trotzdem bedienbar
+                    // bleiben: `initialized` blockiert sonst jedes Senden, und die Werte
+                    // würden nie gespeichert.
+                    Log.d(
+                        TAG,
+                        "Keine Transparency-Daten vorhanden – starte mit gespeicherten bzw. Standardwerten"
+                    )
                 }
                 initialized.value = true
             }

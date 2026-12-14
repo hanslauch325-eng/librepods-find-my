@@ -33,6 +33,15 @@ class RecordingRepository(
         )
     }
 
+    /**
+     * Löscht die WAV-Datei einer Aufnahme.
+     *
+     * @return `true`, wenn die Datei danach nicht mehr existiert – auch wenn sie schon
+     *   vorher fehlte (dann gibt es nichts zu löschen).
+     */
+    fun delete(recording: Recording): Boolean =
+        !recording.file.exists() || recording.file.delete()
+
     fun recordings(): List<Recording> =
         recordingsDir
             .listFiles { f -> f.extension == "wav" }

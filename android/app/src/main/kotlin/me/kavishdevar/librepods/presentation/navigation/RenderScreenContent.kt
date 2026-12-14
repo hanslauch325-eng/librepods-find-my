@@ -39,6 +39,7 @@ import me.kavishdevar.librepods.presentation.screens.apple.RenameScreen
 import me.kavishdevar.librepods.presentation.screens.apple.TransparencySettingsScreen
 import me.kavishdevar.librepods.presentation.screens.apple.UpdateHearingTestRoute
 import me.kavishdevar.librepods.presentation.screens.apple.VersionScreen
+import me.kavishdevar.librepods.presentation.screens.apple.WorkoutScreenRoute
 import me.kavishdevar.librepods.presentation.screens.onboarding.OnboardingScreen
 import me.kavishdevar.librepods.presentation.screens.settings.AppAccessibilitySettingsRoute
 import me.kavishdevar.librepods.presentation.screens.settings.AppSettingsScreen
@@ -458,6 +459,13 @@ fun RenderScreenContent(
             )
             HeartRateRoute(
                 viewModel = appleViewModel,
+                navigateBack = navigateBack,
+                navigateToWorkout = { navigate(Screen.Workout(screen.macAddress)) }
+            )
+        }
+
+        is Screen.Workout -> {
+            WorkoutScreenRoute(
                 navigateBack = navigateBack
             )
         }

@@ -8,17 +8,20 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
@@ -37,8 +40,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -49,6 +60,7 @@ import com.google.accompanist.permissions.rememberPermissionState
 import kotlinx.coroutines.flow.debounce
 import me.kavishdevar.librepods.R
 import me.kavishdevar.librepods.core.data.apple.BuddyState
+import me.kavishdevar.librepods.core.data.heartrate.HeartRateSample
 import me.kavishdevar.librepods.core.devices.AppleSettings
 import me.kavishdevar.librepods.presentation.components.primitives.StyledIconButton
 import me.kavishdevar.librepods.presentation.components.primitives.StyledListItem
@@ -70,7 +82,8 @@ import kotlin.time.Duration.Companion.milliseconds
 @Composable
 fun HeartRateRoute(
     viewModel: AppleViewModel,
-    navigateBack: (() -> Unit)?
+    navigateBack: (() -> Unit)?,
+    navigateToWorkout: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
@@ -80,7 +93,8 @@ fun HeartRateRoute(
         startHr = viewModel::startHr,
         stopHr = viewModel::stopHr,
         setHrRange = viewModel::setHrRange,
-        updateSettings = viewModel::updateSettings
+        updateSettings = viewModel::updateSettings,
+        navigateToWorkout = navigateToWorkout
     )
 }
 
@@ -92,6 +106,7 @@ fun HeartRateScreen(
     stopHr: () -> Unit,
     setHrRange: (ClosedRange<Long>) -> Unit,
     updateSettings: (transform: (AppleSettings) -> AppleSettings) -> Unit,
+    navigateToWorkout: () -> Unit = {},
 ) {
     val design = LocalDesign.current
 
@@ -181,7 +196,9 @@ fun HeartRateScreen(
                         )
                     }
 
-                    BuddyState.ACTIVE -> {
+                    BuddyState.ACTIVE -> Column(
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
                         StyledListItem(
                             onClick = null,
                             content = {
@@ -265,9 +282,45 @@ fun HeartRateScreen(
                             },
                             orientation = StyledListItemOrientation.Vertical
                         )
+
+                        HeartRateGraph(
+                            samples = uiState.heartRateSamples,
+                            alertThreshold = if (settings.hrmAlertEnabled) {
+                                settings.hrmAlertThreshold
+                            } else {
+                                null
+                            }
+                        )
                     }
                 }
             }
+
+            // Einstieg in den Workout-Modus (eigener Screen mit Session-Graph und Zonen).
+            StyledListItem(
+                contentText = stringResource(R.string.workout),
+                onClick = navigateToWorkout,
+                supportingText = stringResource(R.string.workout_description),
+                leadingContent = {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(
+                                MaterialTheme.colorScheme.surfaceContainerLow,
+                                MaterialShapes.SoftBurst.normalized()
+                                    .toShape()
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = LocalIcons.current.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                },
+                orientation = StyledListItemOrientation.Vertical
+            )
 
             AnimatedVisibility(visible = !healthPermissions.status.isGranted) {
                 StyledListItem(
@@ -296,6 +349,17 @@ fun HeartRateScreen(
                     orientation = StyledListItemOrientation.Vertical
                 )
             }
+
+            StyledToggle(
+                label = stringResource(R.string.hrm_auto_start),
+                description = stringResource(R.string.hrm_auto_start_description),
+                checked = settings.hrmAutoStart,
+                onCheckedChange = { enabled ->
+                    updateSettings {
+                        it.copy(hrmAutoStart = enabled)
+                    }
+                },
+            )
 
             StyledToggle(
                 label = stringResource(R.string.heart_rate_alert),
@@ -350,18 +414,236 @@ fun HeartRateScreen(
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
 
-            // TODO: graph or something
-//            Column(
-//                modifier = Modifier
-//                    .fillMaxWidth()
-//                    .heightIn(min = 350.dp)
-//                    .background(
-//                        MaterialTheme.colorScheme.surfaceContainerHigh,
-//                        RoundedCornerShape(28.dp)
-//                    )
-//            ) { }
-
             Spacer(modifier = Modifier.height(bottomPadding))
+        }
+    }
+}
+
+/**
+ * Live-Graph der Herzfrequenz.
+ *
+ * Zeichnet die Messungen der letzten [WINDOW_MS] ms (die neueste am rechten Rand) und
+ * skaliert die Y-Achse auf den sichtbaren Wertebereich (mindestens 20 bpm Spannweite,
+ * damit ein ruhiger Puls keine übertriebenen Ausschläge zeigt).
+ *
+ * Die Daten kommen aus [AppleUiState.heartRateSamples], also aus den echten Messungen des
+ * Geräts – kein Polling, keine zusätzliche Last, wenn die Messung aus ist.
+ */
+@Composable
+private fun HeartRateGraph(
+    samples: List<HeartRateSample>,
+    modifier: Modifier = Modifier,
+    alertThreshold: Int? = null
+) {
+    val maxWindowMs = 5 * 60_000L
+
+    val newestMs = samples.lastOrNull()?.timestamp?.toEpochMilliseconds() ?: 0L
+
+    // Solange weniger als 5 Minuten Daten vorliegen, auf den vorhandenen Zeitraum zoomen –
+    // sonst klebt der Graph beim Start als kurzer Strich am rechten Rand. Mindestens 30 s,
+    // damit zwei Messungen nicht zu einer senkrechten Linie werden.
+    val spanMs = samples.firstOrNull()
+        ?.let { newestMs - it.timestamp.toEpochMilliseconds() }
+        ?.let { if (it >= maxWindowMs) maxWindowMs else it.coerceAtLeast(30_000L) }
+        ?: maxWindowMs
+
+    val visible = remember(samples) {
+        samples.filter { newestMs - it.timestamp.toEpochMilliseconds() <= spanMs }
+    }
+
+    val windowTitle = when {
+        spanMs >= maxWindowMs -> stringResource(R.string.hr_graph_title)
+        spanMs < 60_000L -> stringResource(R.string.hr_graph_span_seconds, (spanMs / 1000L).toInt())
+        else -> stringResource(R.string.hr_graph_span_minutes, (spanMs / 60_000L).toInt())
+    }
+
+    val lineColor = MaterialTheme.colorScheme.primary
+    val fillColor = lineColor.copy(alpha = 0.16f)
+    val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+    val cautionColor = MaterialTheme.colorScheme.error
+    val labelColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(color = labelColor)
+    val textMeasurer = rememberTextMeasurer()
+
+    // Y-Achse in festen 10er-Schritten. Standardfenster ist 50–100 bpm; passen die Werte
+    // nicht hinein, scrollt das Fenster mit (feste Höhe von 50 bpm). Erst wenn die Werte
+    // weiter auseinanderliegen als 50 bpm, wächst die Achse. Begrenzt auf 30–200 bpm.
+    val minBpm = visible.minOfOrNull { it.bpm } ?: 0
+    val maxBpm = visible.maxOfOrNull { it.bpm } ?: 0
+
+    val dataLow = (minBpm / 10) * 10
+    val dataHigh = ((maxBpm + 9) / 10) * 10
+
+    var axisLow = 50
+    var axisHigh = 100
+
+    if (dataHigh - dataLow <= 50) {
+        // Fenster der Breite 50 bpm so verschieben, dass alle Werte hineinpassen.
+        when {
+            dataHigh > axisHigh -> {
+                axisHigh = dataHigh
+                axisLow = dataHigh - 50
+            }
+
+            dataLow < axisLow -> {
+                axisLow = dataLow
+                axisHigh = dataLow + 50
+            }
+        }
+    } else {
+        axisLow = dataLow
+        axisHigh = dataHigh
+    }
+
+    axisLow = axisLow.coerceAtLeast(30)
+    axisHigh = axisHigh.coerceAtMost(200)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                MaterialTheme.colorScheme.surfaceContainerHigh,
+                RoundedCornerShape(28.dp)
+            )
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = windowTitle,
+                style = MaterialTheme.typography.labelMediumEmphasized,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+            )
+            Text(
+                text = stringResource(R.string.hr_graph_samples, visible.size),
+                style = MaterialTheme.typography.labelSmall,
+                color = labelColor
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(180.dp)
+        ) {
+            if (visible.size < 2) {
+                Text(
+                    text = stringResource(R.string.hr_graph_waiting),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = labelColor,
+                    modifier = Modifier.align(Alignment.Center),
+                    textAlign = TextAlign.Center
+                )
+            } else {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Linker Streifen für die Achsen-Beschriftung, damit sie nicht auf der Linie liegt.
+                    val gutter = 44.dp.toPx()
+                    val width = size.width
+                    val height = size.height
+                    val chartWidth = width - gutter
+                    val span = (axisHigh - axisLow).toFloat()
+
+                    fun xOf(ms: Long): Float =
+                        gutter + chartWidth * (1f - (newestMs - ms).toFloat() / spanMs)
+
+                    fun yOf(bpm: Int): Float =
+                        height * (1f - (bpm - axisLow) / span)
+
+                    // Gitter + Beschriftung in 10er-Schritten. Bei großem Bereich nur jede
+                    // zweite Linie beschriften, damit die Labels lesbar bleiben.
+                    val stepCount = (axisHigh - axisLow) / 10
+                    val labelEvery = if (stepCount > 9) 2 else 1
+
+                    var stepIndex = 0
+                    for (value in axisLow..axisHigh step 10) {
+                        val y = yOf(value)
+
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(gutter, y),
+                            end = Offset(width, y),
+                            strokeWidth = 1.dp.toPx()
+                        )
+
+                        if (stepIndex % labelEvery == 0) {
+                            val label = textMeasurer.measure(
+                                text = value.toString(),
+                                style = labelStyle
+                            )
+
+                            drawText(
+                                textLayoutResult = label,
+                                color = labelColor,
+                                topLeft = Offset(
+                                    x = 0f,
+                                    y = (y - label.size.height / 2f)
+                                        .coerceIn(0f, height - label.size.height)
+                                )
+                            )
+                        }
+
+                        stepIndex++
+                    }
+
+                    // Alarmschwelle (gestrichelt), wenn sie im sichtbaren Bereich liegt
+                    if (alertThreshold != null && alertThreshold in axisLow..axisHigh) {
+                        val y = yOf(alertThreshold)
+                        drawLine(
+                            color = cautionColor.copy(alpha = 0.6f),
+                            start = Offset(0f, y),
+                            end = Offset(width, y),
+                            strokeWidth = 1.5.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 14f))
+                        )
+                    }
+
+                    val line = Path()
+                    val area = Path()
+
+                    visible.forEachIndexed { index, sample ->
+                        val x = xOf(sample.timestamp.toEpochMilliseconds())
+                        val y = yOf(sample.bpm)
+
+                        if (index == 0) {
+                            line.moveTo(x, y)
+                            area.moveTo(x, height)
+                            area.lineTo(x, y)
+                        } else {
+                            line.lineTo(x, y)
+                            area.lineTo(x, y)
+                        }
+                    }
+
+                    val last = visible.last()
+                    val lastX = xOf(last.timestamp.toEpochMilliseconds())
+                    val lastY = yOf(last.bpm)
+
+                    area.lineTo(lastX, height)
+                    area.close()
+
+                    drawPath(area, fillColor)
+                    drawPath(
+                        path = line,
+                        color = lineColor,
+                        style = Stroke(
+                            width = 2.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                    drawCircle(
+                        color = lineColor,
+                        radius = 4.dp.toPx(),
+                        center = Offset(lastX, lastY)
+                    )
+                }
+
+            }
         }
     }
 }

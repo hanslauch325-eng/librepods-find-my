@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.os.Build
+import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +71,17 @@ class AppleDevice(
     override val connectionNumber = _connectionNumber.asStateFlow()
 
     fun loadInitialState(state: AppleState, settings: AppleSettings, metadata: AppleMetadata) {
-        _state.value = state
+        // Loud Sound Reduction und Transparency liegen auf der ATT-Ebene und tauchen im
+        // `AppleCache` nicht auf. Der zuletzt vom Nutzer gesetzte Wunschzustand kommt
+        // deshalb aus den Settings, sonst zeigt die App nach jedem Start „aus“.
+        val restoredTransparency = runCatching {
+            Base64.decode(settings.transparencyCustomization, Base64.NO_WRAP)
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: state.transparencyData
+
+        _state.value = state.copy(
+            loudSoundReductionEnabled = settings.loudSoundReductionEnabled,
+            transparencyData = restoredTransparency
+        )
         _settings.value = settings
         _metadata.value = metadata
     }
@@ -143,15 +154,42 @@ class AppleDevice(
             ConnectionState.CONNECTING
         }
 
+        att.resetForReconnect()
         val success = aacp.connect() // && att.connect()
 
-        CoroutineScope(Dispatchers.IO).launch {
-            _state.update {
-                it.copy(
-                    loudSoundReductionEnabled = readATTCharacteristic(ATTHandle.LOUD_SOUND_REDUCTION)?.getOrNull(0)?.toInt() == 1,
-                    transparencyData = readATTCharacteristic(ATTHandle.TRANSPARENCY)?: byteArrayOf(),
-                    hearingAidData = readATTCharacteristic(ATTHandle.HEARING_AID)?: byteArrayOf()
-                )
+        // Bewusst **keine** ATT-Reads mehr beim Verbinden.
+        //
+        // Jeder ATT-Request öffnet einen eigenen L2CAP-Kanal auf PSM 31. Auf diesem
+        // Telefon lässt sich der Kanal nicht aufbauen (Fluoride: "Rcvd conn req for
+        // unknown PSM: 31"); der Socket hängt bis zum Timeout im Stack und die AirPods
+        // trennen daraufhin die komplette ACL-Verbindung – A2DP und HFP inklusive.
+        // Die App hat danach sofort neu verbunden, was denselben Zyklus erneut
+        // ausgelöst hat (Abbrüche im 11–31-Sekunden-Takt).
+        //
+        // Gelesen wird beim Verbinden nichts mehr (das kostete die Verbindung). Die zuletzt
+        // vom Nutzer gesetzten Wünsche für Loud Sound Reduction und Transparency werden
+        // nach dem Verbinden erneut geschrieben – aber **nur**, wenn der ATT-Kanal auf
+        // diesem Gerät nachweislich funktioniert (`att.hasEverSucceeded`). Sonst kostet
+        // jeder Versuch die Verbindung, weil die AirPods die komplette ACL trennen, sobald
+        // der Kanalaufbau scheitert. Die Einstellungen selbst bleiben davon unberührt:
+        // sie liegen in den Settings und werden beim nächsten erfolgreichen Kontakt
+        // bzw. bei jeder Änderung durch den Nutzer übertragen.
+        if (success && att.hasEverSucceeded) {
+            CoroutineScope(Dispatchers.IO).launch {
+                delay(1500.milliseconds)
+                if (connectionState.value != ConnectionState.CONNECTED) return@launch
+
+                val settings = _settings.value
+                if (settings.loudSoundReductionEnabled) {
+                    writeATTCharacteristic(ATTHandle.LOUD_SOUND_REDUCTION, byteArrayOf(0x01))
+                }
+
+                val transparency = runCatching {
+                    Base64.decode(settings.transparencyCustomization, Base64.NO_WRAP)
+                }.getOrNull()
+                if (transparency != null && transparency.isNotEmpty()) {
+                    writeATTCharacteristic(ATTHandle.TRANSPARENCY, transparency)
+                }
             }
         }
 
@@ -197,15 +235,32 @@ class AppleDevice(
     fun setControlCommand(identifier: ControlCommandIdentifier, value: Boolean): Boolean = aacp.sendControlCommand(identifier.value, value)
 
     suspend fun writeATTCharacteristic(handle: ATTHandle, value: ByteArray): Boolean {
-        val success = att.writeCharacteristic(handle, value)
-        if (success) {
-            when (handle) {
-                ATTHandle.LOUD_SOUND_REDUCTION -> _state.update { it.copy(loudSoundReductionEnabled = value.getOrNull(0)?.toInt() == 1) }
-                ATTHandle.TRANSPARENCY -> _state.update { it.copy(transparencyData = value) }
-                ATTHandle.HEARING_AID -> _state.update { it.copy(hearingAidData = value) }
+        // Wunschzustand **vor** dem ATT-Schreibvorgang übernehmen und merken.
+        //
+        // Der ATT-Kanal (PSM 31) lässt sich auf manchen Geräten gar nicht aufbauen. Ein
+        // erfolgreicher Write darf deshalb keine Voraussetzung dafür sein, dass die
+        // Einstellung erhalten bleibt: sie wird beim nächsten Verbinden erneut übertragen,
+        // und die Screens initialisieren sich daraus statt auf den Gerätewert zu warten.
+        when (handle) {
+            ATTHandle.LOUD_SOUND_REDUCTION -> {
+                val enabled = value.getOrNull(0)?.toInt() == 1
+                _state.update { it.copy(loudSoundReductionEnabled = enabled) }
+                updateSettings { it.copy(loudSoundReductionEnabled = enabled) }
             }
+
+            ATTHandle.TRANSPARENCY -> {
+                // Gleiches Layout wie die Geräteantwort (siehe parseTransparencySettingsResponse),
+                // daher kann der Screen die Bytes direkt wieder einlesen.
+                _state.update { it.copy(transparencyData = value) }
+                updateSettings {
+                    it.copy(transparencyCustomization = Base64.encodeToString(value, Base64.NO_WRAP))
+                }
+            }
+
+            ATTHandle.HEARING_AID -> _state.update { it.copy(hearingAidData = value) }
         }
-        return success
+
+        return att.writeCharacteristic(handle, value)
     }
 
     // can't use att notifications; keeping ATT connected causes airpods to disconnect every few seconds for some reason

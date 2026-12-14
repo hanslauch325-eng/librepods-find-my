@@ -41,6 +41,9 @@ fun AudioSettings(
     conversationAwarenessChecked: Boolean,
     onConversationAwarenessCheckedChange: (Boolean) -> Unit,
 
+    conversationAwarenessPauseMusic: Boolean,
+    onConversationAwarenessPauseMusicChange: (Boolean) -> Unit,
+
     loudSoundReductionChecked: Boolean,
     onLoudSoundReductionCheckedChange: (Boolean) -> Unit,
 
@@ -68,6 +71,16 @@ fun AudioSettings(
                     checked = conversationAwarenessChecked,
                     onCheckedChange = onConversationAwarenessCheckedChange,
                     enabled = isPremium,
+                )
+
+                // Unteroption: Nur sinnvoll, wenn Conversation Awareness selbst an ist.
+                styledToggle(
+                    label = "Pause media during conversations",
+                    description = "Stops playback as soon as Conversation Awareness detects " +
+                        "you talking, and resumes it when the conversation ends.",
+                    checked = conversationAwarenessPauseMusic,
+                    onCheckedChange = onConversationAwarenessPauseMusicChange,
+                    enabled = isPremium && conversationAwarenessChecked,
                 )
             }
 

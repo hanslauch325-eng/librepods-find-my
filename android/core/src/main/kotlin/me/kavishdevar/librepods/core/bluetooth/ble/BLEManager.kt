@@ -84,6 +84,24 @@ class BLEManager(
 
         /** Vom Controller gemeldeter „RSSI nicht verfügbar“-Wert. */
         private const val RSSI_UNAVAILABLE = 127
+
+        /**
+         * Nach dieser Zeit ohne Advertisement gilt der Deckel als geschlossen.
+         *
+         * Beim Zuklappen senden die AirPods in aller Regel kein Abschluss-Paket mehr, sie
+         * schlafen sofort ein. Ohne diesen Reset blieb `caseLidOpen` dauerhaft auf `true`
+         * stehen; weil Service und UI nur auf den Wechsel `false -> true` reagieren, fehlte
+         * beim nächsten Öffnen der Zustandswechsel und die Karte erschien nicht.
+         *
+         * 3 s: die Advertisements laufen bei offenem Deckel mit ~1–2 Hz (auch während einer
+         * bestehenden Classic-Verbindung), es entsteht also keine Lücke, solange der Deckel
+         * offen ist. Kurz genug, dass ein schnelles Zu/auf nicht in das alte Zeitfenster
+         * des vorherigen Öffnens fällt.
+         */
+        private const val CASE_LID_STALE_MS = 3_000L
+
+        /** Mindestabstand zwischen zwei Neustarts des Scans durch den Watchdog. */
+        private const val SCAN_RESTART_MIN_INTERVAL_MS = 10_000L
     }
 
     /**
@@ -129,12 +147,25 @@ class BLEManager(
 
     private var flushJob: Job? = null
 
+    /** Läuft der Scan gerade? Der Watchdog startet ihn sonst neu. */
+    @Volatile
+    private var scanRunning = false
+
+    /** `true` zwischen [stop] und dem nächsten [start]. */
+    @Volatile
+    private var stopped = false
+
+    /** Zeitpunkt des letzten Startversuchs, für die Drosselung des Watchdogs. */
+    private var lastScanStartAt = 0L
+
     private val lastSeenMap = mutableMapOf<MacAddress, Long>()
     private var connectionTimeoutJob: Job? = null
 
     init {
         startTimeoutChecker()
         startUnpairedStalenessChecker()
+        startCaseLidStalenessChecker()
+        startScanWatchdog()
     }
 
     /**
@@ -152,6 +183,63 @@ class BLEManager(
                     Log.i(TAG, "ungekoppelte AirPods nicht mehr in Reichweite – Zustand zurücksetzen")
                     _unpairedAirPods.value = null
                 }
+            }
+        }
+    }
+
+    /**
+     * Setzt [AppleState.caseLidOpen] zurück, sobald keine Advertisements mehr ankommen.
+     *
+     * Das ist die Gegenrichtung zum Öffnen: der Deckel-Zustand wird ausschließlich aus den
+     * Advertisements abgeleitet, und das Ausbleiben von Paketen war bisher kein Ereignis.
+     * Dadurch blieb der zuletzt gesehene Zustand (meist „offen“, weil das Zuklappen kein
+     * Paket mehr erzeugt) stehen und der nächste Deckelwechsel wurde nicht erkannt.
+     */
+    private fun startCaseLidStalenessChecker() {
+        scope.launch {
+            while (isActive) {
+                delay(1.seconds)
+                val now = System.currentTimeMillis()
+
+                getDevices().values.forEach { device ->
+                    val appleDevice = device as? AppleDevice ?: return@forEach
+                    if (!appleDevice.state.value.caseLidOpen) return@forEach
+
+                    val lastSeen = lastSeenMap[appleDevice.macAddress] ?: 0L
+                    if (lastSeen == 0L || now - lastSeen <= CASE_LID_STALE_MS) return@forEach
+
+                    Log.i(
+                        TAG,
+                        "keine Advertisements mehr – Deckel gilt als geschlossen " +
+                            "(${appleDevice.macAddress.toRedactedString()})"
+                    )
+                    appleDevice.updateState { it.copy(caseLidOpen = false) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Startet den Scan neu, wenn er nicht (mehr) läuft.
+     *
+     * `startScan()` kann fehlschlagen – Bluetooth war beim Start aus, der Controller hat
+     * „too frequently“ geantwortet oder das System hat den Scan im Hintergrund beendet.
+     * Bisher wurde das einmalig geloggt und der Scan blieb bis zum nächsten
+     * Einstellungswechsel tot; dann erscheint die Proximity-Karte überhaupt nicht mehr.
+     */
+    private fun startScanWatchdog() {
+        scope.launch {
+            while (isActive) {
+                delay(5.seconds)
+
+                if (scanRunning || stopped) continue
+                if (bluetoothAdapter?.isEnabled != true) continue
+                if (SystemClock.elapsedRealtime() - lastScanStartAt < SCAN_RESTART_MIN_INTERVAL_MS) {
+                    continue
+                }
+
+                Log.i(TAG, "BLE-Scan läuft nicht – Neustart")
+                start()
             }
         }
     }
@@ -195,8 +283,12 @@ class BLEManager(
     }
 
     fun start() {
+        stopped = false
+        lastScanStartAt = SystemClock.elapsedRealtime()
+
         val bleScanner = bluetoothAdapter?.bluetoothLeScanner
         if (bleScanner == null) {
+            scanRunning = false
             Log.w(TAG, "error starting BLE scanner: not available")
             return
         }
@@ -243,8 +335,10 @@ class BLEManager(
                 scanSettings,
                 scanCallback
             )
+            scanRunning = true
             Log.i(TAG, "started BLE scan: mode=${scanMode}, delay=${reportDelay}")
         } catch (e: Exception) {
+            scanRunning = false
             if (e.message?.contains("too frequently") == true) {
                 scope.launch {
                     delay(5.seconds)
@@ -268,6 +362,8 @@ class BLEManager(
     }
 
     fun stop() {
+        stopped = true
+        scanRunning = false
         flushJob?.cancel()
         connectionTimeoutJob?.cancel()
         val bleScanner = bluetoothAdapter?.bluetoothLeScanner ?: return
@@ -515,8 +611,13 @@ class BLEManager(
             }
         }
 
-        val caseCanBeOpen = (!isLeftInEar || !isRightInEar) && batteries.any { it.status == BatteryStatus.CHARGING || it.status == BatteryStatus.OPTIMIZED_CHARGING }
-        val lidOpen = ((lid shr 3) and 0x01) == 0 && caseCanBeOpen
+        // Der Deckel-Bit im Advertisement ist die primäre Quelle. Zusätzlich musste früher
+        // ein Bauteil „lädt“ melden (caseCanBeOpen) – ist der Case leer oder sind die Buds
+        // voll, bleibt das Flag aus und die Karte erschien nicht, obwohl der Deckel offen
+        // war. Es genügt, dass mindestens ein Bud nicht im Ohr ist: dann ist der Deckel
+        // wirklich offen und die Advertisements kommen aus dem Case.
+        val lidBitOpen = ((lid shr 3) and 0x01) == 0
+        val lidOpen = lidBitOpen && (!isLeftInEar || !isRightInEar)
 
         val device = (getDevices()[publicMac] as? AppleDevice)
 
