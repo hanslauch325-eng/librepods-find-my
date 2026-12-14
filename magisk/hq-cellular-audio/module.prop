@@ -1,0 +1,6 @@
+id=librepods_hq_cellular_audio
+name=LibrePods HQ Cellular Audio
+version=0.1.0
+versionCode=1
+author=LibrePods
+description=Systemless priv-app overlay for experimental cellular call audio

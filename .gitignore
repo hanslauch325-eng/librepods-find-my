@@ -5,3 +5,6 @@
 *.iml
 local.properties
 .artifacts/
+
+# Bluetooth-/Find-My-Captures: mehrere GB, keine Quelle
+*.jsonl
