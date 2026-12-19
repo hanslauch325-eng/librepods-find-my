@@ -3,6 +3,8 @@ package me.kavishdevar.librepods
 import android.app.Application
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
+import android.os.Handler
+import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -17,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import me.kavishdevar.librepods.billing.BillingManager
 import me.kavishdevar.librepods.billing.BillingProviderFactory
 import me.kavishdevar.librepods.core.utils.GestureFeedback
+import me.kavishdevar.librepods.findmy.macadi.MacAdiService
 import me.kavishdevar.librepods.database.LibrePodsDatabase
 import me.kavishdevar.librepods.presentation.overlays.IslandWindow
 import me.kavishdevar.librepods.presentation.overlays.ProximityCardWindow
@@ -65,6 +68,27 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
+        // **Der emulierte Mac laeuft in einem eigenen Prozess (`:macadi`) - und dort wird
+        // nichts davon gebraucht.** Datenbank, Billing, Xposed-Anbindung und die
+        // Overlay-Fenster kosten Sekunden beim Start; in einem Prozess, der nur einen
+        // Service hostet, ist das nicht nur unnoetig, sondern schaedlich: der
+        // Prozessmanager des Herstellers raeumt einen so teuren Start wieder ab
+        // (beobachtet auf ColorOS: der Prozess starb 478 ms nach dem Binden, ohne Fehler).
+        if (isMacAdiProcess()) {
+            super<Application>.onCreate()
+            return
+        }
+
+        // Skriptbarer Trigger fuer den Geraetetest: liegt files/findmy/autotest, laeuft der
+        // Anisette-Test einmal und schreibt seinen Bericht ins Log. Damit braucht die Iteration
+        // keinen UI-Klick (und keine Koordinaten, die sich mit dem Layout verschieben).
+        //
+        // **Nicht direkt hier.** Der Test oeffnet CPython und bindet den :macadi-Prozess; im
+        // Startfenster von `onCreate` fuehrt das zu "start timeout" (Android killt den Prozess,
+        // wenn `bindApplication` laenger als ~10 s braucht). Deshalb verzögert ueber den
+        // Main-Looper, wenn der Start durch ist.
+        Handler(Looper.getMainLooper()).postDelayed({ maybeRunAnisetteSelfTest() }, 5_000L)
+
         instance = this
         System.loadLibrary("hiddenapi")
 
@@ -106,6 +130,23 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
         super<Application>.onCreate()
 
     }
+
+    private fun maybeRunAnisetteSelfTest() {
+        val marker = java.io.File(filesDir, "findmy/autotest")
+        if (!marker.isFile) return
+        marker.delete()
+        Thread {
+            runCatching {
+                me.kavishdevar.librepods.findmy.macadi.MacAdiAnisetteTest.run(this)
+            }.onFailure {
+                Log.e("LibrePodsAutotest", "anisette test failed", it)
+            }
+        }.start()
+    }
+
+    /** Laeuft dieser Prozess nur fuer den emulierten Mac? */
+    private fun isMacAdiProcess(): Boolean =
+        Application.getProcessName()?.endsWith(MacAdiService.PROCESS_SUFFIX) == true
 
     override fun onResume(owner: LifecycleOwner) {
         BillingManager.provider.queryPurchases()

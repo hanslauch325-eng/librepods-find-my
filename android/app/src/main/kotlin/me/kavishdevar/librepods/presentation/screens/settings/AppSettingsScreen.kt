@@ -41,12 +41,16 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +69,8 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.chrisbanes.haze.HazeInput
 import me.kavishdevar.librepods.BuildConfig
 import me.kavishdevar.librepods.R
-import me.kavishdevar.librepods.presentation.components.apple.FindMyEnrollmentCard
+// Aus der UI ausgeblendet, Code bleibt: CaseSoundTestCard, FindMyEnrollmentCard, FindMyKeyTestCard
+import me.kavishdevar.librepods.presentation.components.apple.FindMyGateway
 import me.kavishdevar.librepods.presentation.components.common.AppInfoCard
 import me.kavishdevar.librepods.presentation.components.common.DeviceInfoCard
 import me.kavishdevar.librepods.presentation.components.primitives.StyledBottomSheet
@@ -105,6 +110,10 @@ fun AppSettingsScreen(
 
     val backdrop = rememberLayerBackdrop()
 
+    // Find My: Karte oder Anmeldung - als eigenes Fenster ueber den Einstellungen, damit der
+    // Einstieg ein Eintrag bleibt und keine eigene Karte im Scrollbereich ist.
+    var showFindMy by remember { mutableStateOf(false) }
+
     val contactBottomSheet = remember { mutableStateOf(false) }
     val subjectState = remember { TextFieldState() }
     val descriptionState = remember { TextFieldState() }
@@ -115,6 +124,23 @@ fun AppSettingsScreen(
         title = stringResource(R.string.settings),
         navigateBack = navigateBack
     ) { topPadding, bottomPadding ->
+        if (showFindMy) {
+            Dialog(
+                onDismissRequest = { showFindMy = false },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    FindMyGateway(onClose = { showFindMy = false })
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -172,6 +198,17 @@ fun AppSettingsScreen(
                     )
                 }
             }
+
+            // **Find My als eigener Einstieg, ausserhalb der AirPods-Sperre.** Der Standort
+            // liegt in der Ablage, nicht im verbundenen Geraet - er muss also auch dann
+            // erreichbar sein, wenn gerade keine AirPods in Reichweite sind.
+            // Der Eintrag oeffnet das Gateway: Karte, wenn Schluessel da sind, sonst Anmeldung.
+            StyledListItem(
+                contentText = "Find My",
+                onClick = { showFindMy = true }
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
 
             if (state.state.hasConnectedToAACP) {
                 StyledListItem(
@@ -373,12 +410,22 @@ fun AppSettingsScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // WICHTIG: NICHT den Screen-Backdrop (oben via layerBackdrop(backdrop) gesetzt) durchreichen.
-            // Die Karte liegt INNERHALB dieses Layers; ihre StyledButtons rufen drawBackdrop(backdrop) auf.
-            // Wird derselbe Backdrop verwendet, enthält der Layer seine eigenen Zeichenknoten
-            // => zyklischer RenderNode => Stack-Overflow in RenderNode::prepareTreeImpl (libhwui).
-            // Deshalb bekommt die Karte einen eigenen, frischen Layer-Backdrop.
-            FindMyEnrollmentCard(backdrop = rememberLayerBackdrop())
+            // ---------------------------------------------------------------------------------
+            // **Aus der Oberflaeche ausgeblendet, Code bleibt erhalten.**
+            //
+            // Das waren die Debug-Karten dieses Projekts: Enrollment-Test, Case-Ton-Test,
+            // Key-/Anisette-Test und der iCloud-Import. Fuer die Auslieferung hat nichts davon
+            // einen Platz in den Einstellungen; die Logik bleibt aber im Baum, damit spaetere
+            // Tests sie weiter benutzen koennen (Case-Ton, Anisette-Nachweise, Enrollment).
+            //
+            // Der Import lebt jetzt im Find-My-Gateway: sichtbar nur, solange keine Schluessel
+            // in der Ablage liegen.
+            //
+            // FindMyEnrollmentCard(backdrop = rememberLayerBackdrop())
+            // CaseSoundTestCard(backdrop = rememberLayerBackdrop())
+            // FindMyKeyTestCard(backdrop = rememberLayerBackdrop())
+            // FindMyLoginCard(backdrop = rememberLayerBackdrop())
+            // ---------------------------------------------------------------------------------
 
             Spacer(modifier = Modifier.height(bottomPadding))
 

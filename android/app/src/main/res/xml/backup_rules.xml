@@ -1,13 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older that API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+   Auto-Backup-Regeln für Android bis API 30 (`android:fullBackupContent`).
+   Ab API 31 gilt zusätzlich data_extraction_rules.xml – beide Dateien müssen dasselbe
+   ausschließen, sonst greift der Schutz nur auf der einen Gerätehälfte.
+
+   Siehe https://developer.android.com/guide/topics/data/autobackup
 -->
 <full-backup-content>
     <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+        Der emulierte Mac: CoreADI, identity.json und store/ unter filesDir/findmy/adi/.
+
+        **Warum das ausgeschlossen sein muss.** Apple provisioniert eine Device-ID genau
+        einmal; ein zweiter Versuch antwortet mit HTTP 433 / -29002. Ein Restore auf einem
+        neuen Gerät würde den Zustand mitbringen, das neue Gerät aber eine *andere* Maschine
+        sein lassen (Host-UUID, Emulator-Instanz) – der Store gehört dann zu einer Identität,
+        die dieses Gerät nicht mehr ist. Der Nutzer bekommt einen neuen Eintrag in seiner
+        Geräteliste, den er nicht zuordnen kann, und die alte Sitzung ist tot.
+
+        Eine Neuprovisionierung ist billig (ein Klick, ein Download); ein duplizierter
+        Zustand ist es nicht. Deshalb: nicht mitsichern.
+    -->
+    <!-- `findmy` als Ganzes: darunter liegen `adi/` (provisionierte Geraeteidentitaet) und
+         `secrets/` (verschluesselte Beacon-Schluessel). Beide gehoeren nicht in ein Backup -
+         die Identitaet nicht, weil Apple sie nur einmal vergibt, und die Schluessel nicht, weil
+         der Keystore-Schluessel das Geraet nie verlaesst und die Datei anderswo wertlos ist. -->
+    <exclude
+        domain="file"
+        path="findmy" />
 </full-backup-content>

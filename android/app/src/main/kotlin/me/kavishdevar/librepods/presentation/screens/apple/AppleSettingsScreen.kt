@@ -283,6 +283,7 @@ fun AppleSettingsScreen(
                 )
             }
 
+
             val hasHearingAidCapability = baseCapabilities.contains(BaseCapability.HEARING_AID)
             val hasPPECapability = baseCapabilities.contains(BaseCapability.PPE)
 

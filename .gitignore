@@ -8,3 +8,6 @@ local.properties
 
 # Bluetooth-/Find-My-Captures: mehrere GB, keine Quelle
 *.jsonl
+
+# Local-only owner LTK provisioning helper; never commit
+local/extract_random_owner_ltk.ps1

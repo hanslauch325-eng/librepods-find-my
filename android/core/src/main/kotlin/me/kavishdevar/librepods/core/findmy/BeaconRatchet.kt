@@ -24,14 +24,19 @@ import java.security.MessageDigest
  * ```text
  * SKᵢ = X9.63-KDF(SKᵢ₋₁, "update")                     32 Byte
  * uᵢ,vᵢ = X9.63-KDF(SKᵢ, "diversify")                  72 Byte, je 36
- * dᵢ  = (uᵢ·d₀ + vᵢ) mod n                             P-224
+ * uᵢ' = (uᵢ mod (n-1)) + 1                            Reduktion auf 1..n-1
+ * vᵢ' = (vᵢ mod (n-1)) + 1
+ * dᵢ  = (uᵢ'·d₀ + vᵢ') mod n                           P-224
  * Pᵢ  = dᵢ · G
- * id  = SHA256(Pᵢ.X ‖ Pᵢ.Y)                           56 Byte ohne 04-Präfix
+ * id  = SHA256(Pᵢ.X)                                 32 Byte (Input: 28 Byte advKey)
  * ```
  *
- * Der letzte Schritt ist der wichtige: der Hash läuft über den **unkomprimierten** Punkt.
- * Aus dem 28-Byte-Beacon auf der Luft lässt er sich nicht bilden, der volle Punkt ist nötig.
- * Deshalb beginnt alles bei `d₀`/`SK₀` und nicht beim empfangenen Beacon.
+ * Beide Details sind zwingend: die 36-Byte-Diversifier sind **länger als n**, ohne die
+ * Reduktion auf `1..n-1` verschiebt sich jeder abgeleitete Schlüssel, und der Such-Hash
+ * läuft ausschließlich über die 28 Byte der X-Koordinate (nicht über `X‖Y`).
+ *
+ * Aus dem 28-Byte-Beacon auf der Luft lässt sich der Hash nicht bilden – deshalb beginnt
+ * alles bei `d₀`/`SK₀` und nicht beim empfangenen Beacon.
  */
 object BeaconRatchet {
 
@@ -43,6 +48,12 @@ object BeaconRatchet {
     private val N = BigInteger("FFFFFFFFFFFFFFFFFFFFFFFFFFFF16A2E0B8F03E13DD29455C5C2A3D", 16)
 
     private const val COORD_BYTES = 28
+
+    /** Länge des 28-Byte-Advertisement-Keys (= X-Koordinate des rotierten Punktes). */
+    const val ADV_KEY_BYTES = 28
+
+    /** Länge des Such-Hashes: **volle** 32 Byte SHA-256, Base64 dann 44 Zeichen. */
+    const val ID_HASH_BYTES = 32
 
     init {
         check(isOnCurve(GX to GY)) { "NIST-P-224-Generator liegt nicht auf der Kurve" }
@@ -57,7 +68,9 @@ object BeaconRatchet {
     data class DerivedKey(
         val index: Int,
         val privateKeyD: ByteArray,
-        val idHash: ByteArray
+        val idHash: ByteArray,
+        /** 28-Byte-Advertisement-Key = X-Koordinate des rotierten Punktes. */
+        val advKey: ByteArray
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -78,39 +91,60 @@ object BeaconRatchet {
         material: BeaconKeyMaterial,
         fromIndex: Int,
         toIndex: Int
+    ): List<DerivedKey> = derive(material, material.sharedSecret, fromIndex, toIndex)
+
+    /**
+     * Ableitung über den **Secondary**-Ratchet (24-Stunden-Schritte).
+     *
+     * Im Separated-Modus sendet das Gerät je nach Trennungsdauer den Secondary-Key;
+     * ohne diesen Pfad matcht ein Live-Beacon nie, obwohl die Krypto stimmt.
+     */
+    fun deriveSecondaryRange(
+        material: BeaconKeyMaterial,
+        fromIndex: Int,
+        toIndex: Int
+    ): List<DerivedKey> {
+        val seed = material.secondarySharedSecret ?: return emptyList()
+        return derive(material, seed, fromIndex, toIndex)
+    }
+
+    private fun derive(
+        material: BeaconKeyMaterial,
+        seed: ByteArray,
+        fromIndex: Int,
+        toIndex: Int
     ): List<DerivedKey> {
         require(fromIndex >= 0) { "fromIndex darf nicht negativ sein" }
         require(toIndex >= fromIndex) { "toIndex muss >= fromIndex sein" }
         require(material.privateKey.size == COORD_BYTES) {
             "P-224-Privatschlüssel muss $COORD_BYTES Byte lang sein"
         }
-        require(material.sharedSecret.size == 32) {
-            "SK0 muss 32 Byte lang sein"
-        }
+        require(seed.size == 32) { "SK0 muss 32 Byte lang sein" }
 
         val d0 = BigInteger(1, material.privateKey)
         require(d0 > BigInteger.ZERO && d0 < N) {
             "P-224-Privatschlüssel muss im Bereich 1..n-1 liegen"
         }
-        var sk = material.shaSK
+        var sk = seed
         var index = 0
         val out = mutableListOf<DerivedKey>()
 
         while (index <= toIndex) {
             if (index >= fromIndex) {
                 val diversify = kdf(sk, "diversify", 72)
-                val u = BigInteger(1, diversify.copyOfRange(0, 36))
-                val v = BigInteger(1, diversify.copyOfRange(36, 72))
+                val u = reduceToScalar(diversify.copyOfRange(0, 36))
+                val v = reduceToScalar(diversify.copyOfRange(36, 72))
                 val di = u.multiply(d0).add(v).mod(N)
                 require(di != BigInteger.ZERO) { "Rotierter P-224-Schlüssel ist ungültig (dᵢ=0)" }
 
                 val point = multiply(di, GX to GY)
                 val x = toFixed(point.first)
-                val y = toFixed(point.second)
-                val hash = MessageDigest.getInstance("SHA-256")
-                    .digest(x + y)
 
-                out += DerivedKey(index, toFixed(di), hash)
+                // Input ist der 28-Byte-Advertisement-Key (X-Koordinate), Output die vollen
+                // 32 Byte SHA-256 – so macht es auch FindMy.py (digest() ohne Kürzung).
+                val hash = MessageDigest.getInstance("SHA-256").digest(x)
+
+                out += DerivedKey(index, toFixed(di), hash, x)
             }
 
             // Ein Fenster weiter: SKᵢ = KDF(SKᵢ₋₁, "update")
@@ -120,8 +154,145 @@ object BeaconRatchet {
         return out
     }
 
-    /** Bequemer Zugriff auf den Startwert, damit der Aufrufer die Byte-Arrays nicht kennt. */
-    private val BeaconKeyMaterial.shaSK: ByteArray get() = sharedSecret
+    /** Zeitraster: Primary rotiert alle 15 Minuten, Secondary alle 24 Stunden. */
+    private const val PRIMARY_STEP_MS = 15 * 60 * 1000L
+    private const val SECONDARY_STEP_MS = 24 * 60 * 60 * 1000L
+
+    /**
+     * Ein Treffer aus dem Live-Scan.
+     *
+     * @param kind welcher Ratchet getroffen hat (Primary 15 min / Secondary 24 h).
+     * @param step das Zeitfenster, das zum Beacon passt.
+     * @param delta Abweichung zum erwarteten Fenster (`step - erwartet`). Ein kleiner
+     *   Betrag bedeutet Alignment-Offset oder Uhrendrift, nicht falsche Krypto.
+     */
+    data class AdvertisementMatch(
+        val materialIndex: Int,
+        val kind: Kind,
+        val step: Int,
+        val delta: Int
+    ) {
+        enum class Kind { PRIMARY, SECONDARY }
+    }
+
+    /**
+     * Kurz-Check gegen die **BLE-MAC-Adresse** (Near-Owner-Modus).
+     *
+     * Solange das Gerät noch nicht getrennt ist, sendet es kein `12 19`, sondern das
+     * DULT-Paket (`0xFCB2`). Dort gilt: `MAC = (advKey[0] | 0xC0) ‖ advKey[1..5]`.
+     * Damit lässt sich das Ratchet live prüfen, ohne 15–30 Minuten auf den
+     * Separated-Modus zu warten.
+     */
+    fun matchMacPrefix(
+        materials: List<BeaconKeyMaterial>,
+        mac: ByteArray,
+        nowEpochMs: Long,
+        primaryWindow: Int = 24,
+        secondaryWindow: Int = 2
+    ): AdvertisementMatch? {
+        if (mac.size != 6) return null
+
+        materials.forEachIndexed { index, material ->
+            val anchor = material.ratchetAnchorEpochMs ?: return@forEachIndexed
+            val step = ((nowEpochMs - anchor) / PRIMARY_STEP_MS).toInt().coerceAtLeast(0)
+
+            deriveRange(material, (step - primaryWindow).coerceAtLeast(0), step + primaryWindow)
+                .firstOrNull { derived ->
+                    val key = derived.advKey
+                    mac[0] == ((key[0].toInt() and 0x3F) or 0xC0).toByte() &&
+                        (1..5).all { mac[it] == key[it] }
+                }?.let { hit ->
+                    return AdvertisementMatch(
+                        index,
+                        AdvertisementMatch.Kind.PRIMARY,
+                        hit.index,
+                        hit.index - step
+                    )
+                }
+
+            if (material.secondarySharedSecret != null) {
+                val day = ((nowEpochMs - anchor) / SECONDARY_STEP_MS).toInt().coerceAtLeast(0)
+                deriveSecondaryRange(
+                    material,
+                    (day - secondaryWindow).coerceAtLeast(0),
+                    day + secondaryWindow
+                ).firstOrNull { derived ->
+                    val key = derived.advKey
+                    mac[0] == ((key[0].toInt() and 0x3F) or 0xC0).toByte() &&
+                        (1..5).all { mac[it] == key[it] }
+                }?.let { hit ->
+                    return AdvertisementMatch(
+                        index,
+                        AdvertisementMatch.Kind.SECONDARY,
+                        hit.index,
+                        hit.index - day
+                    )
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Sucht den empfangenen 28-Byte-Advertisement-Key in den abgeleiteten Schlüsseln.
+     *
+     * Das Fenster ist bewusst grosszügig: Alignment-Offsets und Uhrendrift am Gerät sorgen
+     * sonst dafür, dass ein korrektes Schlüsselmaterial „nicht passt“.
+     */
+    fun matchAdvertisementKey(
+        materials: List<BeaconKeyMaterial>,
+        advKey: ByteArray,
+        nowEpochMs: Long,
+        primaryWindow: Int = 24,
+        secondaryWindow: Int = 2
+    ): AdvertisementMatch? {
+        if (advKey.size != ADV_KEY_BYTES) return null
+
+        materials.forEachIndexed { index, material ->
+            val anchor = material.ratchetAnchorEpochMs ?: return@forEachIndexed
+
+            val step = ((nowEpochMs - anchor) / PRIMARY_STEP_MS).toInt().coerceAtLeast(0)
+            deriveRange(
+                material,
+                (step - primaryWindow).coerceAtLeast(0),
+                step + primaryWindow
+            ).firstOrNull { it.advKey.contentEquals(advKey) }?.let { hit ->
+                return AdvertisementMatch(index, AdvertisementMatch.Kind.PRIMARY, hit.index, hit.index - step)
+            }
+
+            if (material.secondarySharedSecret != null) {
+                val day = ((nowEpochMs - anchor) / SECONDARY_STEP_MS).toInt().coerceAtLeast(0)
+                deriveSecondaryRange(
+                    material,
+                    (day - secondaryWindow).coerceAtLeast(0),
+                    day + secondaryWindow
+                ).firstOrNull { it.advKey.contentEquals(advKey) }?.let { hit ->
+                    return AdvertisementMatch(index, AdvertisementMatch.Kind.SECONDARY, hit.index, hit.index - day)
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Reduziert einen 36-Byte-Diversifier auf einen gültigen P-224-Skalar `1..n-1`.
+     *
+     * Die Rohwerte sind 288 Bit breit und damit größer als `n`; ohne diesen Schritt gilt
+     * `(u·d₀ + v) mod n ≠ (u'·d₀ + v') mod n` und keine einzige abgeleitete Kennung passt.
+     */
+    private fun reduceToScalar(raw: ByteArray): BigInteger =
+        BigInteger(1, raw).mod(N.subtract(BigInteger.ONE)).add(BigInteger.ONE)
+
+    /**
+     * Selbsttest für importiertes Schlüsselmaterial: `d₀ · G` muss die X-Koordinate des
+     * öffentlichen Schlüssels ergeben. Fängt falsche Byte-Offsets beim BeaconStore-Import ab.
+     */
+    fun matchesPublicKey(material: BeaconKeyMaterial, publicKeyX: ByteArray): Boolean {
+        if (material.privateKey.size != COORD_BYTES || publicKeyX.size != COORD_BYTES) return false
+        val d0 = BigInteger(1, material.privateKey)
+        if (d0 <= BigInteger.ZERO || d0 >= N) return false
+        return toFixed(multiply(d0, GX to GY).first).contentEquals(publicKeyX)
+    }
 
     /**
      * ANSI X9.63 KDF.
@@ -129,8 +300,17 @@ object BeaconRatchet {
      * `KDF(Z, SharedInfo) = SHA256(Z ‖ counter(1)) ‖ SHA256(Z ‖ counter(2)) ‖ …`
      * mit 4-Byte-Big-Endian-Zähler ab 1.
      */
-    internal fun kdf(z: ByteArray, sharedInfo: String, length: Int): ByteArray {
-        val info = sharedInfo.toByteArray(Charsets.US_ASCII)
+    internal fun kdf(z: ByteArray, sharedInfo: String, length: Int): ByteArray =
+        kdf(z, sharedInfo.toByteArray(Charsets.US_ASCII), length)
+
+    /**
+     * Dieselbe KDF mit **binaerem** `SharedInfo` - fuer die Report-Entschluesselung.
+     *
+     * Dort ist `SharedInfo` kein Text, sondern `00000001 ‖ ephPub(57)`: der Zaehler, den die
+     * Textvariante selbst schreibt, steht hier im SharedInfo. Deshalb braucht es diesen
+     * eigenen Einstieg statt eines Strings.
+     */
+    internal fun kdf(z: ByteArray, info: ByteArray, length: Int): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
         val out = ByteArray(length)
         var written = 0
@@ -154,6 +334,43 @@ object BeaconRatchet {
             counter++
         }
         return out
+    }
+
+    /**
+     * Der ECDH-Schritt fuer die Report-Entschluesselung: die gemeinsame X-Koordinate `d · P`.
+     *
+     * **Warum hier und nicht ueber JCA.** `KeyAgreement` mit `secp224r1` gibt es auf Android
+     * (Conscrypt), aber nicht auf jedem Desktop-JDK - die Unit-Tests liefen damit nur auf dem
+     * Geraet. Die Kurvenarithmetik liegt in dieser Datei ohnehin schon, also rechnet sie auch
+     * diesen Schritt; damit ist der Weg auf beiden Seiten derselbe.
+     *
+     * @param privateKeyD `dᵢ`, 28 Byte
+     * @param publicPoint unkomprimierter Punkt `0x04 ‖ X ‖ Y`, 57 Byte
+     * @return die X-Koordinate, 28 Byte, oder `null` bei ungueltigem Punkt/Skalar
+     */
+    internal fun sharedSecretX(privateKeyD: ByteArray, publicPoint: ByteArray): ByteArray? {
+        if (privateKeyD.size != COORD_BYTES) return null
+        if (publicPoint.size != 1 + COORD_BYTES * 2) return null
+        if (publicPoint[0] != 0x04.toByte()) return null
+
+        val x = BigInteger(1, publicPoint.copyOfRange(1, 1 + COORD_BYTES))
+        val y = BigInteger(1, publicPoint.copyOfRange(1 + COORD_BYTES, publicPoint.size))
+        if (x >= P || y >= P || !isOnCurve(x to y)) return null
+
+        val d = BigInteger(1, privateKeyD)
+        if (d <= BigInteger.ZERO || d >= N) return null
+
+        return toFixed(multiply(d, x to y).first)
+    }
+
+    /** Nur fuer Tests: `k · G` als unkomprimierter Punkt (`0x04 ‖ X ‖ Y`). */
+    internal fun pointForScalar(k: ByteArray): ByteArray {
+        val point = multiply(reduceToScalar(k), GX to GY)
+        return ByteArray(1 + COORD_BYTES * 2).also {
+            it[0] = 0x04
+            toFixed(point.first).copyInto(it, 1)
+            toFixed(point.second).copyInto(it, 1 + COORD_BYTES)
+        }
     }
 
     private fun isOnCurve(point: Pair<BigInteger, BigInteger>): Boolean {

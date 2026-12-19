@@ -82,6 +82,14 @@ android {
         targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersionName
+
+        // Nur 64-Bit: `:findmy` bringt CPython mit, und Chaquopy liefert es ausschliesslich
+        // fuer arm64-v8a/x86_64. Ohne diese Einschraenkung wuerde das Merging mit :findmy
+        // fehlschlagen (und die 32-Bit-ABIs waeren ohne Python ohnehin kaputt).
+        ndk {
+            abiFilters.clear()
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
     buildTypes {
         release {
@@ -155,6 +163,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":findmy"))
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
     implementation("com.google.guava:guava:33.0.0-android")
     implementation("androidx.slice:slice-builders:1.0.0")
@@ -162,6 +171,10 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.accompanist.permissions)
     implementation(libs.androidx.core.ktx)
+    // Periodischer Standort-Abruf im Hintergrund (Find My).
+    implementation(libs.androidx.work.runtime.ktx)
+    // Karte ohne API-Key und ohne Play Services - wichtig fuer den Foss-Build.
+    implementation(libs.osmdroid)
     implementation(libs.androidx.foundation.layout)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.lifecycle.runtime.ktx)

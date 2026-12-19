@@ -46,17 +46,57 @@ data class BeaconKeyMaterial(
     /** Privater P-224-Schlüssel `d₀`, 28 Byte. */
     val privateKey: ByteArray,
     /** Symmetrischer Master-Key `SK₀`, 32 Byte. */
-    val sharedSecret: ByteArray
+    val sharedSecret: ByteArray,
+    /**
+     * Zusätzlicher 24-Stunden-Ratchet (`secondarySharedSecret`), 32 Byte, optional.
+     *
+     * Im Separated-Modus wechseln Apple-Geräte je nach Trennungsdauer zwischen dem
+     * Primary- (15 Minuten) und dem Secondary-Key (24 Stunden). Ohne diesen Pfad kann ein
+     * Live-Beacon trotz korrekter Krypto nicht matchen.
+     */
+    val secondarySharedSecret: ByteArray? = null,
+
+    /** Enrollment-Zeitpunkt; Anker für die Berechnung des aktuellen Zeitfensters. */
+    val pairingDateEpochMs: Long? = null,
+
+    /** Optionaler Alignment-Zeitpunkt aus dem Export (`KeyAlignmentRecord`). */
+    val alignmentDateEpochMs: Long? = null,
+
+    /** Optional accessory product identifier from the BeaconStore export. */
+    val productId: Int? = null,
+
+    /** Optional non-secret accessory metadata from the BeaconStore export. */
+    val name: String? = null,
+    val label: String? = null,
+    val model: String? = null
 ) {
+    /** Bezugspunkt für das Ratchet: Alignment, sonst Pairing. */
+    val ratchetAnchorEpochMs: Long? get() = alignmentDateEpochMs ?: pairingDateEpochMs
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is BeaconKeyMaterial) return false
         return privateKey.contentEquals(other.privateKey) &&
-            sharedSecret.contentEquals(other.sharedSecret)
+            sharedSecret.contentEquals(other.sharedSecret) &&
+            (secondarySharedSecret?.contentEquals(other.secondarySharedSecret ?: ByteArray(0))
+                ?: (other.secondarySharedSecret == null)) &&
+            pairingDateEpochMs == other.pairingDateEpochMs &&
+            alignmentDateEpochMs == other.alignmentDateEpochMs &&
+            productId == other.productId &&
+            name == other.name && label == other.label && model == other.model
     }
 
-    override fun hashCode(): Int =
-        31 * privateKey.contentHashCode() + sharedSecret.contentHashCode()
+    override fun hashCode(): Int {
+        var result = 31 * privateKey.contentHashCode() + sharedSecret.contentHashCode()
+        result = 31 * result + (secondarySharedSecret?.contentHashCode() ?: 0)
+        result = 31 * result + (pairingDateEpochMs?.hashCode() ?: 0)
+        result = 31 * result + (alignmentDateEpochMs?.hashCode() ?: 0)
+        result = 31 * result + (productId ?: 0)
+        result = 31 * result + (name?.hashCode() ?: 0)
+        result = 31 * result + (label?.hashCode() ?: 0)
+        result = 31 * result + (model?.hashCode() ?: 0)
+        return result
+    }
 }
 
 /**
