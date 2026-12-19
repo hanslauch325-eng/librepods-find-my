@@ -1,6 +1,7 @@
 package me.kavishdevar.librepods.debug
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
@@ -26,6 +27,7 @@ import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 /** Debug-only encrypted-owner connection. It never writes the FMNA pairing control point. */
 class OwnerKeepAliveTester(private val context: Context) {
@@ -47,6 +49,39 @@ class OwnerKeepAliveTester(private val context: Context) {
         val UUID_CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         // The old BLE sound command was not observed on FD44 in the iOS capture.
         private const val APPLE_EPOCH_OFFSET_SECONDS = 978_307_200L
+    }
+
+    @Volatile
+    private var hiddenApiUnlocked = false
+
+    private fun ensureHiddenApiAccess() {
+        if (hiddenApiUnlocked) return
+        hiddenApiUnlocked = true
+        runCatching { HiddenApiBypass.addHiddenApiExemptions("") }
+    }
+
+    /** Creates a BluetoothDevice while preserving the LE address type.
+     *  Type 1 is RANDOM, which is required for the rotating 0xFCB2 RPA.
+     */
+    private fun remoteLeDevice(
+        adapter: BluetoothAdapter,
+        address: String,
+        addressType: Int
+    ): BluetoothDevice? {
+        ensureHiddenApiAccess()
+        return runCatching {
+            val method = BluetoothAdapter::class.java.getMethod(
+                "getRemoteLeDevice",
+                String::class.java,
+                Int::class.javaPrimitiveType
+            )
+            method.isAccessible = true
+            method.invoke(adapter, address, addressType) as? BluetoothDevice
+        }.onSuccess {
+            log("getRemoteLeDevice type=$addressType accepted=${it != null}")
+        }.onFailure {
+            log("getRemoteLeDevice type=$addressType unavailable; using fallback")
+        }.getOrNull()
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -139,7 +174,7 @@ class OwnerKeepAliveTester(private val context: Context) {
     fun startSoundOnly(slot: Slot = Slot.RANDOM) {
         start(slot, false)
         soundOnly = true
-        log("BLE sound fallback armed: waits for 4f860002 CCCD, then sends 01 04 02")
+        log("BLE sound fallback armed: waits for 4f860002 CCCD, then sends 01 00 02")
     }
 
     fun triggerCaseSound(slot: Slot = Slot.RANDOM) = startSoundOnly(slot)
@@ -285,8 +320,17 @@ class OwnerKeepAliveTester(private val context: Context) {
     @SuppressLint("MissingPermission")
     private fun connect(address: String) {
         val adapter = context.getSystemService(BluetoothManager::class.java).adapter ?: return
-        val device = runCatching { adapter.getRemoteDevice(address) }.getOrNull() ?: return
-        log("connectGatt TRANSPORT_LE ${maskMac(address)}")
+        val device = if (selectedSlot == Slot.RANDOM) {
+            remoteLeDevice(adapter, address, 1) ?: runCatching {
+                adapter.getRemoteDevice(address)
+            }.getOrNull()
+        } else {
+            runCatching { adapter.getRemoteDevice(address) }.getOrNull()
+        } ?: return
+        log(
+            "connectGatt TRANSPORT_LE ${maskMac(address)} " +
+                "addressType=${if (selectedSlot == Slot.RANDOM) "RANDOM" else "PUBLIC"}"
+        )
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
     }
 
@@ -306,7 +350,12 @@ class OwnerKeepAliveTester(private val context: Context) {
             if (status != BluetoothGatt.GATT_SUCCESS) return
             val publicControl = g.getService(UUID_FD44)?.getCharacteristic(UUID_CONFIG)
             val randomControl = g.getService(UUID_FALLBACK_SERVICE)?.getCharacteristic(UUID_FALLBACK_CHAR)
-            val characteristic = if (selectedSlot == Slot.RANDOM) {
+            val characteristic = if (soundOnly) {
+                // The verified case-sound path is FD44/4f860002, including for a
+                // rotating-address connection. The 7106 characteristic is a
+                // proximity/keep-alive channel and must not receive the sound command.
+                publicControl
+            } else if (selectedSlot == Slot.RANDOM) {
                 randomControl ?: publicControl
             } else {
                 publicControl
@@ -333,13 +382,13 @@ class OwnerKeepAliveTester(private val context: Context) {
             commandIndex = 0
             awaitingIndication = false
             if (soundOnly) {
-                val sound = byteArrayOf(0x01, 0x04, 0x02)
+                val sound = byteArrayOf(0x01, 0x00, 0x02)
                 val accepted = g.writeCharacteristic(
                     controlCharacteristic ?: return,
                     sound,
                     BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 )
-                log("BLE write 01 04 02 rc=$accepted")
+                log("BLE write 01 00 02 rc=$accepted")
                 if (accepted != BluetoothGatt.GATT_SUCCESS) close()
             } else {
                 sendNextOwnerCommand(g)

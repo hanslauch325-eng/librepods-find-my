@@ -43,7 +43,7 @@ import java.util.UUID
 /**
  * Minimaler GATT-Client für den Case-Ton.
  *
- * Schreibt `01 04 02` auf `4f860002` (Service `0xFD44`) der Find-My-Verbindung. Der
+ * Schreibt `01 00 02` auf `4f860002` (Service `0xFD44`) der Find-My-Verbindung. Der
  * CCCD-Write auf `0x0017` läuft zuerst und ist der Auslöser für den GattService-Hook im
  * Bluetooth-Prozess, der `authReq = AUTHENTICATION_NO_MITM` erzwingt – erst dadurch
  * verschlüsselt der Stack den Link (bzw. stößt die LTK-Injektion aus Stufe 2 an).
@@ -60,7 +60,7 @@ class CaseSoundTester(private val context: Context) {
         val UUID_CHAR_0002: UUID = UUID.fromString("4f860002-943b-49ef-bed4-2f730304427a")
         val UUID_CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
-        val CMD_SOUND_START = byteArrayOf(0x01, 0x04, 0x02)
+        val CMD_SOUND_START = byteArrayOf(0x01, 0x00, 0x02)
 
         /** Apple als Manufacturer-ID (im Advertisement der AirPods/Case). */
         private const val APPLE_COMPANY_ID = 0x004C

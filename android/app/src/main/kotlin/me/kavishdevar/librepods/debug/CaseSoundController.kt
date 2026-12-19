@@ -22,7 +22,7 @@ import me.kavishdevar.librepods.core.findmy.BeaconKeyMaterial
  *
  * Classic Bluetooth is preferred when the known AirPods Classic ACL is connected. Otherwise
  * OwnerKeepAliveTester performs the dynamic rotating-address BLE setup and emits the same
- * 01 04 02 command on FD44/4f860002. No keys are handled or logged here.
+ * 01 00 02 command on FD44/4f860002. No keys are handled or logged here.
  */
 class CaseSoundController(
     private val context: Context,
