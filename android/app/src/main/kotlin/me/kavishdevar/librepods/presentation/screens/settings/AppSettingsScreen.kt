@@ -251,6 +251,58 @@ fun AppSettingsScreen(
             if (state.state.hasConnectedToAACP) {
                 Spacer(modifier = Modifier.height(16.dp))
 
+                val colorOsEnabled by me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs
+                    .enabledFlow(context)
+                    .collectAsState()
+                val launcherAlias = remember(context) {
+                    android.content.ComponentName(
+                        context.packageName,
+                        "me.kavishdevar.librepods.presentation.activities.LauncherAlias"
+                    )
+                }
+                var hideLauncherIcon by remember(context) {
+                    mutableStateOf(
+                        me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs
+                            .isHideLauncherIcon(context) ||
+                            context.packageManager.getComponentEnabledSetting(launcherAlias) ==
+                                android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                    )
+                }
+                StyledList(
+                    title = stringResource(R.string.coloros_integration_title),
+                    description = stringResource(R.string.coloros_integration_description)
+                ) {
+                    styledToggle(
+                        label = stringResource(R.string.coloros_integration_toggle),
+                        checked = colorOsEnabled,
+                        onCheckedChange = { enabled ->
+                            me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs
+                                .setEnabled(context, enabled)
+                        }
+                    )
+                    styledToggle(
+                        label = stringResource(R.string.hide_launcher_icon_toggle),
+                        description = stringResource(R.string.hide_launcher_icon_description),
+                        checked = hideLauncherIcon,
+                        onCheckedChange = { hide ->
+                            hideLauncherIcon = hide
+                            me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs
+                                .setHideLauncherIcon(context, hide)
+                            context.packageManager.setComponentEnabledSetting(
+                                launcherAlias,
+                                if (hide) {
+                                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                                } else {
+                                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                                },
+                                android.content.pm.PackageManager.DONT_KILL_APP
+                            )
+                        }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
                 StyledListItem(
                     contentText = stringResource(R.string.island_settings),
                     onClick = navigateToIslandSettingsScreen

@@ -115,17 +115,27 @@
         </service>
 
         <activity
+            android:name=".presentation.activities.ColorOsAirPodsSettingsActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.LibrePods" />
+
+        <activity
+            android:name=".presentation.activities.ColorOsFeatureActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.LibrePods" />
+
+        <activity
             android:name=".presentation.activities.MainActivity"
             android:exported="true"
             android:theme="@style/Theme.LibrePods">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
             </intent-filter>
-
-            <meta-data
-                android:name="android.app.shortcuts"
-                android:resource="@xml/shortcuts" />
 
             <!-- <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
@@ -135,6 +145,24 @@
                     android:host="add-magic-keys" />
             </intent-filter> -->
         </activity>
+
+        <activity-alias
+            android:name=".presentation.activities.LauncherAlias"
+            android:targetActivity=".presentation.activities.MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
 
         <activity
             android:name=".presentation.activities.TestActivity"
@@ -146,6 +174,11 @@
         <activity
             android:name=".presentation.activities.NoiseControlWidgetConfigurationActivity"
             android:exported="false" />
+
+        <!-- LibrePodsApplication opens credential-protected storage on startup. -->
+        <provider
+            android:name="io.github.libxposed.service.XposedProvider"
+            android:directBootAware="false" />
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
@@ -223,9 +256,15 @@
             </intent-filter>
         </activity-alias>
 
+        <provider
+            android:name=".audio.virtualmic.VoipRingProvider"
+            android:authorities="${applicationId}.voipring"
+            android:exported="true"
+            android:permission="android.permission.BLUETOOTH_PRIVILEGED" />
     </application>
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.heytap.mydevices" />
     </queries>
 </manifest>

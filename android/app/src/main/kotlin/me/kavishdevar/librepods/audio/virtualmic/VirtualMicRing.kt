@@ -70,7 +70,8 @@ private fun FileChannel.readFully(buffer: ByteBuffer, position: Long): Boolean {
 class VirtualMicRingWriter(
     pfd: ParcelFileDescriptor,
     sampleRate: Int,
-    channels: Int
+    channels: Int,
+    private val onClosed: (() -> Unit)? = null
 ) : AutoCloseable {
     private val stream = ParcelFileDescriptor.AutoCloseOutputStream(pfd)
     private val channel: FileChannel = stream.channel
@@ -207,7 +208,11 @@ class VirtualMicRingWriter(
             publish(0L)
         } catch (_: Exception) {
         }
-        stream.close()
+        try {
+            stream.close()
+        } finally {
+            onClosed?.invoke()
+        }
     }
 }
 

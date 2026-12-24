@@ -46,11 +46,16 @@ class RecordingRepository(
         recordingsDir
             .listFiles { f -> f.extension == "wav" }
             ?.sortedByDescending(File::lastModified)
-            ?.map {
+            ?.map { file ->
+                val parsedUuid = runCatching { Uuid.parse(file.name.split("_")[0]) }.getOrElse {
+                    val md5 = java.security.MessageDigest.getInstance("MD5")
+                        .digest(file.name.toByteArray())
+                    Uuid.fromByteArray(md5)
+                }
                 Recording(
-                    uuid = Uuid.parse(it.name.split("_")[0]),
-                    file = it,
-                    createdAt = Instant.fromEpochMilliseconds(it.lastModified())
+                    uuid = parsedUuid,
+                    file = file,
+                    createdAt = Instant.fromEpochMilliseconds(file.lastModified())
                 )
             }
             ?: emptyList()

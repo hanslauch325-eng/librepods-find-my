@@ -18,14 +18,21 @@
 
 package me.kavishdevar.librepods.presentation.components.apple
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -42,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import me.kavishdevar.librepods.debug.FindMyKeyVault
 
@@ -77,38 +85,44 @@ fun FindMyGateway(onClose: () -> Unit) {
         return
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable(onClick = onClose)
-            ) {
-                Text(
-                    "‹",
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
-            }
-            Text("Find My", style = MaterialTheme.typography.titleLarge)
-        }
+    val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val bgColor = if (isDark) androidx.compose.ui.graphics.Color(0xFF000000) else androidx.compose.ui.graphics.Color(0xFFF5F5F7)
+    val statusTop = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = androidx.compose.foundation.layout.WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-        Box(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor)
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(top = statusTop + 68.dp, bottom = navBottom + 24.dp)
         ) {
-            FindMyLoginCard(
-                backdrop = rememberLayerBackdrop(),
-                onKeysRecovered = { hasKeys = true }
+            Text(
+                text = "Find My",
+                fontSize = 30.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            me.kavishdevar.librepods.presentation.activities.ColorOsCard {
+                Box(modifier = Modifier.padding(4.dp)) {
+                    FindMyLoginCard(
+                        backdrop = rememberLayerBackdrop(),
+                        onKeysRecovered = { hasKeys = true }
+                    )
+                }
+            }
+        }
+        Box(modifier = Modifier.padding(top = statusTop + 10.dp, start = 16.dp)) {
+            me.kavishdevar.librepods.presentation.activities.ColorOsGlassBackButton(
+                isDark = isDark,
+                onClick = onClose
             )
         }
     }

@@ -148,6 +148,12 @@ class ProximityCardWindow(
             return
         }
 
+        val colorOsMode = me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(context)
+        if (colorOsMode && airPodsConnected) {
+            val hasBattery = batteries.any { it.level in 1..100 }
+            if (!hasBattery) return
+        }
+
         this.name = name
         this.batteries = batteries
         this.spec = spec
@@ -194,11 +200,13 @@ class ProximityCardWindow(
 
         val cardSettings = appSettings.proximityCardSettings
 
+        val colorOsMode = me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(context)
         val isTabletDevice = isTablet() && cardSettings.centerOnTablet
+        val density = context.resources.displayMetrics.density
 
         return WindowManager.LayoutParams(
-            cardSettings.width.toInt(),
-            cardSettings.height.toInt(),
+            if (colorOsMode) WindowManager.LayoutParams.MATCH_PARENT else cardSettings.width.toInt(),
+            if (colorOsMode) (415f * density).roundToInt() else cardSettings.height.toInt(),
             windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_SPLIT_TOUCH or
@@ -206,14 +214,14 @@ class ProximityCardWindow(
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSPARENT
         ).apply {
-            gravity = if (isTabletDevice) {
+            gravity = if (!colorOsMode && isTabletDevice) {
                 Gravity.CENTER
             } else {
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             }
 
             x = 0
-            y = if (isTabletDevice) 0 else cardSettings.offsetY.roundToInt()
+            y = if (colorOsMode || isTabletDevice) 0 else cardSettings.offsetY.roundToInt()
 
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
@@ -248,23 +256,39 @@ class ProximityCardWindow(
                     fontSettings = currentAppSettings.fontSettings,
                     darkTheme = darkTheme
                 ) {
-                    ProximityCardContent(
-                        name = name,
-                        batteries = batteries,
-                        settings = appSettings.proximityCardSettings,
+                    if (me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(context)) {
+                        ColorOs17BottomPopupContent(
+                            name = name,
+                            batteries = batteries,
+                            primaryImageRes = spec.primaryImageRes,
+                            caseImageRes = spec.caseImageRes,
+                            videoResId = spec.videoResId,
+                            cardState = cardState,
+                            airPodsConnected = airPodsConnected,
+                            darkTheme = darkTheme,
+                            onConnect = onConnect,
+                            onDismiss = { close() },
+                            onClosed = { cleanupAndRemoveView() }
+                        )
+                    } else {
+                        ProximityCardContent(
+                            name = name,
+                            batteries = batteries,
+                            settings = appSettings.proximityCardSettings,
 
-                        primaryImageRes = spec.primaryImageRes,
-                        caseImageRes = spec.caseImageRes,
-                        videoResId = spec.videoResId,
+                            primaryImageRes = spec.primaryImageRes,
+                            caseImageRes = spec.caseImageRes,
+                            videoResId = spec.videoResId,
 
-                        cardState = cardState,
-                        onConnect = onConnect,
-                        onClosed = {
-                            cleanupAndRemoveView()
-                        },
-                        airPodsConnected = airPodsConnected,
-                        instructionText = instructionText
-                    )
+                            cardState = cardState,
+                            onConnect = onConnect,
+                            onClosed = {
+                                cleanupAndRemoveView()
+                            },
+                            airPodsConnected = airPodsConnected,
+                            instructionText = instructionText
+                        )
+                    }
                 }
             }
         }

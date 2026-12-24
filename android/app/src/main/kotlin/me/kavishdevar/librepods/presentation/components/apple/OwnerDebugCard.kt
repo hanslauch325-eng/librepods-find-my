@@ -145,6 +145,18 @@ fun OwnerDebugCard(backdrop: Backdrop = rememberLayerBackdrop()) {
             }
         }
 
+        StyledButton(
+            onClick = { soundController.inspectClassicGatt() },
+            backdrop = backdrop,
+            enabled = !soundBusy,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (soundBusy) "Classic GATT wird geprüft …" else "Classic GATT (PSM 0x001F) prüfen",
+                textAlign = TextAlign.Center
+            )
+        }
+
         Text(
             text = "Experimentell · Case-Ton: $soundStatus",
             style = MaterialTheme.typography.bodySmall,

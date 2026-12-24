@@ -26,6 +26,12 @@ private val NO_AUDIO_HOOK_PACKAGES = setOf(
     "com.android.bluetooth",
     "com.google.android.bluetooth",
     "com.android.settings",
+    "com.heytap.mydevices",
+    "com.heytap.accessory",
+    "com.android.systemui",
+    "com.android.launcher",
+    "com.oplus.wirelesssettings",
+    "com.oplus.melody",
     "com.google.android.settings",
     "com.android.incallui",
     "com.android.dialer",
@@ -37,9 +43,22 @@ private val NO_AUDIO_HOOK_PACKAGES = setOf(
 
 @SuppressLint("DiscouragedApi", "PrivateApi")
 class KotlinModule: XposedModule() {
+    override fun onSystemServerStarting(param: io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam) {
+        me.kavishdevar.librepods.audio.virtualmic.VoipPlaybackRoute.install(this, param.classLoader)
+        me.kavishdevar.librepods.xposed.coloros.ColorOsLauncherHide.installInSystemServer(this, param.classLoader)
+    }
+
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         log(Log.INFO, TAG, "module initialized at :: ${param.processName}")
         log(Log.INFO, TAG, "framework: $frameworkName($frameworkVersionCode) API $apiVersion")
+    }
+
+    override fun onPackageReady(param: io.github.libxposed.api.XposedModuleInterface.PackageReadyParam) {
+        if (me.kavishdevar.librepods.BuildConfig.DEBUG) {
+            me.kavishdevar.librepods.xposed.coloros.ColorOsHooks.install(
+                this, param.packageName, param.classLoader
+            )
+        }
     }
 
     @SuppressLint("UnsafeDynamicallyLoadedCode")
@@ -50,6 +69,7 @@ class KotlinModule: XposedModule() {
             log(Log.INFO, TAG, "Bluetooth app detected, hooking l2c_fcr_chk_chan_modes")
             try {
                 if (param.isFirstPackage) {
+                    me.kavishdevar.librepods.audio.virtualmic.CentralVoipMic.install(this)
                     val abi = android.os.Build.SUPPORTED_ABIS.first()
                     val soName = "libfluoride_hooks.so"
 
@@ -94,6 +114,8 @@ class KotlinModule: XposedModule() {
 
         if (param.packageName !in NO_AUDIO_HOOK_PACKAGES) {
             try {
+                if (getRemotePreferences("me.kavishdevar.librepods")
+                        .getBoolean(me.kavishdevar.librepods.audio.virtualmic.VoipCapture.CENTRAL, false)) return
                 val audioHook = AudioRecordHook(this)
                 audioHook.install()
                 audioHook.installCallModeSpoof()

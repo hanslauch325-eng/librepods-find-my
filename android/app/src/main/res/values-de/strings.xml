@@ -257,4 +257,26 @@
     <string name="subject">Betreff</string>
     <string name="describe_your_issue">Beschreibe dein Problem</string>
     <string name="play_foss_premium_banner">Deine App wurde auf die Google Play-Version aktualisiert; erweiterte Funktionen werden in %1$d Tagen deaktiviert. Aktualisiere über deine ursprüngliche Quelle, um bei der FOSS-Version zu bleiben, warte bis zum Ende dieses Zeitraums, um das Upgrade direkt zu kaufen, oder tippe hier, um einen Promo-Code anzufordern, falls du das Projekt bereits unterstützt.</string>
+    <string name="connect">Verbinden</string>
+    <string name="coloros_connected">Verbunden</string>
+    <string name="coloros_disconnected">Getrennt</string>
+    <string name="coloros_disconnect">Trennen</string>
+    <string name="coloros_noise_control">Geräuschkontrolle</string>
+    <string name="coloros_audio_effects">Audioeffekte</string>
+    <string name="coloros_spatial_audio">Personalisiertes 3D-Audio</string>
+    <string name="coloros_earbud_settings">Kopfhörer-Einstellungen</string>
+    <string name="coloros_case">Ladecase</string>
+    <string name="coloros_in_ear_desc">Pausiert die Audiowiedergabe, wenn ein Kopfhörer abgenommen wird, und setzt sie beim erneuten Tragen fort.</string>
+    <string name="coloros_vol_sync">Gerätelautstärke synchronisieren</string>
+    <string name="coloros_vol_sync_desc">Lautstärke des Bluetooth-Geräts mit diesem Gerät synchronisieren.</string>
+    <string name="coloros_mac_address">Geräte-MAC-Adresse</string>
+    <string name="coloros_unpair">Entkoppeln</string>
+    <string name="coloros_rename_title">Gerät umbenennen</string>
+    <string name="coloros_unpair_confirm_title">Gerät entkoppeln?</string>
+    <string name="coloros_unpair_confirm_msg">Dein Gerät wird von diesen Kopfhörern entkoppelt.</string>
+    <string name="coloros_integration_title">ColorOS-Integration</string>
+    <string name="coloros_integration_toggle">Native ColorOS-Integration</string>
+    <string name="coloros_integration_description">Verwendet native ColorOS Fluid Cloud, Bottom-Popup, Bluetooth-Einstellungen und Lautstärke-Toggles statt der LibrePods-Overlays.</string>
+    <string name="hide_launcher_icon_toggle">App-Symbol im System-Launcher ausblenden</string>
+    <string name="hide_launcher_icon_description">Blendet LibrePods auf dem Startbildschirm und im App-Drawer aus. Du kannst die App weiterhin über LSPosed / Vector öffnen.</string>
 </resources>

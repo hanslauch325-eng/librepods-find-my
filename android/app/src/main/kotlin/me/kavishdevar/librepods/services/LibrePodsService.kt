@@ -193,6 +193,9 @@ class LibrePodsService: Service() {
     /** Verzögertes Schließen der Karte nach dem Zuklappen. */
     private var lidCloseJob: Job? = null
 
+    /** Wartet kurz auf gültige Akkustände, bevor das native ColorOS-Popup geöffnet wird. */
+    private var popupWaitJob: Job? = null
+
     /**
      * Gerät, für das Conversation Awareness die Wiedergabe pausiert hat.
      *
@@ -821,6 +824,13 @@ class LibrePodsService: Service() {
 
         loadDevices()
 
+        me.kavishdevar.librepods.xposed.coloros.publishAirPodsAddresses(
+            this, serviceCoroutineScope, devices
+        )
+        colorOsControlReceiver = me.kavishdevar.librepods.xposed.coloros.registerColorOsControlReceiver(
+            this, devices
+        )
+
         spatialHeadTracking.start()
 
         bleManager.start()
@@ -863,6 +873,16 @@ class LibrePodsService: Service() {
         }
 
         startForegroundNotification()
+
+        serviceCoroutineScope.launch {
+            me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs
+                .enabledFlow(this@LibrePodsService)
+                .collect {
+                    devices.value.values.forEach { device ->
+                        updateDeviceNotification(device)
+                    }
+                }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -910,7 +930,11 @@ class LibrePodsService: Service() {
         return super.onStartCommand(intent, flags, startId)
     }
 
+    private var colorOsControlReceiver: BroadcastReceiver? = null
+
     override fun onDestroy() {
+        colorOsControlReceiver?.let { runCatching { unregisterReceiver(it) } }
+        colorOsControlReceiver = null
         virtualMic.shutdown()
         spatialHeadTracking.stop()
         unregisterBluetoothReceivers()
@@ -1654,10 +1678,44 @@ class LibrePodsService: Service() {
             return
         }
 
+        val hasBattery = state.battery.any {
+            it.level in 1..100 && it.status != BatteryStatus.DISCONNECTED
+        }
+        if (!hasBattery) {
+            popupWaitJob?.cancel()
+            popupWaitJob = serviceCoroutineScope.launch {
+                val ready = withTimeoutOrNull(3_000L) {
+                    device.state.first { s ->
+                        (!force && !s.caseLidOpen) ||
+                            (cardSettings.requireBothBudsInCase &&
+                                s.componentState.any { it.status == ComponentStatus.IN_EAR }) ||
+                            s.battery.any { it.level in 1..100 && it.status != BatteryStatus.DISCONNECTED }
+                    }
+                } ?: return@launch
+                if (!force && !ready.caseLidOpen) return@launch
+                if (cardSettings.requireBothBudsInCase &&
+                    ready.componentState.any { it.status == ComponentStatus.IN_EAR }
+                ) return@launch
+                if (ready.battery.none { it.level in 1..100 && it.status != BatteryStatus.DISCONNECTED }) {
+                    return@launch
+                }
+                showProximityCardWithBattery(device, ready)
+            }
+            return
+        }
+
+        popupWaitJob?.cancel()
+        showProximityCardWithBattery(device, state)
+    }
+
+    private fun showProximityCardWithBattery(device: AppleDevice, state: AppleState) {
         Log.i(
             TAG,
             "Deckel offen – Proximity-Karte zeigen (${device.macAddress.toRedactedString()})"
         )
+        if (me.kavishdevar.librepods.xposed.coloros.tryShowColorOsNativePopup(this, device)) {
+            return
+        }
         proximityCardWindow.show(
             name = device.metadata.value.name,
             batteries = state.battery,
@@ -1674,11 +1732,13 @@ class LibrePodsService: Service() {
      * „Deckel zu“-Paket die Karte nicht mitten im Öffnen wieder wegnimmt.
      */
     private fun scheduleProximityCardClose(device: AppleDevice) {
+        popupWaitJob?.cancel()
         lidCloseJob?.cancel()
         lidCloseJob = serviceCoroutineScope.launch {
             delay(700)
             if (!device.state.value.caseLidOpen && !unpairedCardShown) {
                 proximityCardWindow.close()
+                me.kavishdevar.librepods.xposed.coloros.closeColorOsNativePopup()
             }
         }
     }
@@ -1789,6 +1849,12 @@ class LibrePodsService: Service() {
                 }
 
                 if (settings.showIslandPopup) {
+                    if (me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(this) &&
+                        me.kavishdevar.librepods.utils.XposedServiceHolder.bindings.value != null
+                    ) {
+                        Log.i(TAG, "ColorOS integration enabled – skipping LibrePods Island popup")
+                        return
+                    }
                     if (!Settings.canDrawOverlays(this)) {
                         Log.w(TAG, "No permission for SYSTEM_ALERT_WINDOW")
                         return
@@ -1858,6 +1924,11 @@ class LibrePodsService: Service() {
         )
 
         val notificationId = device.macAddress.toNotificationId()
+
+        if (me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(this)) {
+            notificationManager.cancel(notificationId)
+            return
+        }
 
         if (device.connectionState.value == ConnectionState.CONNECTED || device.connectionState.value == ConnectionState.AVAILABLE) {
             when (device) {
@@ -2422,6 +2493,8 @@ class LibrePodsService: Service() {
 
         // new != NONE because old!=new
         if (old == EarPresence.NONE) {
+            popupWaitJob?.cancel()
+            me.kavishdevar.librepods.xposed.coloros.closeColorOsNativePopup()
             showIsland(
                 device = device,
                 type = IslandType.CONNECTED

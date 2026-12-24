@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
-import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -72,6 +72,8 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
     private var lastDemandSeen = 0L
     private var phoneCallStartedAt = 0L
     private var openFailureLogged = false
+    @Volatile private var firstPcmSeen = false
+    private var retryAt = Long.MAX_VALUE
 
     private val demandReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
@@ -169,6 +171,9 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
     }
 
     private fun hasDemand(now: Long): Boolean {
+        if (prefs.getBoolean(VoipCapture.CENTRAL, false)) {
+            return VoipCapture.allowed(context)
+        }
         val service = me.kavishdevar.librepods.services.LibrePodsService.instance
         val phoneCallActive = service?.isPhoneCallActive() == true
         val explicitVoipCall = service?.hasActiveVoipNotification() == true
@@ -233,6 +238,7 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
         profileStateNeedsSync = false
 
         if (want && (!voipRouteActive || syncProfiles)) {
+            openFailureLogged = false
             Log.i(TAG, "VoIP audio requested; starting AACP while keeping the HFP profile connected")
             voipRouteActive = true
 
@@ -243,7 +249,7 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
             val stillConnected = dev.connectionState.value == ConnectionState.CONNECTED
             val stillRecording = dev.state.value.recordingState.isRecording
             if (stillRecording) lastRecordingSeen = settledAt
-            want = enabled &&
+            want = device === dev && prefs.getBoolean(VirtualMicPrefs.KEY_ENABLED, false) &&
                 stillConnected &&
                 !stillRecording &&
                 settledAt - lastRecordingSeen > 4000 &&
@@ -259,6 +265,10 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
 
         if (want && !isStreaming) {
             start(dev)
+        } else if (want && isStreaming && !firstPcmSeen && SystemClock.elapsedRealtime() >= retryAt) {
+            retryAt = Long.MAX_VALUE
+            Log.w(TAG, "No PCM after 4s; retrying AACP microphone once")
+            dev.acquireMicrophoneStream()
         } else if (!want && isStreaming) {
             stop(dev, endStream = !recording)
         }
@@ -269,32 +279,29 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
     }
 
     private fun start(dev: AppleDevice) {
-        val writer = openWriter()
-        if (writer == null) {
-            if (!openFailureLogged) {
-                Log.e(
-                    TAG,
-                    "could not open the remote ring file (is the module active and does " +
-                        "XposedService.openRemoteFile exist?), virtual mic not started"
-                )
-                openFailureLogged = true
-            }
-            return
-        }
+        val writer = openWriter() ?: return
         openFailureLogged = false
-
-        synchronized(lock) { ring = writer }
-        dev.logA2dpState("before mic stream start")
-        dev.acquireMicrophoneStream()
-        isStreaming = true
-        Log.i(TAG, "virtual mic streaming started")
+        synchronized(lock) {
+            ring = writer
+            firstPcmSeen = false
+            retryAt = SystemClock.elapsedRealtime() + 4000
+            isStreaming = true
+        }
+        try {
+            Log.i(TAG, "Ring ready; requesting AACP microphone")
+            dev.acquireMicrophoneStream()
+            Log.i(TAG, "AACP microphone requested; waiting for PCM")
+        } catch (t: Throwable) {
+            stop(dev, endStream = false)
+            throw t
+        }
     }
 
     private fun stop(dev: AppleDevice?, endStream: Boolean) {
         isStreaming = false
         if (endStream) {
             try {
-                dev?.releaseMicrophoneStream()
+                dev?.releaseMicrophoneStream(reconnectMedia = !prefs.getBoolean(VoipCapture.CENTRAL, false))
             } catch (t: Throwable) {
                 Log.e(TAG, "failed to end mic stream", t)
             }
@@ -312,21 +319,42 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
         try {
             writer.updateFormat(sampleRate, channels)
             writer.append(pcm)
+            if (!firstPcmSeen && pcm.isNotEmpty() && synchronized(lock) { ring === writer }) {
+                firstPcmSeen = true
+                Log.i(TAG, "First PCM written: rate=$sampleRate channels=$channels")
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "failed to write PCM into the ring", t)
         }
     }
 
     private fun openWriter(): VirtualMicRingWriter? {
-        val service = XposedServiceHolder.service ?: return null
+        if (Build.VERSION.SDK_INT >= 31 && prefs.getBoolean(VoipCapture.CENTRAL, false)) {
+            return try {
+                VoipRingProvider.createWriter().also { Log.i(TAG, "Central VoIP memory ring ready") }
+            } catch (e: Exception) {
+                if (!openFailureLogged) Log.e(TAG, "Central microphone ring unavailable", e)
+                openFailureLogged = true
+                null
+            }
+        }
+        val service = XposedServiceHolder.service
+        if (service == null) {
+            if (!openFailureLogged) Log.w(TAG, "Waiting for Xposed service before opening microphone ring")
+            openFailureLogged = true
+            return null
+        }
         return try {
-            // reflection: keeps this class compiling even if the libxposed service API names differ
-            val pfd = service.javaClass
-                .getMethod("openRemoteFile", String::class.java)
-                .invoke(service, VirtualMicRing.FILE_NAME) as? ParcelFileDescriptor
-            pfd?.let { VirtualMicRingWriter(it, 48_000, 1) }
+            val fd = service.openRemoteFile(VirtualMicRing.FILE_NAME)
+            try {
+                VirtualMicRingWriter(fd, 48_000, 1)
+            } catch (t: Throwable) {
+                fd.close()
+                throw t
+            }
         } catch (t: Throwable) {
-            Log.e(TAG, "openRemoteFile failed", t)
+            if (!openFailureLogged) Log.e(TAG, "Opening microphone ring failed", t)
+            openFailureLogged = true
             null
         }
     }

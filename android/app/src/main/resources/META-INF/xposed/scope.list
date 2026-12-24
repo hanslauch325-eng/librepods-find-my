@@ -1,6 +1,13 @@
+system
 com.android.bluetooth
 com.google.android.settings
 com.android.settings
+com.heytap.mydevices
+com.heytap.accessory
+com.android.systemui
+com.android.launcher
+com.oplus.wirelesssettings
+com.oplus.melody
 com.google.android.bluetooth
 com.whatsapp
 com.whatsapp.w4b

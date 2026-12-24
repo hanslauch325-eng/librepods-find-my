@@ -1,0 +1,871 @@
+// GPL-3.0 – ColorOS integration adapted from nicochanyo/sonypods-coloros.
+package me.kavishdevar.librepods.xposed.coloros
+
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import me.kavishdevar.librepods.core.bluetooth.MacAddress
+import me.kavishdevar.librepods.core.bluetooth.aacp.types.ControlCommandIdentifier
+import me.kavishdevar.librepods.core.devices.AirPodsModel
+import me.kavishdevar.librepods.core.devices.AppleDevice
+import me.kavishdevar.librepods.core.devices.BatteryComponent
+import me.kavishdevar.librepods.core.devices.BatteryStatus
+import me.kavishdevar.librepods.core.devices.ComponentStatus
+import me.kavishdevar.librepods.core.devices.ConnectionState
+import me.kavishdevar.librepods.core.devices.Device
+import me.kavishdevar.librepods.utils.XposedServiceHolder
+import org.json.JSONObject
+import kotlin.time.Duration.Companion.seconds
+
+internal const val KNOWN_AIRPODS = "known_airpods"
+internal const val PRO_3_ADDRESSES = "pro_3_addresses"
+
+object ColorOsIntegrationPrefs {
+    private const val LOCAL_PREFS = "librepods_coloros_ui"
+    private const val KEY_ENABLED = "enabled"
+    private val _enabled = kotlinx.coroutines.flow.MutableStateFlow<Boolean?>(null)
+
+    fun isEnabled(context: android.content.Context): Boolean {
+        _enabled.value?.let { return it }
+        val stored = context.applicationContext
+            .getSharedPreferences(LOCAL_PREFS, android.content.Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, true)
+        _enabled.value = stored
+        return stored
+    }
+
+    fun enabledFlow(context: android.content.Context): kotlinx.coroutines.flow.StateFlow<Boolean> {
+        val current = isEnabled(context)
+        return object : kotlinx.coroutines.flow.StateFlow<Boolean> by kotlinx.coroutines.flow.MutableStateFlow(current) {}.let {
+            // Mirror _enabled cleanly via backing flow
+            backingFlow(context)
+        }
+    }
+
+    private var _publicFlow: kotlinx.coroutines.flow.MutableStateFlow<Boolean>? = null
+
+    private fun backingFlow(context: android.content.Context): kotlinx.coroutines.flow.StateFlow<Boolean> {
+        val existing = _publicFlow
+        if (existing != null) return existing
+        val created = kotlinx.coroutines.flow.MutableStateFlow(isEnabled(context))
+        _publicFlow = created
+        return created
+    }
+
+    fun setEnabled(context: android.content.Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(LOCAL_PREFS, android.content.Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, enabled)
+            .apply()
+        _enabled.value = enabled
+        _publicFlow?.value = enabled
+        runCatching {
+            val service = XposedServiceHolder.bindings.value ?: return@runCatching
+            val prefs = service.getRemotePreferences(PREFS)
+            val editor = prefs.edit().putBoolean(COLOROS_ENABLED, enabled)
+            if (!enabled) {
+                val closePayload = JSONObject()
+                    .put("time", System.currentTimeMillis())
+                    .put("action", "close")
+                    .toString()
+                editor.putString(POPUP_REQUEST, closePayload)
+            }
+            editor.commit()
+        }.onFailure { Log.w(TAG, "Could not sync ColorOS toggle to RemotePreferences", it) }
+        Log.i(TAG, "ColorOS integration set to $enabled")
+    }
+
+    fun isHideLauncherIcon(context: android.content.Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(LOCAL_PREFS, android.content.Context.MODE_PRIVATE)
+            .getBoolean(HIDE_LAUNCHER_ICON, false)
+    }
+
+    fun setHideLauncherIcon(context: android.content.Context, hide: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(LOCAL_PREFS, android.content.Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(HIDE_LAUNCHER_ICON, hide)
+            .apply()
+        runCatching {
+            val service = XposedServiceHolder.bindings.value ?: return@runCatching
+            service.getRemotePreferences(PREFS)
+                .edit()
+                .putBoolean(HIDE_LAUNCHER_ICON, hide)
+                .commit()
+        }.onFailure { Log.w(TAG, "Could not sync hide_launcher_icon to RemotePreferences", it) }
+        Log.i(TAG, "Hide launcher icon set to $hide")
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun publishAirPodsAddresses(
+    context: android.content.Context,
+    scope: CoroutineScope,
+    devices: StateFlow<Map<MacAddress, Device<*, *, *>>>
+) = scope.launch {
+    val appleDevices = devices.flatMapLatest { map ->
+        flowOf(map.values.filterIsInstance<AppleDevice>())
+    }
+    val known = appleDevices.flatMapLatest { current ->
+        val sources = current.map { device ->
+            device.metadata.map { metadata ->
+                val model = metadata.model
+                (device.macAddress.value.uppercase() to model)
+                    .takeIf { model != AirPodsModel.UNKNOWN }
+            }
+        }
+        if (sources.isEmpty()) flowOf(emptyMap<String, AirPodsModel>())
+        else combine(sources) { entries -> entries.filterNotNull().toMap() }
+    }.distinctUntilChanged()
+
+    val live = appleDevices.flatMapLatest { current ->
+        val sources = current.map { device ->
+            combine(
+                device.state,
+                device.connectionState,
+                device.metadata,
+                device.settings
+            ) { _, _, _, _ ->
+                buildColorOsPodsState(device, context)
+            }
+        }
+        if (sources.isEmpty()) flowOf(null)
+        else combine(sources) { states ->
+            states.filterNotNull().firstOrNull { it.isConnected } ?: states.filterNotNull().firstOrNull()
+        }
+    }.distinctUntilChanged()
+
+    // Fast poll + explicit trigger so preference-backed toggles (High quality two-way, Flip Pitch/Roll,
+    // Auto-Recenter, etc.) sync immediately in both directions between LibrePods and ColorOS settings.
+    val heartbeat = flow {
+        while (true) {
+            emit(Unit)
+            delay(2.seconds)
+        }
+    }
+    combine(
+        known,
+        live,
+        XposedServiceHolder.bindings,
+        ColorOsIntegrationPrefs.enabledFlow(context),
+        heartbeat,
+        colorOsForceSyncFlow
+    ) { tuple ->
+        val addresses = tuple[0] as Map<String, AirPodsModel>
+        val latestDevice = devices.value.values.filterIsInstance<AppleDevice>()
+            .let { list -> list.firstOrNull { it.connectionState.value == ConnectionState.CONNECTED } ?: list.firstOrNull() }
+        val state = latestDevice?.let { buildColorOsPodsState(it, context) } ?: (tuple[1] as? ColorOsPodsState)
+        val service = tuple[2]
+        val enabled = tuple[3]
+        arrayOf(addresses, state, service, enabled)
+    }.collect { tuple ->
+        @Suppress("UNCHECKED_CAST")
+        val addresses = tuple[0] as Map<String, AirPodsModel>
+        val state = tuple[1] as ColorOsPodsState?
+        val service = tuple[2] as io.github.libxposed.service.XposedService? ?: return@collect
+        val enabled = tuple[3] as Boolean
+        runCatching {
+            val prefs = service.getRemotePreferences(PREFS)
+            val editor = prefs.edit()
+            if (prefs.getBoolean(COLOROS_ENABLED, true) != enabled) {
+                editor.putBoolean(COLOROS_ENABLED, enabled)
+            }
+            if (enabled) {
+                val encoded = addresses.keys.sorted().joinToString(",")
+                val pro3 = addresses.filterValues { it == AirPodsModel.AIRPODS_PRO_3 }
+                    .keys.sorted().joinToString(",")
+                val payload = state?.encode(System.currentTimeMillis())
+                if (prefs.getString(KNOWN_AIRPODS, "") != encoded) editor.putString(KNOWN_AIRPODS, encoded)
+                if (prefs.getString(PRO_3_ADDRESSES, "") != pro3) editor.putString(PRO_3_ADDRESSES, pro3)
+                if (payload != null) editor.putString(LIVE_STATE, payload)
+                check(editor.commit())
+                if (payload != null) Log.d(TAG, "ColorOS live AirPods state published")
+            } else {
+                check(editor.commit())
+            }
+        }.onFailure { Log.w(TAG, "Cannot publish ColorOS AirPods state", it) }
+    }
+}
+
+internal fun buildColorOsPodsState(
+    device: AppleDevice,
+    context: android.content.Context? = null
+): ColorOsPodsState {
+    val state = device.state.value
+    val metadata = device.metadata.value
+    val settings = device.settings.value
+    val connection = device.connectionState.value
+    val batteries = state.battery.associateBy { it.component }
+    fun level(component: BatteryComponent) =
+        batteries[component]?.level?.takeIf { it in 0..100 && batteries[component]?.status != BatteryStatus.DISCONNECTED } ?: -1
+    fun charging(component: BatteryComponent) = batteries[component]?.status in
+        setOf(BatteryStatus.CHARGING, BatteryStatus.OPTIMIZED_CHARGING)
+    fun ctrlBool(id: ControlCommandIdentifier, defaultVal: Boolean = false): Boolean {
+        val raw = state.controlStates[id]?.firstOrNull()?.toInt() ?: return defaultVal
+        return raw == 1
+    }
+    return ColorOsPodsState(
+        deviceName = metadata.name.ifBlank { device.bluetoothDevice.alias ?: "AirPods" },
+        macAddress = device.macAddress.value.uppercase(),
+        isConnected = connection == ConnectionState.CONNECTED,
+        leftBattery = level(BatteryComponent.LEFT),
+        rightBattery = level(BatteryComponent.RIGHT),
+        caseBattery = level(BatteryComponent.CASE),
+        leftCharging = charging(BatteryComponent.LEFT),
+        rightCharging = charging(BatteryComponent.RIGHT),
+        caseCharging = charging(BatteryComponent.CASE),
+        ancMode = state.controlStates[ControlCommandIdentifier.LISTENING_MODE]?.firstOrNull()?.toInt()
+            ?.and(0xff)?.takeIf { it in 1..4 } ?: 1,
+        inEar = state.componentState.any { it.status == ComponentStatus.IN_EAR },
+        earDetection = state.controlStates[ControlCommandIdentifier.EAR_DETECTION_CONFIG]
+            ?.firstOrNull()?.toInt() != 2,
+        conversationAwareness = ctrlBool(ControlCommandIdentifier.CONVERSATION_DETECT_CONFIG),
+        adaptiveVolume = ctrlBool(ControlCommandIdentifier.ADAPTIVE_VOLUME_CONFIG),
+        loudSoundReduction = state.loudSoundReductionEnabled,
+        caPauseMusic = settings.conversationAwarenessPauseMusicEnabled,
+        smartRouting = ctrlBool(ControlCommandIdentifier.SMART_ROUTING_MODE),
+        disconnectNotWearing = settings.disconnectWhenNotWearing,
+        sleepDetection = ctrlBool(ControlCommandIdentifier.SLEEP_DETECTION_CONFIG),
+        optimizedCharging = ctrlBool(ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE),
+        allowOffMode = ctrlBool(ControlCommandIdentifier.ALLOW_OFF_OPTION),
+        modelNumber = metadata.modelNumber,
+        firmwareVersion = metadata.version3,
+        micMode = state.controlStates[ControlCommandIdentifier.MIC_MODE]?.firstOrNull()?.toInt() ?: 0,
+        callFlipped = state.controlStates[ControlCommandIdentifier.CALL_MANAGEMENT_CONFIG]?.getOrNull(1) == 0x02.toByte(),
+        pressSpeed = state.controlStates[ControlCommandIdentifier.DOUBLE_CLICK_INTERVAL]?.firstOrNull()?.toInt() ?: 0,
+        holdDuration = state.controlStates[ControlCommandIdentifier.CLICK_HOLD_INTERVAL]?.firstOrNull()?.toInt() ?: 0,
+        oneBudAnc = ctrlBool(ControlCommandIdentifier.ONE_BUD_ANC_MODE),
+        chimeVolume = state.controlStates[ControlCommandIdentifier.CHIME_VOLUME]?.firstOrNull()?.toInt()?.and(0xFF) ?: 80,
+        volumeSwipe = ctrlBool(ControlCommandIdentifier.VOLUME_SWIPE_MODE, true),
+        swipeInterval = state.controlStates[ControlCommandIdentifier.VOLUME_SWIPE_INTERVAL]?.firstOrNull()?.toInt() ?: 1,
+        ppeEnabled = ctrlBool(ControlCommandIdentifier.PPE_TOGGLE_CONFIG),
+        leftLongPress = if (settings.leftLongPressAction == me.kavishdevar.librepods.core.data.StemAction.DIGITAL_ASSISTANT) 1 else 0,
+        rightLongPress = if (settings.rightLongPressAction == me.kavishdevar.librepods.core.data.StemAction.DIGITAL_ASSISTANT) 1 else 0,
+        cycleMask = state.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]?.firstOrNull()?.toInt()?.and(0xFF) ?: 0x0E,
+        eqEnabled = state.customEq.isEnabled(),
+        eqLow = state.customEq.low,
+        eqMid = state.customEq.mid,
+        eqHigh = state.customEq.high,
+        hearingAidEnabled = (state.controlStates[ControlCommandIdentifier.HEARING_AID]?.getOrNull(1) == 0x01.toByte()) &&
+            (state.controlStates[ControlCommandIdentifier.HEARING_ASSIST_CONFIG]?.getOrNull(0) == 0x01.toByte()),
+        headGesturesEnabled = settings.headGesturesEnabled,
+        headGesturesOffset = settings.headGesturesHorizontalOffset,
+        heartRateBpm = state.currentHeartRate?.bpm ?: 0,
+        isRecording = state.recordingState.isRecording,
+        trEnabled = me.kavishdevar.librepods.core.bluetooth.att.types
+            .parseTransparencySettingsResponse(state.transparencyData)?.enabled == true,
+        trAmp = ((me.kavishdevar.librepods.core.bluetooth.att.types
+            .parseTransparencySettingsResponse(state.transparencyData)?.netAmplification ?: 0.5f) * 100f).toInt().coerceIn(-100, 100),
+        trBal = ((me.kavishdevar.librepods.core.bluetooth.att.types
+            .parseTransparencySettingsResponse(state.transparencyData)?.balance ?: 0f) * 100f).toInt().coerceIn(-100, 100),
+        trTone = ((me.kavishdevar.librepods.core.bluetooth.att.types
+            .parseTransparencySettingsResponse(state.transparencyData)?.leftTone ?: 0f) * 100f).toInt().coerceIn(-100, 100),
+        trAnr = ((me.kavishdevar.librepods.core.bluetooth.att.types
+            .parseTransparencySettingsResponse(state.transparencyData)?.leftAmbientNoiseReduction ?: 0f) * 100f).toInt().coerceIn(0, 100),
+        trBoost = me.kavishdevar.librepods.core.bluetooth.att.types
+            .parseTransparencySettingsResponse(state.transparencyData)?.leftConversationBoost == true,
+        hrmAutoStart = settings.hrmAutoStart,
+        adaptiveStrength = (100 - (state.controlStates[ControlCommandIdentifier.AUTO_ANC_STRENGTH]?.firstOrNull()?.toInt()?.and(0xFF) ?: 50)).coerceIn(0, 100),
+        highQualityTwoWay = runCatching {
+            val p = me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
+            p.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_ENABLED, false) &&
+                p.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
+        }.getOrDefault(false),
+        flipPitchRoll = runCatching {
+            val primaryRight = state.primaryComponent == me.kavishdevar.librepods.core.devices.DeviceComponent.RIGHT
+            val key = if (primaryRight) me.kavishdevar.librepods.services.SpatialHeadTrackingController.MIRROR_EAR_RIGHT_PREF_KEY
+                else me.kavishdevar.librepods.services.SpatialHeadTrackingController.MIRROR_EAR_LEFT_PREF_KEY
+            context?.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)?.getBoolean(key, false) ?: false
+        }.getOrDefault(false),
+        appleRecenter = runCatching {
+            context?.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+                ?.getBoolean(me.kavishdevar.librepods.services.SpatialHeadTrackingController.APPLE_RECENTER_PREF_KEY, false)
+                ?: false
+        }.getOrDefault(false),
+        recordingsList = runCatching {
+            val repo = (context?.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.recordingRepository
+            val fmt = java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault())
+            repo?.recordings()?.take(15)?.joinToString("\n") { rec ->
+                "${rec.file.nameWithoutExtension}|${fmt.format(java.util.Date(rec.file.lastModified()))}|${rec.file.absolutePath}"
+            } ?: ""
+        }.getOrDefault(""),
+        findMySignedIn = runCatching {
+            context != null && me.kavishdevar.librepods.debug.FindMyKeyVault(context).exists()
+        }.getOrDefault(false),
+        findMyAutoSync = runCatching {
+            context != null && me.kavishdevar.librepods.debug.FindMyAutoRefresh.isEnabled(context)
+        }.getOrDefault(false),
+        findMyAutoInfo = runCatching {
+            context?.let { me.kavishdevar.librepods.debug.FindMyAutoRefresh.lastRun(it) } ?: ""
+        }.getOrDefault(""),
+        findMyItemsJson = runCatching {
+            if (context == null) "" else {
+                val keys = me.kavishdevar.librepods.debug.FindMyKeyVault(context)
+                val locs = me.kavishdevar.librepods.debug.FindMyKeyVault.forLocation(context)
+                val items = me.kavishdevar.librepods.presentation.components.apple.readItems(keys, locs).first
+                val arr = org.json.JSONArray()
+                items.forEach { item ->
+                    val o = JSONObject().put("label", item.label)
+                    item.latest?.let { pt ->
+                        o.put("lat", pt.latitude).put("lon", pt.longitude).put("ts", pt.publishedAtEpochMs)
+                    }
+                    arr.put(o)
+                }
+                arr.toString()
+            }
+        }.getOrDefault("")
+    )
+}
+
+/**
+ * Request the native ColorOS AirPods bottom popup (AirpodsDiscoveryActivity) via our hook
+ * inside com.heytap.mydevices (which owns the non-exported activity and holds background
+ * activity start privileges). Atomically writes the latest LIVE_STATE alongside POPUP_REQUEST
+ * so battery levels are immediately available when the popup opens.
+ */
+internal fun tryShowColorOsNativePopup(
+    context: android.content.Context,
+    device: AppleDevice
+): Boolean = runCatching {
+    if (!ColorOsIntegrationPrefs.isEnabled(context)) return@runCatching false
+    val service = XposedServiceHolder.bindings.value ?: return@runCatching false
+    // Verify AirpodsDiscoveryActivity exists in the installed MyDevices APK.
+    context.packageManager.getActivityInfo(
+        android.content.ComponentName(
+            MY_DEVICES,
+            "com.heytap.mydevices.plugin.airpods.ui.AirpodsDiscoveryActivity"
+        ),
+        0
+    )
+    val now = System.currentTimeMillis()
+    val modelName = me.kavishdevar.librepods.core.devices.AirPodsSpecs
+        .getSpec(device.metadata.value.model).name
+    val podsState = buildColorOsPodsState(device, context)
+    if (listOf(podsState.leftBattery, podsState.rightBattery, podsState.caseBattery).none { it in 1..100 }) {
+        Log.i(TAG, "Skipping native ColorOS popup: no valid battery levels yet")
+        return@runCatching true
+    }
+    val livePayload = podsState.encode(now)
+    val popupPayload = JSONObject()
+        .put("time", now)
+        .put("action", "open")
+        .put("mac", device.macAddress.value.uppercase())
+        .put("model", modelName)
+        .toString()
+    val prefs = service.getRemotePreferences(PREFS)
+    check(
+        prefs.edit()
+            .putString(LIVE_STATE, livePayload)
+            .putString(POPUP_REQUEST, popupPayload)
+            .commit()
+    )
+    Log.i(TAG, "Requested native ColorOS AirPods bottom popup ($modelName, L=${podsState.leftBattery} R=${podsState.rightBattery} C=${podsState.caseBattery})")
+    true
+}.onFailure { Log.w(TAG, "Native ColorOS AirPods popup unavailable", it) }.getOrDefault(false)
+
+/** Dismiss the active native ColorOS AirPods bottom popup (e.g. on lid close or in-ear). */
+internal fun closeColorOsNativePopup() {
+    runCatching {
+        val service = XposedServiceHolder.bindings.value ?: return
+        val payload = JSONObject()
+            .put("time", System.currentTimeMillis())
+            .put("action", "close")
+            .toString()
+        service.getRemotePreferences(PREFS).edit().putString(POPUP_REQUEST, payload).commit()
+    }
+}
+
+private val colorOsForceSyncFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
+private var headPoseStreamJob: kotlinx.coroutines.Job? = null
+private var activeRecPlayer: android.media.MediaPlayer? = null
+private var activeRecIndex: Int = -1
+
+private fun broadcastRecordingsList(context: android.content.Context) {
+    runCatching {
+        val repo = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.recordingRepository
+        val fmt = java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault())
+        val payload = repo?.recordings()?.take(15)?.joinToString("\n") { rec ->
+            "${rec.file.nameWithoutExtension}|${fmt.format(java.util.Date(rec.file.lastModified()))}|${rec.file.absolutePath}"
+        } ?: ""
+        context.sendBroadcast(
+            android.content.Intent("me.kavishdevar.librepods.COLOROS_RECORDINGS_UPDATED")
+                .setPackage(MY_DEVICES)
+                .putExtra("list", payload)
+        )
+    }
+}
+
+/** Receive native ColorOS control broadcasts and forward them through LibrePods' AACP path. */
+internal fun registerColorOsControlReceiver(
+    context: android.content.Context,
+    devices: StateFlow<Map<MacAddress, Device<*, *, *>>>
+): android.content.BroadcastReceiver {
+    val receiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
+            if (intent?.action != ACTION_COLOROS_CONTROL) return
+            val kind = intent.getStringExtra("kind") ?: return
+            val mac = intent.getStringExtra("mac")
+            val value = intent.getIntExtra("value", -1)
+            val device = (mac?.let { devices.value[MacAddress(it)] }
+                ?: devices.value.values.firstOrNull {
+                    it is AppleDevice && it.connectionState.value == ConnectionState.CONNECTED
+                }
+                ?: devices.value.values.firstOrNull { it is AppleDevice }) as? AppleDevice ?: return
+            if (kind == "popup") {
+                tryShowColorOsNativePopup(context, device)
+                return
+            }
+            if (kind == "popup_close") {
+                closeColorOsNativePopup()
+                return
+            }
+            val offlineKinds = setOf(
+                "disconnect_not_wearing", "ca_pause", "hrm_auto_start",
+                "high_quality_two_way", "flip_pitch_roll", "apple_recenter",
+                "play_recording", "delete_recording", "rename_recording", "share_recording",
+                "findmy_auto_sync", "findmy_sync_now"
+            )
+            if (kind !in offlineKinds && device.connectionState.value != ConnectionState.CONNECTED) return
+            when (kind) {
+                "anc" -> {
+                    if (value !in 1..4) return
+                    device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE, value)
+                    Log.i(TAG, "ColorOS listening mode $value applied to AirPods")
+                }
+                "ca" -> {
+                    val cmd = if (value == 1) 1 else 2
+                    device.setControlCommand(ControlCommandIdentifier.CONVERSATION_DETECT_CONFIG, cmd)
+                    Log.i(TAG, "ColorOS conversation awareness ($cmd) applied to AirPods")
+                }
+                "ear" -> {
+                    val enabled = value == 1
+                    device.setControlCommand(ControlCommandIdentifier.EAR_DETECTION_CONFIG, enabled)
+                    device.updateSettings { it.copy(earDetectionEnabled = enabled) }
+                    Log.i(TAG, "ColorOS ear detection ($enabled) applied to AirPods")
+                }
+                "adaptive_vol" -> {
+                    device.setControlCommand(ControlCommandIdentifier.ADAPTIVE_VOLUME_CONFIG, value == 1)
+                    Log.i(TAG, "ColorOS adaptive volume (${value == 1}) applied")
+                }
+                "loud_sound" -> {
+                    val on = value == 1
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                        runCatching {
+                            device.writeATTCharacteristic(
+                                me.kavishdevar.librepods.core.bluetooth.att.ATTHandle.LOUD_SOUND_REDUCTION,
+                                byteArrayOf(if (on) 0x01.toByte() else 0x00.toByte())
+                            )
+                        }
+                    }
+                    Log.i(TAG, "ColorOS loud sound reduction ($on) applied")
+                }
+                "ca_pause" -> {
+                    device.updateSettings { it.copy(conversationAwarenessPauseMusicEnabled = value == 1) }
+                    Log.i(TAG, "ColorOS CA pause music (${value == 1}) applied")
+                }
+                "smart_routing" -> {
+                    device.setControlCommand(ControlCommandIdentifier.SMART_ROUTING_MODE, value == 1)
+                    Log.i(TAG, "ColorOS smart routing (${value == 1}) applied")
+                }
+                "disconnect_not_wearing" -> {
+                    device.updateSettings { it.copy(disconnectWhenNotWearing = value == 1) }
+                    Log.i(TAG, "ColorOS disconnect-when-not-wearing (${value == 1}) applied")
+                }
+                "sleep_detect" -> {
+                    device.setControlCommand(ControlCommandIdentifier.SLEEP_DETECTION_CONFIG, value == 1)
+                    Log.i(TAG, "ColorOS sleep detection (${value == 1}) applied")
+                }
+                "opt_charging" -> {
+                    device.setControlCommand(ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE, value == 1)
+                    Log.i(TAG, "ColorOS optimized charging (${value == 1}) applied")
+                }
+                "allow_off" -> {
+                    device.setControlCommand(ControlCommandIdentifier.ALLOW_OFF_OPTION, value == 1)
+                    Log.i(TAG, "ColorOS allow off listening mode (${value == 1}) applied")
+                }
+                "mic_mode" -> {
+                    if (value in 0..2) device.setControlCommand(ControlCommandIdentifier.MIC_MODE, value)
+                }
+                "call_flipped" -> {
+                    device.setControlCommand(
+                        ControlCommandIdentifier.CALL_MANAGEMENT_CONFIG,
+                        if (value == 1) byteArrayOf(0x00, 0x02) else byteArrayOf(0x00, 0x03)
+                    )
+                }
+                "press_speed" -> {
+                    if (value in 0..2) device.setControlCommand(ControlCommandIdentifier.DOUBLE_CLICK_INTERVAL, value.toByte())
+                }
+                "hold_duration" -> {
+                    if (value in 0..2) device.setControlCommand(ControlCommandIdentifier.CLICK_HOLD_INTERVAL, value.toByte())
+                }
+                "one_bud_anc" -> {
+                    device.setControlCommand(ControlCommandIdentifier.ONE_BUD_ANC_MODE, value == 1)
+                }
+                "chime_vol" -> {
+                    // AirPods AACP CHIME_VOLUME raw byte is 15..100 (80 = 100% default, 100 = 125% max).
+                    val raw = value.coerceIn(15, 100)
+                    device.setControlCommand(
+                        ControlCommandIdentifier.CHIME_VOLUME,
+                        byteArrayOf(raw.toByte(), 0x50)
+                    )
+                }
+                "vol_swipe" -> {
+                    device.setControlCommand(ControlCommandIdentifier.VOLUME_SWIPE_MODE, value == 1)
+                }
+                "swipe_interval" -> {
+                    if (value in 1..3) device.setControlCommand(ControlCommandIdentifier.VOLUME_SWIPE_INTERVAL, value.toByte())
+                }
+                "ppe" -> {
+                    device.setControlCommand(ControlCommandIdentifier.PPE_TOGGLE_CONFIG, value == 1)
+                }
+                "left_lp" -> {
+                    device.setLongPressAction(
+                        "left",
+                        if (value == 1) me.kavishdevar.librepods.core.data.StemAction.DIGITAL_ASSISTANT
+                        else me.kavishdevar.librepods.core.data.StemAction.CYCLE_listening_mode_MODES
+                    )
+                }
+                "right_lp" -> {
+                    device.setLongPressAction(
+                        "right",
+                        if (value == 1) me.kavishdevar.librepods.core.data.StemAction.DIGITAL_ASSISTANT
+                        else me.kavishdevar.librepods.core.data.StemAction.CYCLE_listening_mode_MODES
+                    )
+                }
+                "cycle_toggle" -> {
+                    if (value in listOf(0x01, 0x02, 0x04, 0x08)) device.toggleListeningMode(value)
+                }
+                "cycle_anc" -> device.toggleListeningMode(0x02)
+                "cycle_adp" -> device.toggleListeningMode(0x08)
+                "cycle_trp" -> device.toggleListeningMode(0x04)
+                "cycle_off" -> device.toggleListeningMode(0x01)
+                "eq_enabled" -> device.setCustomEqEnabled(value == 1)
+                "eq_all" -> {
+                    val low = ((value shr 16) and 0xFF).coerceIn(0, 100)
+                    val mid = ((value shr 8) and 0xFF).coerceIn(0, 100)
+                    val high = (value and 0xFF).coerceIn(0, 100)
+                    device.setCustomEqEnabled(true)
+                    device.setCustomEq(low, mid, high)
+                    Log.i(TAG, "ColorOS EQ applied atomically: low=$low mid=$mid high=$high")
+                }
+                "eq_low" -> {
+                    val eq = device.state.value.customEq
+                    device.setCustomEqEnabled(true)
+                    device.setCustomEq(value.coerceIn(0, 100), eq.mid, eq.high)
+                }
+                "eq_mid" -> {
+                    val eq = device.state.value.customEq
+                    device.setCustomEqEnabled(true)
+                    device.setCustomEq(eq.low, value.coerceIn(0, 100), eq.high)
+                }
+                "eq_high" -> {
+                    val eq = device.state.value.customEq
+                    device.setCustomEqEnabled(true)
+                    device.setCustomEq(eq.low, eq.mid, value.coerceIn(0, 100))
+                }
+                "eq_preset" -> {
+                    device.setCustomEqEnabled(true)
+                    when (value) {
+                        0 -> device.setCustomEq(50, 50, 50)
+                        1 -> device.setCustomEq(80, 50, 45)
+                        2 -> device.setCustomEq(40, 75, 55)
+                        3 -> device.setCustomEq(45, 55, 80)
+                    }
+                }
+                "hearing_aid" -> {
+                    if (value == 1) {
+                        device.setControlCommand(ControlCommandIdentifier.HEARING_AID, byteArrayOf(0x01, 0x01))
+                        device.setControlCommand(ControlCommandIdentifier.HEARING_ASSIST_CONFIG, 0x01.toByte())
+                    } else {
+                        device.setControlCommand(ControlCommandIdentifier.HEARING_AID, byteArrayOf(0x01, 0x02))
+                        device.setControlCommand(ControlCommandIdentifier.HEARING_ASSIST_CONFIG, 0x02.toByte())
+                    }
+                }
+                "head_gestures" -> device.setHeadGesturesEnabled(value == 1)
+                "hg_offset" -> device.setHeadGesturesHorizontalOffset(if (value == 1) 26 else 28)
+                "flip_pitch_roll" -> {
+                    val primaryRight = device.state.value.primaryComponent == me.kavishdevar.librepods.core.devices.DeviceComponent.RIGHT
+                    val key = if (primaryRight) me.kavishdevar.librepods.services.SpatialHeadTrackingController.MIRROR_EAR_RIGHT_PREF_KEY
+                        else me.kavishdevar.librepods.services.SpatialHeadTrackingController.MIRROR_EAR_LEFT_PREF_KEY
+                    context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+                        .edit().putBoolean(key, value == 1).apply()
+                    colorOsForceSyncFlow.value = System.nanoTime()
+                }
+                "apple_recenter" -> {
+                    context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean(
+                            me.kavishdevar.librepods.services.SpatialHeadTrackingController.APPLE_RECENTER_PREF_KEY,
+                            value == 1
+                        )
+                        .apply()
+                    colorOsForceSyncFlow.value = System.nanoTime()
+                }
+                "test_head_gesture" -> {
+                    device.detectHeadGestures { yes ->
+                        runCatching {
+                            context.sendBroadcast(
+                                android.content.Intent("me.kavishdevar.librepods.COLOROS_GESTURE_RESULT")
+                                    .setPackage(MY_DEVICES)
+                                    .putExtra("yes", yes)
+                            )
+                        }
+                    }
+                }
+                "head_tracking" -> {
+                    if (value == 1) {
+                        device.startHeadTracking()
+                        headPoseStreamJob?.cancel()
+                        headPoseStreamJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                            var lastSentMs = 0L
+                            // Subscribing to HeadPoseTelemetry.latest flips telemetryActive=true in AACPManager!
+                            me.kavishdevar.librepods.core.privileged.HeadPoseTelemetry.latest.collect { s ->
+                                if (s == null) return@collect
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastSentMs < 60L) return@collect
+                                lastSentMs = now
+                                runCatching {
+                                    context.sendBroadcast(
+                                        android.content.Intent("me.kavishdevar.librepods.COLOROS_HEAD_POSE")
+                                            .setPackage(MY_DEVICES)
+                                            .putExtra("x", s.headX)
+                                            .putExtra("y", s.headY)
+                                            .putExtra("z", s.headZ)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        headPoseStreamJob?.cancel()
+                        headPoseStreamJob = null
+                        device.stopHeadTracking()
+                    }
+                }
+                "recenter_head" -> me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
+                    .putBoolean("apple_recenter", true)
+                "hr_measure" -> if (value == 1) device.startHr() else device.stopHr()
+                "hrm_auto_start" -> device.updateSettings { it.copy(hrmAutoStart = value == 1) }
+                "workout_toggle" -> {
+                    val wm = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.workoutManager
+                    if (value == 1) {
+                        device.startHr()
+                        wm?.start()
+                    } else {
+                        wm?.stop()
+                    }
+                }
+                "auto_anc_strength" -> {
+                    device.setControlCommand(
+                        ControlCommandIdentifier.AUTO_ANC_STRENGTH,
+                        (100 - value.coerceIn(0, 100)).coerceIn(0, 100)
+                    )
+                }
+                "high_quality_two_way" -> {
+                    val on = value == 1
+                    val p = me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
+                    p.putBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_ENABLED, on)
+                    p.putBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_SPOOF_CALL_MODE, on)
+                    colorOsForceSyncFlow.value = System.nanoTime()
+                }
+                "findmy_auto_sync" -> {
+                    me.kavishdevar.librepods.debug.FindMyAutoRefresh.setEnabled(context, value == 1)
+                    colorOsForceSyncFlow.value = System.nanoTime()
+                }
+                "findmy_sync_now" -> {
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                        runCatching {
+                            val keys = me.kavishdevar.librepods.debug.FindMyKeyVault(context)
+                            val account = me.kavishdevar.librepods.debug.FindMyKeyVault.forAccount(context)
+                            val locs = me.kavishdevar.librepods.debug.FindMyKeyVault.forLocation(context)
+                            val importer = me.kavishdevar.librepods.debug.PythonFindMyCloudImporter(context)
+                            me.kavishdevar.librepods.debug.CaseLocationFetcher(
+                                context,
+                                keys,
+                                account,
+                                locs,
+                                me.kavishdevar.librepods.findmy.FindMyPython.anisette(),
+                                refreshToken = {
+                                    val body = importer.refreshTokens()
+                                    val json = runCatching { JSONObject(body) }.getOrNull()
+                                    if (json?.optBoolean("ok") == true && json.optBoolean("hasToken")) {
+                                        account.save(body)
+                                        body
+                                    } else null
+                                }
+                            ).run(24) { }
+                        }.onFailure { Log.w(TAG, "Find My sync failed", it) }
+                        colorOsForceSyncFlow.value = System.nanoTime()
+                    }
+                }
+                "record_toggle" -> {
+                    val repo = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.recordingRepository
+                    if (value == 1) {
+                        if (repo != null) device.startRecording(repo.createRecording())
+                    } else {
+                        device.stopRecording()
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                            delay(1300)
+                            broadcastRecordingsList(context)
+                        }
+                    }
+                }
+                "play_recording" -> {
+                    val repo = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.recordingRepository
+                    val list = repo?.recordings().orEmpty()
+                    runCatching { activeRecPlayer?.stop(); activeRecPlayer?.release() }
+                    activeRecPlayer = null
+                    if (activeRecIndex == value) {
+                        activeRecIndex = -1
+                    } else if (value in list.indices) {
+                        activeRecIndex = value
+                        runCatching {
+                            activeRecPlayer = android.media.MediaPlayer().apply {
+                                setDataSource(list[value].file.absolutePath)
+                                prepare()
+                                setOnCompletionListener {
+                                    activeRecIndex = -1
+                                    release()
+                                    activeRecPlayer = null
+                                }
+                                start()
+                            }
+                        }
+                    }
+                }
+                "delete_recording" -> {
+                    val repo = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.recordingRepository
+                    val list = repo?.recordings().orEmpty()
+                    if (value in list.indices) {
+                        if (activeRecIndex == value) {
+                            runCatching { activeRecPlayer?.stop(); activeRecPlayer?.release() }
+                            activeRecPlayer = null
+                            activeRecIndex = -1
+                        }
+                        repo?.delete(list[value])
+                        broadcastRecordingsList(context)
+                    }
+                }
+                "rename_recording" -> {
+                    val newName = intent.getStringExtra("extra_text")?.trim()?.replace(Regex("[^a-zA-Z0-9 _-]"), "")
+                    val repo = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.recordingRepository
+                    val list = repo?.recordings().orEmpty()
+                    if (!newName.isNullOrBlank() && value in list.indices) {
+                        val file = list[value].file
+                        val ext = file.extension.ifBlank { "wav" }
+                        val target = java.io.File(file.parentFile, "$newName.$ext")
+                        if (!target.exists()) file.renameTo(target)
+                        broadcastRecordingsList(context)
+                    }
+                }
+                "share_recording" -> {
+                    val repo = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.recordingRepository
+                    val list = repo?.recordings().orEmpty()
+                    if (value in list.indices) {
+                        runCatching {
+                            val file = list[value].file
+                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                "${me.kavishdevar.librepods.BuildConfig.APPLICATION_ID}.fileprovider",
+                                file
+                            )
+                            val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "audio/wav"
+                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(
+                                android.content.Intent.createChooser(share, file.nameWithoutExtension)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure { Log.w(TAG, "Share recording failed", it) }
+                    }
+                }
+                "tr_enabled", "tr_amp", "tr_bal", "tr_tone", "tr_anr", "tr_boost" -> {
+                    val cur = me.kavishdevar.librepods.core.bluetooth.att.types
+                        .parseTransparencySettingsResponse(device.state.value.transparencyData)
+                    val en = if (kind == "tr_enabled") value == 1 else (cur?.enabled ?: false)
+                    val amp = if (kind == "tr_amp") value.coerceIn(-100, 100) / 100f else (cur?.netAmplification ?: 0.5f)
+                    val bal = if (kind == "tr_bal") value.coerceIn(-100, 100) / 100f else (cur?.balance ?: 0f)
+                    val tone = if (kind == "tr_tone") value.coerceIn(-100, 100) / 100f else (cur?.leftTone ?: 0f)
+                    val anr = if (kind == "tr_anr") value.coerceIn(0, 100) / 100f else (cur?.leftAmbientNoiseReduction ?: 0f)
+                    val boost = if (kind == "tr_boost") value == 1 else (cur?.leftConversationBoost ?: false)
+                    val eqArr = cur?.leftEQ ?: FloatArray(8)
+                    val updated = me.kavishdevar.librepods.core.bluetooth.att.types.TransparencySettings(
+                        enabled = en,
+                        leftEQ = eqArr,
+                        rightEQ = eqArr,
+                        leftAmplification = amp + if (bal < 0f) -bal else 0f,
+                        rightAmplification = amp + if (bal > 0f) bal else 0f,
+                        leftTone = tone,
+                        rightTone = tone,
+                        leftConversationBoost = boost,
+                        rightConversationBoost = boost,
+                        leftAmbientNoiseReduction = anr,
+                        rightAmbientNoiseReduction = anr,
+                        netAmplification = amp,
+                        balance = bal
+                    )
+                    me.kavishdevar.librepods.core.bluetooth.att.types.sendTransparencySettings(
+                        writer = { handle, bytes ->
+                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                device.writeATTCharacteristic(handle, bytes)
+                            }
+                        },
+                        transparencySettings = updated
+                    )
+                }
+                "media" -> {
+                    val enabled = value == 1
+                    me.kavishdevar.librepods.services.PrivilegedServiceHolder.setConnectionPolicy(
+                        context,
+                        device.macAddress.value,
+                        android.bluetooth.BluetoothProfile.A2DP,
+                        if (enabled) 100 else 0
+                    )
+                    if (enabled) device.connectA2dp() else device.disconnectAudio()
+                    Log.i(TAG, "ColorOS Media Audio (A2DP) set to $enabled")
+                }
+                "phone" -> {
+                    val enabled = value == 1
+                    device.setHfpEnabled(enabled)
+                    me.kavishdevar.librepods.services.PrivilegedServiceHolder.setConnectionPolicy(
+                        context,
+                        device.macAddress.value,
+                        android.bluetooth.BluetoothProfile.HEADSET,
+                        if (enabled) 100 else 0
+                    )
+                    Log.i(TAG, "ColorOS Phone calls (HFP) set to $enabled")
+                }
+                "volsync" -> {
+                    val disabled = value != 1
+                    Thread {
+                        runCatching {
+                            Runtime.getRuntime()
+                                .exec(arrayOf("su", "-c", "setprop persist.bluetooth.disableabsvol $disabled"))
+                                .waitFor()
+                            Log.i(TAG, "ColorOS Device volume sync set to ${!disabled}")
+                        }.onFailure { Log.w(TAG, "Could not set persist.bluetooth.disableabsvol", it) }
+                    }.start()
+                }
+            }
+        }
+    }
+    context.registerReceiver(
+        receiver,
+        android.content.IntentFilter(ACTION_COLOROS_CONTROL),
+        android.content.Context.RECEIVER_EXPORTED
+    )
+    return receiver
+}

@@ -304,7 +304,8 @@ class AppleDevice(
     /**
      * Counterpart of [acquireMicrophoneStream].
      *
-     * Important: this always forces a full A2DP disconnect/connect cycle via [reconnectA2dp],
+     * Central VoIP passes reconnectMedia=false to preserve playback during route changes.
+     * By default this forces a full A2DP disconnect/connect cycle via [reconnectA2dp],
      * the same thing [endMicrophoneStream] already relied on. A previous version of this
      * function used the softer [reconnectA2dpIfDown], which only reconnects if A2DP's
      * *connection state* actually dropped. In practice A2DP can stay "connected" while having
@@ -313,8 +314,9 @@ class AppleDevice(
      * disconnect/connect, not by checking the connection state. Skipping that reconnect left
      * media playback stuck at reduced quality even after the call/virtual mic session ended.
      */
-    fun releaseMicrophoneStream() {
+    fun releaseMicrophoneStream(reconnectMedia: Boolean = true) {
         aacp.endMicrophoneStream()
+        if (!reconnectMedia) return
         CoroutineScope(Dispatchers.IO).launch {
             delay(200.milliseconds)
             logA2dpState("200ms after mic stream stop, before forced A2DP reconnect")

@@ -555,4 +555,25 @@
     <string name="head_tracking_replay_logs">Recorded logs</string>
     <string name="head_tracking_replay_no_logs">No logs yet. Use Start logging to record one.</string>
     <string name="head_tracking_replay_recording">%s (recording)</string>
+    <string name="coloros_connected">Connected</string>
+    <string name="coloros_disconnected">Disconnected</string>
+    <string name="coloros_disconnect">Disconnect</string>
+    <string name="coloros_noise_control">Noise control</string>
+    <string name="coloros_audio_effects">Audio effects</string>
+    <string name="coloros_spatial_audio">Personalized Spatial Audio</string>
+    <string name="coloros_earbud_settings">Earbud settings</string>
+    <string name="coloros_case">Case</string>
+    <string name="coloros_in_ear_desc">Pause audio playback when either earphone is removed and resume when it is worn again.</string>
+    <string name="coloros_vol_sync">Device volume sync</string>
+    <string name="coloros_vol_sync_desc">Sync your Bluetooth device\'s volume with this device.</string>
+    <string name="coloros_mac_address">Device MAC address</string>
+    <string name="coloros_unpair">Unpair</string>
+    <string name="coloros_rename_title">Rename device</string>
+    <string name="coloros_unpair_confirm_title">Unpair device?</string>
+    <string name="coloros_unpair_confirm_msg">Your phone will no longer be paired with this device.</string>
+    <string name="coloros_integration_title">ColorOS Integration</string>
+    <string name="coloros_integration_toggle">Native ColorOS Integration</string>
+    <string name="coloros_integration_description">Use native ColorOS Fluid Cloud, bottom popup, Bluetooth settings, and volume panel controls instead of LibrePods overlays.</string>
+    <string name="hide_launcher_icon_toggle">Hide app icon from system launcher</string>
+    <string name="hide_launcher_icon_description">Hides LibrePods from the home screen and app drawer. You can still open it anytime from LSPosed / Vector.</string>
 </resources>

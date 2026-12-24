@@ -547,6 +547,20 @@ fun AppleSettingsScreen(
 
             if (uiState.vendorIdHook) {
                 item(key = "spacer_hq_two_way_audio") { Spacer(modifier = Modifier.height(16.dp)) }
+                item(key = "central_voip_mic") {
+                    val prefs = remember { me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create() }
+                    val key = me.kavishdevar.librepods.audio.virtualmic.VoipCapture.CENTRAL
+                    var central by remember { mutableStateOf(prefs.getBoolean(key, false)) }
+                    StyledToggle(
+                        label = "Central VoIP microphone (Experimental)",
+                        description = "Requires High quality two way audio and Xposed for Bluetooth. Uses the AirPods mic for supported VoIP calls without app hooks. Select system_server in Vector for experimental A2DP playback. Restart calling apps after switching.",
+                        checked = central,
+                        onCheckedChange = { value ->
+                            prefs.putBoolean(key, value)
+                            central = prefs.getBoolean(key, false)
+                        }
+                    )
+                }
                 item(key = "hq_two_way_audio") {
                     // Ein Schalter für das komplette Feature: das virtuelle Mikrofon
                     // (AACP-Mic in VoIP-Apps) **und** der Spoof-Call-Mode, der die Apps
@@ -554,7 +568,7 @@ fun AppleSettingsScreen(
                     // Medienstrom über A2DP weiterläuft. Beides muss zusammen an sein.
                     StyledToggle(
                         label = "High quality two way audio",
-                        description = "Streams the AirPods microphone straight into supported VoIP apps and keeps call audio on A2DP, so both directions run at full bandwidth instead of the narrow-band call profile. Xposed required.",
+                        description = "Enables the AirPods microphone for VoIP. App hooks also keep playback on A2DP unless Central VoIP microphone is selected. Xposed required.",
                         checked = uiState.virtualMic && uiState.virtualMicSpoofMode,
                         onCheckedChange = { checked ->
                             setVirtualMic(checked)

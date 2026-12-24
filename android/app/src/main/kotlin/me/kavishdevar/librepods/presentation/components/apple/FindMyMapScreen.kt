@@ -64,6 +64,29 @@ import me.kavishdevar.librepods.debug.FindMyKeyVault
 import me.kavishdevar.librepods.debug.PythonFindMyCloudImporter
 import me.kavishdevar.librepods.findmy.FindMyPython
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import me.kavishdevar.librepods.core.R as coreR
+import me.kavishdevar.librepods.presentation.activities.ColorOsCard
+import me.kavishdevar.librepods.presentation.activities.ColorOsGlassBackButton
+import me.kavishdevar.librepods.presentation.activities.ColorOsToggleRow
+import me.kavishdevar.librepods.presentation.activities.SectionHeader
+import me.kavishdevar.librepods.presentation.activities.SubpageDivider
+import me.kavishdevar.librepods.presentation.utils.LocalDebugMode
 import org.json.JSONObject
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
@@ -125,180 +148,307 @@ fun FindMyMapScreen(
 
     // Die Punkte als Marker, die ausgewaehlten hervorgehoben.
     val points = items.mapNotNull { item -> item.latest?.let { item to it } }
+    val isDark = isSystemInDarkTheme()
+    val isDe = Locale.getDefault().language.equals("de", ignoreCase = true)
+    fun loc(en: String, de: String) = if (isDe) de else en
+    val bgColor = if (isDark) Color(0xFF000000) else Color(0xFFF5F5F7)
+    val teal = Color(0xFF3D9EB0)
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val debugMode = LocalDebugMode.current
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        OsmMap(
-            points = points,
-            selected = selected,
-            onMapClick = { expanded = !expanded },
-            modifier = Modifier.fillMaxSize()
-        )
+    // Photorealistic AirPods Pro 3 bitmaps for Case, Left AirPod, and Right AirPod
+    val caseBmp = remember(context) {
+        runCatching { BitmapFactory.decodeResource(context.resources, coreR.drawable.img_airpods_pro_3_case) }.getOrNull()
+    }
+    val budsBmp = remember(context) {
+        runCatching { BitmapFactory.decodeResource(context.resources, coreR.drawable.img_airpods_pro_3_buds) }.getOrNull()
+    }
+    val leftBmp = remember(budsBmp) {
+        budsBmp?.let { runCatching { Bitmap.createBitmap(it, 0, 0, it.width / 2, it.height) }.getOrNull() }
+    }
+    val rightBmp = remember(budsBmp) {
+        budsBmp?.let { runCatching { Bitmap.createBitmap(it, it.width / 2, 0, it.width - it.width / 2, it.height) }.getOrNull() }
+    }
 
-        // Zurueck und Titel - im Vollbild ausgeblendet.
-        if (!expanded) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(24.dp))
-                        .clickable(onClick = onClose)
-                ) {
-                    Text("‹", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                }
-                Spacer(modifier = Modifier.height(0.dp))
-                Text(
-                    text = "Find My",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(start = 12.dp)
-                )
-            }
+    fun findComponent(vararg needles: String): FindMyItem? =
+        items.firstOrNull { item ->
+            val low = item.label.lowercase(Locale.ROOT)
+            needles.any { low.contains(it) }
         }
 
-        // Unterer Block: Geraete, Route, Schalter.
-        if (!expanded) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .heightIn(max = maxHeight * 0.65f)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .verticalScroll(detailsScroll)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (points.isEmpty()) {
-                    Text(
-                        text = "Noch keine Sichtung. Sobald ein fremdes Apple-Gerät die AirPods " +
-                            "gesehen hat, erscheint hier ein Punkt.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
+    val caseItem = findComponent("case", "ladecase", "etui") ?: items.getOrNull(0)
+    val leftItem = findComponent("left", "links", "linker") ?: items.getOrNull(1)
+    val rightItem = findComponent("right", "rechts", "rechter") ?: items.getOrNull(2)
 
-                items.forEach { item ->
-                    DeviceRow(
-                        item = item,
-                        selected = selected == item.record,
-                        onClick = { selected = if (selected == item.record) null else item.record }
-                    )
-                }
-
-                val chosen = items.firstOrNull { it.record == selected }?.latest
-                if (chosen != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { navigate(context, chosen.latitude, chosen.longitude) }
-                    ) {
-                        Text(
-                            text = "Route starten",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 14.dp)
-                        )
+    fun triggerSyncNow() {
+        if (busy) return
+        scope.launch {
+            busy = true
+            status = loc("Synchronizing location…", "Standort wird synchronisiert…")
+            val report = runCatching {
+                val lines = StringBuilder()
+                CaseLocationFetcher(
+                    context,
+                    keys,
+                    account,
+                    locations,
+                    FindMyPython.anisette(),
+                    refreshToken = {
+                        val body = importer.refreshTokens()
+                        val json = runCatching { JSONObject(body) }.getOrNull()
+                        if (json?.optBoolean("ok") == true && json.optBoolean("hasToken")) {
+                            account.save(body)
+                            body
+                        } else null
                     }
-                }
+                ).run(24) { line -> lines.append(line).append('\n') }
+                lines.toString()
+            }
+            status = summarize(report.getOrNull() ?: report.exceptionOrNull()?.message)
+            reload()
+            busy = false
+        }
+    }
 
-                // --- Bedienung unter der Karte -------------------------------------------
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Automatisch alle 15 min", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = autoInfo ?: "noch nicht gelaufen",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    Switch(
-                        checked = autoEnabled,
-                        onCheckedChange = { enabled ->
-                            autoEnabled = enabled
-                            FindMyAutoRefresh.setEnabled(context, enabled)
-                            autoInfo = FindMyAutoRefresh.lastRun(context)
-                        }
-                    )
-                }
+    if (expanded) {
+        Box(modifier = Modifier.fillMaxSize().background(bgColor)) {
+            OsmMap(
+                points = points,
+                selected = selected,
+                onMapClick = { expanded = false },
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(modifier = Modifier.padding(top = statusTop + 10.dp, start = 16.dp)) {
+                ColorOsGlassBackButton(isDark = isDark, onClick = { expanded = false })
+            }
+        }
+        return
+    }
 
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = RoundedCornerShape(16.dp),
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(detailsScroll)
+                .padding(horizontal = 16.dp)
+                .padding(top = statusTop + 68.dp, bottom = navBottom + 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Find My",
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+            )
+
+            // 1. Native ColorOS 17 rounded Map card
+            ColorOsCard {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(enabled = !busy) {
-                            scope.launch {
-                                busy = true
-                                status = "Aktualisiere …"
-                                val report = runCatching {
-                                    val lines = StringBuilder()
-                                    CaseLocationFetcher(
-                                        context,
-                                        keys,
-                                        account,
-                                        locations,
-                                        FindMyPython.anisette(),
-                                        refreshToken = {
-                                            val body = importer.refreshTokens()
-                                            val json = runCatching { JSONObject(body) }.getOrNull()
-                                            if (json?.optBoolean("ok") == true &&
-                                                json.optBoolean("hasToken")
-                                            ) {
-                                                account.save(body)
-                                                body
-                                            } else {
-                                                null
-                                            }
-                                        }
-                                    ).run(24) { line -> lines.append(line).append('\n') }
-                                    lines.toString()
-                                }
-                                status = summarize(report.getOrNull() ?: report.exceptionOrNull()?.message)
-                                reload()
-                                busy = false
-                            }
-                        }
+                        .height(280.dp)
+                        .clip(RoundedCornerShape(20.dp))
                 ) {
-                    Text(
-                        text = if (busy) "Läuft …" else "Jetzt aktualisieren",
-                        style = MaterialTheme.typography.titleMedium,
-                        textAlign = TextAlign.Center,
+                    OsmMap(
+                        points = points,
+                        selected = selected,
+                        onMapClick = { expanded = true },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (points.isEmpty()) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                text = loc(
+                                    "No sighting yet. Tap Synchronize below.",
+                                    "Noch keine Sichtung. Unten auf Synchronisieren tippen."
+                                ),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Case, Left AirPod & Right AirPod cards with real AirPods Pro 3 artwork
+            SectionHeader(loc("Devices", "Geräte"))
+            ColorOsCard {
+                val componentRows = listOf(
+                    Triple(loc("Charging Case", "Ladecase"), caseBmp, caseItem),
+                    Triple(loc("Left AirPod", "Linker AirPod"), leftBmp, leftItem),
+                    Triple(loc("Right AirPod", "Rechter AirPod"), rightBmp, rightItem)
+                )
+                componentRows.forEachIndexed { idx, (title, bmp, item) ->
+                    if (idx > 0) SubpageDivider()
+                    val isSelected = item != null && selected == item.record
+                    val latest = item?.latest
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 14.dp)
-                    )
+                            .background(if (isSelected) teal.copy(alpha = 0.14f) else Color.Transparent)
+                            .clickable(enabled = item != null) {
+                                if (item != null) {
+                                    selected = if (selected == item.record) null else item.record
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isDark) Color(0xFF262629) else Color(0xFFF2F2F7)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = title,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.size(38.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (latest != null) {
+                                    val ageMin = ((System.currentTimeMillis() - latest.publishedAtEpochMs) / 60_000L).coerceAtLeast(0L)
+                                    val ageText = when {
+                                        ageMin < 1L -> loc("Just now", "Gerade eben")
+                                        ageMin < 60L -> loc("${ageMin}m ago", "vor ${ageMin} Min.")
+                                        else -> loc("${ageMin / 60}h ago", "vor ${ageMin / 60} Std.")
+                                    }
+                                    "$ageText • ${String.format(Locale.US, "%.4f, %.4f", latest.latitude, latest.longitude)}"
+                                } else {
+                                    loc("No location available yet", "Noch kein Standort verfügbar")
+                                },
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (latest != null) {
+                            Surface(
+                                color = teal.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { navigate(context, latest.latitude, latest.longitude) }
+                            ) {
+                                Text(
+                                    text = loc("Route", "Route"),
+                                    color = teal,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
                 }
+            }
 
-                status?.let {
-                    Text(text = it, style = MaterialTheme.typography.bodySmall)
+            // 3. Synchronization: action button for Sync Now + toggle for Auto Sync every 15 min
+            SectionHeader(loc("Synchronization", "Synchronisierung"))
+            ColorOsCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !busy) { triggerSyncNow() }
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (busy) loc("Synchronizing…", "Synchronisiere…")
+                            else loc("Synchronize location now", "Standort jetzt synchronisieren"),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (busy) MaterialTheme.colorScheme.onSurfaceVariant else teal
+                        )
+                        status?.let {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = it,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
+                SubpageDivider()
+                ColorOsToggleRow(
+                    title = loc("Synchronize automatically", "Automatisch synchronisieren"),
+                    subtitle = autoInfo?.let {
+                        loc("Updates every 15 min • $it", "Aktualisiert alle 15 Min. • $it")
+                    } ?: loc("Updates every 15 minutes in background.", "Aktualisiert alle 15 Minuten im Hintergrund."),
+                    checked = autoEnabled,
+                    enabled = true,
+                    isDark = isDark,
+                    onCheckedChange = { enabled ->
+                        autoEnabled = enabled
+                        FindMyAutoRefresh.setEnabled(context, enabled)
+                        autoInfo = FindMyAutoRefresh.lastRun(context)
+                    }
+                )
+            }
 
-                OwnerDebugCard(backdrop = rememberLayerBackdrop())
-
-                // Nur wenn wirklich etwas fehlt: zurueck zur Anmeldung.
-                if (!account.exists()) {
+            if (!account.exists()) {
+                ColorOsCard {
                     Text(
-                        text = "Für den Abruf fehlt die Anmeldung. Tippen, um sie nachzuholen.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = loc(
+                            "iCloud sign-in required for location sync. Tap to sign in.",
+                            "Für den Abruf fehlt die iCloud-Anmeldung. Tippen zum Anmelden."
+                        ),
+                        fontSize = 14.sp,
+                        color = teal,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(onClick = onNeedsLogin)
+                            .padding(horizontal = 18.dp, vertical = 16.dp)
                     )
                 }
             }
+
+            // Debug / Test tools (Owner Keep Alive Test, etc.) ONLY visible when LibrePods Debug Mode is ON
+            if (debugMode) {
+                OwnerDebugCard(backdrop = rememberLayerBackdrop())
+            }
+        }
+
+        // Top scroll scrim + pinned ColorOS 17 glass Back button
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(statusTop + 72.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(bgColor, bgColor.copy(alpha = 0.85f), Color.Transparent)
+                    )
+                )
+        )
+        Box(modifier = Modifier.padding(top = statusTop + 10.dp, start = 16.dp)) {
+            ColorOsGlassBackButton(isDark = isDark, onClick = onClose)
         }
     }
 }
@@ -332,14 +482,26 @@ private fun OsmMap(
     }
 
     // Marker neu setzen, wenn sich die Punkte oder die Auswahl aendern.
+    val pinIcon = remember(context) { buildColorOsLocationMarker(context) }
     LaunchedEffect(points, selected) {
         mapView.overlays.clear()
+        // Tap anywhere on the map to expand/collapse
+        mapView.overlays.add(
+            org.osmdroid.views.overlay.MapEventsOverlay(object : org.osmdroid.events.MapEventsReceiver {
+                override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean {
+                    onMapClick()
+                    return true
+                }
+                override fun longPressHelper(p: GeoPoint?): Boolean = false
+            })
+        )
         points.forEach { (item, point) ->
             val marker = Marker(mapView).apply {
                 position = GeoPoint(point.latitude, point.longitude)
                 title = item.label
                 snippet = ago(point.publishedAtEpochMs)
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                icon = pinIcon
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                 setOnMarkerClickListener { _, _ ->
                     onMapClick()
                     true
@@ -381,6 +543,40 @@ private fun OsmMap(
     }
 
     AndroidView(factory = { mapView }, modifier = modifier)
+}
+
+/** Crisp ColorOS 17 circular white badge with blue location teardrop pin & white center dot. */
+private fun buildColorOsLocationMarker(context: android.content.Context): android.graphics.drawable.BitmapDrawable {
+    val d = context.resources.displayMetrics.density
+    val sz = (44f * d).toInt()
+    val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(bmp)
+    val cx = sz / 2f
+    val cy = sz / 2f
+    val r = 18f * d
+    val shadowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(55, 0, 0, 0)
+    }
+    c.drawCircle(cx, cy + 1.5f * d, r + 1.5f * d, shadowPaint)
+    val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+    }
+    c.drawCircle(cx, cy, r, bgPaint)
+    val pinPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.parseColor("#1677FF")
+    }
+    val pr = 7.2f * d
+    val py = cy - 2.2f * d
+    val pinPath = android.graphics.Path().apply {
+        addCircle(cx, py, pr, android.graphics.Path.Direction.CW)
+        moveTo(cx - pr * 0.88f, py + pr * 0.45f)
+        lineTo(cx, cy + 9.5f * d)
+        lineTo(cx + pr * 0.88f, py + pr * 0.45f)
+        close()
+    }
+    c.drawPath(pinPath, pinPaint)
+    c.drawCircle(cx, py, 2.7f * d, bgPaint)
+    return android.graphics.drawable.BitmapDrawable(context.resources, bmp)
 }
 
 /** Eine Zeile pro Geraet: Name, Zeit, Punkt. */
