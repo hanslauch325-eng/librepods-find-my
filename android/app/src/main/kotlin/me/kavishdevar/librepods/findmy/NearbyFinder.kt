@@ -291,6 +291,10 @@ class NearbyFinder(context: Context) {
     private val wideCheckedMacs = ConcurrentHashMap<String, Boolean>()
     private val unmatchedDultMacs = ConcurrentHashMap<String, Pair<Int, Long>>()
 
+    /** Cache für zuletzt gesehene BluetoothDevices (inkl. LE-Adresstyp) & FMNA-State pro MAC. */
+    private val seenDevicesByMac = ConcurrentHashMap<String, BluetoothDevice>()
+    private val seenFmnaStateByMac = ConcurrentHashMap<String, String>()
+
     /** Cache für IRK-RPA-Prüfung. */
     private val rpaVerificationCache = ConcurrentHashMap<String, Boolean>()
     @Volatile
@@ -335,6 +339,18 @@ class NearbyFinder(context: Context) {
         } else {
             true
         }
+
+    /** Liefert das zuletzt per BLE-Scan gematchte BluetoothDevice für ein Ziel (bewahrt RANDOM-Adresstyp). */
+    fun latestDeviceFor(kind: NearbyTargetKind): BluetoothDevice? {
+        val mac = trackers[kind]?.let { synchronized(it) { it.lastMac } } ?: return null
+        return seenDevicesByMac[mac]
+    }
+
+    /** Liefert den zuletzt beobachteten FMNA-Werbezustand (NEAR_OWNER / SEPARATED) für ein Ziel. */
+    fun latestFmnaStateFor(kind: NearbyTargetKind): String? {
+        val mac = trackers[kind]?.let { synchronized(it) { it.lastMac } } ?: return null
+        return seenFmnaStateByMac[mac]
+    }
 
     @Synchronized
     @SuppressLint("MissingPermission")
@@ -1249,6 +1265,18 @@ class NearbyFinder(context: Context) {
 
         val macUpper = result.device?.address?.uppercase() ?: return
         val macBytes = parseMacBytes(macUpper) ?: return
+        result.device?.let { dev ->
+            if (seenDevicesByMac.size > 256) seenDevicesByMac.clear()
+            seenDevicesByMac[macUpper] = dev
+        }
+        if (dult != null && dult.size >= 2) {
+            val fmna = when (dult[1].toInt() and 0xFF) {
+                0x00 -> "NEAR_OWNER"
+                0x01 -> "SEPARATED"
+                else -> null
+            }
+            if (fmna != null) seenFmnaStateByMac[macUpper] = fmna
+        }
         if (!firstPacketLogged && (mfg != null || dult != null || hasDultUuid)) {
             firstPacketLogged = true
             Log.i(

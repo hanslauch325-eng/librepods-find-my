@@ -37,6 +37,7 @@ internal object ColorOsNativeSubpages {
     private const val TAG_SLIDER_BOX = "lp_tone_vol_slider_box"
     private const val TAG_SLIDER_VAL = "lp_tone_vol_slider_val"
     private const val TAG_CUSTOM_WIDGET = "lp_custom_coui_widget"
+    private const val TAG_NEARBY_SPEAKER = "lp_nearby_speaker_btn"
     // AirPods AACP CHIME_VOLUME raw byte: 20 = 25%, 80 = 100% (default), 100 = 125% (max).
     private const val CHIME_RAW_MIN = 20
     private const val CHIME_RAW_MAX = 100
@@ -69,6 +70,9 @@ internal object ColorOsNativeSubpages {
     private var nearbyRadarViewRef: java.lang.ref.WeakReference<ColorOsNearbyRadarView>? = null
     private var nearbySelectedKey: String = "case"
     private val nearbyTargetPrefRefs = mutableMapOf<String, java.lang.ref.WeakReference<Any>>()
+    private val nearbySpeakerBtnRefs = mutableMapOf<String, java.lang.ref.WeakReference<ColorOsSpeakerActionView>>()
+    private var nearbySoundControlCallback: ((Int) -> Unit)? = null
+    private var lastNearbySoundNotice: String? = null
     private var nearbyDebugPrefRef: java.lang.ref.WeakReference<Any>? = null
     private var nearbyStatusPrefRef: java.lang.ref.WeakReference<Any>? = null
     private var nearbyShowDebug: Boolean = true
@@ -145,6 +149,9 @@ internal object ColorOsNativeSubpages {
         nearbyRadarViewRef?.get()?.stopPulse()
         nearbyRadarViewRef = null
         nearbyTargetPrefRefs.clear()
+        nearbySpeakerBtnRefs.clear()
+        nearbySoundControlCallback = null
+        lastNearbySoundNotice = null
         nearbyDebugPrefRef = null
         nearbyStatusPrefRef = null
         lastNearbyJson = null
@@ -532,6 +539,57 @@ internal object ColorOsNativeSubpages {
             return
         } else {
             (existingCustom?.parent as? ViewGroup)?.removeView(existingCustom)
+        }
+
+        val existingSpeaker = itemView.findViewWithTag<View>(TAG_NEARBY_SPEAKER)
+        val nearbyKeyId = when (key) {
+            "lp_sp_nb_dev_case" -> "case"
+            "lp_sp_nb_dev_left" -> "left"
+            "lp_sp_nb_dev_right" -> "right"
+            else -> null
+        }
+        if (nearbyKeyId != null) {
+            (existingCustom?.parent as? ViewGroup)?.removeView(existingCustom)
+            (existingBox?.parent as? ViewGroup)?.removeView(existingBox)
+            (existingVal?.parent as? ViewGroup)?.removeView(existingVal)
+            val ctx = itemView.context
+            val d = ctx.resources.displayMetrics.density
+            val sizePx = (40f * d).roundToInt()
+            val targetCode = when (nearbyKeyId) {
+                "case" -> 0
+                "left" -> 1
+                else -> 2
+            }
+            val btn = (existingSpeaker as? ColorOsSpeakerActionView) ?: ColorOsSpeakerActionView(ctx).apply {
+                tag = TAG_NEARBY_SPEAKER
+                isClickable = true
+                isFocusable = true
+                val wfGroup = widgetFrame as? ViewGroup
+                val host = wfGroup ?: (itemView.findViewById<TextView>(android.R.id.title)?.parent as? ViewGroup)
+                if (host != null) {
+                    if (host === wfGroup) {
+                        host.visibility = View.VISIBLE
+                        layoutParams = ViewGroup.MarginLayoutParams(sizePx, sizePx).apply {
+                            marginStart = (8f * d).roundToInt()
+                        }
+                        host.addView(this)
+                    } else if (host is RelativeLayout) {
+                        layoutParams = RelativeLayout.LayoutParams(sizePx, sizePx).apply {
+                            addRule(RelativeLayout.ALIGN_PARENT_END)
+                            addRule(RelativeLayout.CENTER_VERTICAL)
+                        }
+                        host.addView(this)
+                    }
+                }
+            }
+            btn.setOnClickListener {
+                nearbySoundControlCallback?.invoke(targetCode)
+            }
+            nearbySpeakerBtnRefs[nearbyKeyId] = java.lang.ref.WeakReference(btn)
+            lastNearbyJson?.let { applyNearbySpeakerState(nearbyKeyId, btn, it.optJSONObject("sound")) }
+            return
+        } else {
+            (existingSpeaker?.parent as? ViewGroup)?.removeView(existingSpeaker)
         }
 
         val state = if (key != null) sliderConfigs[key] else null
@@ -2923,6 +2981,9 @@ internal object ColorOsNativeSubpages {
             "find_my_nearby" -> {
                 registerLiveSubpageReceiver(ctx)
                 nearbyTargetPrefRefs.clear()
+                nearbySpeakerBtnRefs.clear()
+                lastNearbySoundNotice = null
+                nearbySoundControlCallback = { targetCode -> onControl("nearby_play_sound", targetCode) }
                 onControl("nearby_start", 1)
 
                 // 1. Live ColorOS 17 Radar card (dBm readout, no percentages)
@@ -3415,16 +3476,35 @@ internal object ColorOsNativeSubpages {
         val devConn = root.optBoolean("devConn", false)
         val targets = root.optJSONObject("targets")
 
+        val soundObj = root.optJSONObject("sound")
+        val soundMsg = soundObj?.optString("msg", "").orEmpty()
+        val soundIsErr = soundObj?.optBoolean("isErr", false) == true
+
         nearbyStatusPrefRef?.get()?.let { sp ->
             val msg = when {
                 !btOn -> "Bluetooth is off. Turn on Bluetooth to search nearby."
                 !hasPerm -> "Bluetooth scan permission missing in LibrePods."
+                soundMsg.isNotBlank() -> soundMsg
                 err.isNotBlank() -> err
                 !hasKeys -> "No BeaconStore keys imported yet · scanning fallback"
                 scanning -> "BLE scan active · $macCount target MACs"
                 else -> "Scan paused"
             }
             setSummary(sp, msg)
+        }
+        if (soundMsg.isNotBlank() && soundIsErr && soundMsg != lastNearbySoundNotice) {
+            lastNearbySoundNotice = soundMsg
+            liveReceiverCtx?.get()?.let { appCtx ->
+                android.widget.Toast.makeText(appCtx, soundMsg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        } else if (soundMsg.isBlank()) {
+            lastNearbySoundNotice = null
+        }
+
+        for (k in listOf("case", "left", "right")) {
+            nearbySpeakerBtnRefs[k]?.get()?.let { btn ->
+                applyNearbySpeakerState(k, btn, soundObj)
+            }
         }
 
         val labels = mapOf(
@@ -3494,6 +3574,157 @@ internal object ColorOsNativeSubpages {
                 if (unmatched.isNotBlank()) append("\nUnmatched 0xFCB2: ").append(unmatched)
             }
             setSummary(dp, lines)
+        }
+    }
+
+    private fun applyNearbySpeakerState(
+        keyId: String,
+        btn: ColorOsSpeakerActionView,
+        soundObj: org.json.JSONObject?
+    ) {
+        val playing = when (keyId) {
+            "case" -> soundObj?.optBoolean("casePlaying", false) == true
+            "left" -> soundObj?.optBoolean("leftPlaying", false) == true
+            else -> soundObj?.optBoolean("rightPlaying", false) == true
+        }
+        val busy = keyId == "case" && soundObj?.optBoolean("caseBusy", false) == true
+        val dimmed = when (keyId) {
+            "left" -> soundObj?.optBoolean("leftBlocked", false) == true
+            "right" -> soundObj?.optBoolean("rightBlocked", false) == true
+            else -> false
+        }
+        btn.updateVisual(playing = playing, busy = busy, dimmed = dimmed)
+    }
+
+    /**
+     * Compact circular COUI 17 Speaker / Busy / Stop button placed in the right slot
+     * of each Device Components row in native Find Nearby.
+     */
+    private class ColorOsSpeakerActionView(context: Context) : View(context) {
+        private var playing = false
+        private var busy = false
+        private var dimmed = false
+        private var spinAngle = 0f
+        private var spinAnimator: android.animation.ValueAnimator? = null
+
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val speakerPath = Path()
+        private val arcRect = RectF()
+
+        fun updateVisual(playing: Boolean, busy: Boolean, dimmed: Boolean) {
+            if (this.playing == playing && this.busy == busy && this.dimmed == dimmed) return
+            this.playing = playing
+            this.busy = busy
+            this.dimmed = dimmed
+            if (busy && !playing) {
+                startSpin()
+            } else {
+                stopSpin()
+            }
+            invalidate()
+        }
+
+        private fun startSpin() {
+            if (spinAnimator?.isRunning == true) return
+            spinAnimator = android.animation.ValueAnimator.ofFloat(0f, 360f).apply {
+                duration = 900L
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                interpolator = android.view.animation.LinearInterpolator()
+                addUpdateListener {
+                    spinAngle = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        private fun stopSpin() {
+            spinAnimator?.cancel()
+            spinAnimator = null
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            stopSpin()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val d = resources.displayMetrics.density
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = kotlin.math.min(width, height) / 2f - 1f * d
+            val isNight = (resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+            bgPaint.color = when {
+                playing -> Color.argb(42, 235, 68, 56)
+                busy -> Color.argb(42, 46, 125, 255)
+                isNight -> Color.argb(32, 255, 255, 255)
+                else -> Color.argb(20, 0, 0, 0)
+            }
+            canvas.drawCircle(cx, cy, r, bgPaint)
+
+            if (busy && !playing) {
+                val sr = 8f * d
+                arcRect.set(cx - sr, cy - sr, cx + sr, cy + sr)
+                strokePaint.strokeWidth = 2.1f * d
+                strokePaint.color = Color.argb(65, 46, 125, 255)
+                canvas.drawArc(arcRect, 0f, 360f, false, strokePaint)
+                strokePaint.color = Color.rgb(46, 125, 255)
+                canvas.drawArc(arcRect, spinAngle, 110f, false, strokePaint)
+                return
+            }
+
+            if (playing) {
+                val hs = 5.5f * d
+                strokePaint.strokeWidth = 2.2f * d
+                strokePaint.color = Color.rgb(235, 68, 56)
+                canvas.drawLine(cx - hs, cy - hs, cx + hs, cy + hs, strokePaint)
+                canvas.drawLine(cx + hs, cy - hs, cx - hs, cy + hs, strokePaint)
+                return
+            }
+
+            val fg = if (isNight) {
+                if (dimmed) Color.argb(115, 255, 255, 255) else Color.argb(235, 255, 255, 255)
+            } else {
+                if (dimmed) Color.argb(105, 0, 0, 0) else Color.argb(225, 0, 0, 0)
+            }
+            iconPaint.color = fg
+            strokePaint.color = fg
+            strokePaint.strokeWidth = 1.6f * d
+
+            // Speaker body shifted slightly left to leave room for 2 sound arcs
+            val sx = cx - 2.2f * d
+            speakerPath.reset()
+            speakerPath.moveTo(sx - 6.2f * d, cy - 2.6f * d)
+            speakerPath.lineTo(sx - 2.6f * d, cy - 2.6f * d)
+            speakerPath.lineTo(sx + 1.8f * d, cy - 6.2f * d)
+            speakerPath.lineTo(sx + 1.8f * d, cy + 6.2f * d)
+            speakerPath.lineTo(sx - 2.6f * d, cy + 2.6f * d)
+            speakerPath.lineTo(sx - 6.2f * d, cy + 2.6f * d)
+            speakerPath.close()
+            canvas.drawPath(speakerPath, iconPaint)
+
+            // Inner sound wave arc
+            val r1 = 3.8f * d
+            arcRect.set(sx + 1.5f * d - r1, cy - r1, sx + 1.5f * d + r1, cy + r1)
+            canvas.drawArc(arcRect, -42f, 84f, false, strokePaint)
+            // Outer sound wave arc
+            val r2 = 6.8f * d
+            arcRect.set(sx + 1.5f * d - r2, cy - r2, sx + 1.5f * d + r2, cy + r2)
+            canvas.drawArc(arcRect, -48f, 96f, false, strokePaint)
         }
     }
 

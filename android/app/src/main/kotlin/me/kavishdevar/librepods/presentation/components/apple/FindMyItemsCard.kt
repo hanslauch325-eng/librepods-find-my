@@ -284,9 +284,9 @@ internal data class FindMyItem(val label: String, val record: String, val latest
 
 /** Die drei Teile in fester Reihenfolge, auch wenn ein Record (noch) fehlt. */
 private val RECORD_ORDER = listOf(
-    "Case" to "Case",
-    "left" to "Linker AirPod",
-    "right" to "Rechter AirPod"
+    "Case" to "Charging Case",
+    "left" to "Left AirPod",
+    "right" to "Right AirPod"
 )
 
 /**
@@ -338,21 +338,20 @@ internal fun readItems(keys: FindMyKeyVault, locations: FindMyKeyVault): Pair<Li
 internal fun ago(epochMs: Long): String {
     val minutes = (System.currentTimeMillis() - epochMs) / 60_000
     return when {
-        minutes < 1 -> "gerade eben"
-        minutes < 60 -> "vor $minutes min"
-        minutes < 48 * 60 -> "vor ${minutes / 60} h"
-        else -> "vor ${minutes / (24 * 60)} Tagen"
+        minutes < 1 -> "Just now"
+        minutes < 60 -> "${minutes}m ago"
+        minutes < 48 * 60 -> "${minutes / 60}h ago"
+        else -> "${minutes / (24 * 60)}d ago"
     }
 }
 
-/** Aus dem Abrufbericht die eine Zeile ziehen, die den Nutzer interessiert. */
 internal fun summarize(report: String?): String? {
     if (report.isNullOrBlank()) return null
     val lines = report.lines().filter { it.isNotBlank() }
     val newest = lines.firstOrNull { it.startsWith("neuester:") }
-    if (newest != null) return newest
+    if (newest != null) return newest.replaceFirst("neuester:", "Latest:")
     val none = lines.firstOrNull { it.contains("kein Report im Fenster") }
-    if (none != null) return "Keine Sichtung im letzten Tag."
+    if (none != null) return "No sightings in the last 24h."
     val http = lines.firstOrNull { it.startsWith("HTTP") }
     return http ?: lines.lastOrNull()
 }

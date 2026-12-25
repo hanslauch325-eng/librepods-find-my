@@ -26,7 +26,6 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,19 +35,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,19 +58,28 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 import me.kavishdevar.librepods.LibrePodsApplication
+import me.kavishdevar.librepods.data.app.DesignSystem
 import me.kavishdevar.librepods.findmy.LeftBehindMonitor
-import me.kavishdevar.librepods.findmy.LeftBehindTriggerStatus
 import me.kavishdevar.librepods.findmy.LeftBehindUiState
 import me.kavishdevar.librepods.findmy.SafeZone
+import me.kavishdevar.librepods.presentation.components.primitives.MaterialButtonStyle
+import me.kavishdevar.librepods.presentation.components.primitives.StyledButton
+import me.kavishdevar.librepods.presentation.components.primitives.StyledList
+import me.kavishdevar.librepods.presentation.components.primitives.StyledScaffold
+import me.kavishdevar.librepods.presentation.components.primitives.StyledSlider
+import me.kavishdevar.librepods.presentation.components.primitives.StyledSwitch
+import me.kavishdevar.librepods.presentation.components.primitives.styledToggle
+import me.kavishdevar.librepods.presentation.design.LocalDesign
+import me.kavishdevar.librepods.presentation.utils.LocalDebugMode
 import me.kavishdevar.librepods.utils.SettingsSavedToast
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -84,12 +87,10 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Normale LibrePods-UI für „Bei Zurücklassen benachrichtigen“ (Phase 1):
- * - Ein-/Ausschalter + Trigger-Radius (120–150 m)
- * - Hinweis bei fehlenden BeaconStore-Keys
- * - Schrittweise Berechtigungsabfrage (BLE-Scan, Benachrichtigungen, Standort, Hintergrund-Standort)
- * - Safe-Zone-Verwaltung (aktuellen Ort hinzufügen, Radius anpassen, Löschen)
- * - Einklappbare Debug-/Test-Sektion inkl. „Exit-Trigger jetzt simulieren (15s-Scan)“
+ * Normal LibrePods UI for **Notify When Left Behind** (English).
+ * Uses LibrePods' native primitives ([StyledScaffold], [StyledList], [StyledSlider], [StyledButton])
+ * so it automatically matches both **Liquid Glass** (`DesignSystem.Apple`) and **Material 3**.
+ * Debug & Test controls are shown only when [LocalDebugMode] is active.
  */
 @Composable
 fun FindMyLeftBehindScreen(
@@ -98,6 +99,10 @@ fun FindMyLeftBehindScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val debugMode = LocalDebugMode.current
+    val design = LocalDesign.current
+    val isGlass = design.system == DesignSystem.Apple
+
     val monitor = remember(context) {
         (context.applicationContext as? LibrePodsApplication)?.leftBehindMonitor
             ?: LeftBehindMonitor(context.applicationContext)
@@ -116,14 +121,14 @@ fun FindMyLeftBehindScreen(
     }
 
     DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, event ->
+        val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 permTick++
                 monitor.refreshKeyStatus()
             }
         }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val hasScan = remember(permTick) { monitor.hasScanPermission() }
@@ -135,30 +140,24 @@ fun FindMyLeftBehindScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         permTick++
-        permissionMessage = if (granted) null else "Bluetooth-Scan-Berechtigung wurde abgelehnt."
+        permissionMessage = if (granted) null else "Bluetooth scan permission denied. Enable it in App Settings."
     }
-
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         permTick++
-        permissionMessage = if (granted) null else "Benachrichtigungs-Berechtigung wurde abgelehnt."
+        permissionMessage = if (granted) null else "Notification permission denied. Alerts cannot be shown without it."
     }
-
     val fineLocLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         permTick++
-        if (granted) {
-            permissionMessage = null
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !monitor.hasBackgroundLocationPermission()) {
-                showBgRationale = true
-            }
+        permissionMessage = if (granted) {
+            null
         } else {
-            permissionMessage = "Standortberechtigung wurde abgelehnt. Ohne Standort kann kein Exit-Trigger gesetzt werden."
+            "Precise location permission denied. Exit detection requires location access."
         }
     }
-
     val bgLocLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -166,142 +165,68 @@ fun FindMyLeftBehindScreen(
         permissionMessage = if (granted) {
             null
         } else {
-            "Hintergrund-Standort wurde nicht erteilt. Du kannst ihn bei Bedarf in den App-Einstellungen auf „Immer zulassen“ stellen."
+            "Background location was not set to 'Allow all the time'. You can enable it in App Settings."
         }
     }
 
     fun openAppSettings() {
         runCatching {
-            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.fromParts("package", context.packageName, null)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null)
+            )
             context.startActivity(intent)
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        // Kopfzeile
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable(onClick = onClose)
-            ) {
-                Text(
-                    "‹",
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Bei Zurücklassen benachrichtigen",
-                    style = MaterialTheme.typography.titleLarge
-                )
-                Text(
-                    text = uiState.triggerStatus.label,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
+    val cardRadius = if (isGlass) 28.dp else 24.dp
 
+    StyledScaffold(
+        title = "Notify When Left Behind",
+        navigateBack = onClose
+    ) { topPadding, bottomPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 1. Hauptschalter & Radius
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Benachrichtigung beim Zurücklassen",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Warnt dich, wenn du dich ohne Case oder einzelne AirPods entfernst (kein Dauer-BLE-Scan).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = uiState.enabled,
-                            onCheckedChange = { enabled ->
-                                monitor.setEnabled(enabled)
-                                SettingsSavedToast.show(context)
-                            }
-                        )
-                    }
+            Spacer(modifier = Modifier.height(topPadding + 4.dp))
 
-                    if (uiState.triggerDetail.isNotBlank()) {
-                        Text(
-                            text = "Status: ${uiState.triggerDetail}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+            // 1. Main toggle + Alert Distance
+            StyledList(title = "Alerts", surfaceColor = androidx.compose.ui.graphics.Color.Transparent) {
+                styledToggle(
+                    label = "Notify When Left Behind",
+                    description = if (uiState.enabled && uiState.triggerDetail.isNotBlank()) {
+                        uiState.triggerDetail
+                    } else {
+                        "Alert when you leave your Charging Case or AirPods behind."
+                    },
+                    checked = uiState.enabled,
+                    onCheckedChange = { enabled ->
+                        monitor.setEnabled(enabled)
+                        SettingsSavedToast.show(context)
                     }
-
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Exit-Trigger-Radius",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                text = "${uiState.exitRadiusMeters.roundToInt()} m",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        Slider(
-                            value = uiState.exitRadiusMeters,
-                            onValueChange = { monitor.setExitRadiusMeters(it) },
-                            onValueChangeFinished = { SettingsSavedToast.show(context) },
-                            valueRange = LeftBehindUiState.MIN_EXIT_RADIUS_METERS..LeftBehindUiState.MAX_EXIT_RADIUS_METERS,
-                            steps = 5
-                        )
-                    }
-                }
+                )
             }
 
-            // 2. Hinweis ohne BeaconStore-Keys
+            StyledSlider(
+                label = "Alert Distance (${uiState.exitRadiusMeters.roundToInt()} m)",
+                value = uiState.exitRadiusMeters,
+                onValueChange = { monitor.setExitRadiusMeters(it) },
+                valueRange = LeftBehindUiState.MIN_EXIT_RADIUS_METERS..LeftBehindUiState.MAX_EXIT_RADIUS_METERS,
+                snapPoints = listOf(120f, 135f, 150f),
+                startLabel = "120 m",
+                endLabel = "150 m",
+                independent = true,
+                description = "Distance from the last known location before a 15-second BLE verification scan runs."
+            )
+
+            // 2. Missing BeaconStore Keys Banner
             if (!uiState.hasBeaconKeys) {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(cardRadius),
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -310,13 +235,13 @@ fun FindMyLeftBehindScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "BeaconStore-Keys erforderlich",
+                            text = "Find My Keys Required",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
                         Text(
-                            text = "Es sind noch keine Find-My-Keys importiert. Für eine zuverlässige Erkennung geschlossener Cases und einzelner Buds werden importierte BeaconStore-Keys benötigt. Fehlalarme sind solange blockiert.",
+                            text = "No BeaconStore keys imported yet. Detecting closed cases and individual earbuds reliably requires imported Find My keys. False alerts are blocked until keys are imported.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
@@ -324,83 +249,88 @@ fun FindMyLeftBehindScreen(
                 }
             }
 
-            // 3. Berechtigungen
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            // 3. Permissions (compact when all granted, actionable when missing)
+            val missingAnyPerm = !hasScan || !hasNotif || !hasFineLoc || !hasBgLoc
+            if (missingAnyPerm || debugMode) {
+                Surface(
+                    shape = RoundedCornerShape(cardRadius),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Berechtigungen",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Permissions",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
 
-                    PermissionRow(
-                        title = "Bluetooth-Scan (BLUETOOTH_SCAN)",
-                        subtitle = "Für den einmaligen 15s-Ratchet-Scan nach dem Exit-Trigger",
-                        granted = hasScan,
-                        onRequest = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                scanLauncher.launch(Manifest.permission.BLUETOOTH_SCAN)
-                            } else {
+                        PermissionRow(
+                            title = "Bluetooth Scan",
+                            subtitle = "Runs a one-shot 15s BLE verification scan on exit",
+                            granted = hasScan,
+                            onRequest = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    scanLauncher.launch(Manifest.permission.BLUETOOTH_SCAN)
+                                } else {
+                                    fineLocLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                                }
+                            }
+                        )
+
+                        PermissionRow(
+                            title = "Notifications",
+                            subtitle = "Shows high-priority left-behind alerts with quick actions",
+                            granted = hasNotif,
+                            onRequest = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                        )
+
+                        PermissionRow(
+                            title = "Precise Location",
+                            subtitle = "Tracks the last-seen anchor, exit distance, and Safe Zones",
+                            granted = hasFineLoc,
+                            onRequest = {
                                 fineLocLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                             }
-                        }
-                    )
+                        )
 
-                    PermissionRow(
-                        title = "Benachrichtigungen (POST_NOTIFICATIONS)",
-                        subtitle = "Für High-Priority-Warnungen mit Direkt-Aktionen",
-                        granted = hasNotif,
-                        onRequest = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            PermissionRow(
+                                title = "Background Location",
+                                subtitle = if (hasFineLoc) {
+                                    "Detects leaving AirPods behind while the screen is locked"
+                                } else {
+                                    "Grant Precise Location first"
+                                },
+                                granted = hasBgLoc,
+                                enabled = hasFineLoc,
+                                onRequest = { showBgRationale = true }
+                            )
+                        }
+
+                        permissionMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+
+                        if (missingAnyPerm) {
+                            StyledButton(
+                                onClick = ::openAppSettings,
+                                backdrop = rememberLayerBackdrop(),
+                                materialButtonStyle = MaterialButtonStyle.Outlined,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Open App Settings")
                             }
-                        }
-                    )
-
-                    PermissionRow(
-                        title = "Genauer Standort (ACCESS_FINE_LOCATION)",
-                        subtitle = "Für Last-Seen-Anker, Exit-Trigger und WLAN-Erkennung",
-                        granted = hasFineLoc,
-                        onRequest = {
-                            fineLocLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-                        }
-                    )
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        PermissionRow(
-                            title = "Hintergrund-Standort (Immer zulassen)",
-                            subtitle = if (hasFineLoc) {
-                                "Erkennt das Entfernen auch bei gesperrtem Bildschirm"
-                            } else {
-                                "Bitte zuerst „Genauer Standort“ erteilen"
-                            },
-                            granted = hasBgLoc,
-                            enabled = hasFineLoc,
-                            onRequest = { showBgRationale = true }
-                        )
-                    }
-
-                    permissionMessage?.let { msg ->
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-
-                    if (!hasScan || !hasNotif || !hasFineLoc || !hasBgLoc) {
-                        OutlinedButton(
-                            onClick = ::openAppSettings,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("App-Einstellungen öffnen")
                         }
                     }
                 }
@@ -408,7 +338,7 @@ fun FindMyLeftBehindScreen(
 
             // 4. Safe Zones
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(cardRadius),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -417,24 +347,31 @@ fun FindMyLeftBehindScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Safe Zones (Ausnahme-Orte)",
+                        text = "Safe Zones",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "An diesen Orten (oder im verknüpften WLAN) werden Zurücklass-Warnungen unterdrückt.",
+                        text = "Left-behind notifications are muted while at these places or connected to their saved Wi-Fi network.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    Button(
+                    StyledButton(
                         onClick = {
                             safeZoneMessage = null
                             showAddSafeZoneDialog = true
                         },
+                        backdrop = rememberLayerBackdrop(),
+                        surfaceColor = MaterialTheme.colorScheme.primary,
+                        materialButtonStyle = MaterialButtonStyle.Filled,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Aktuellen Ort als Safe Zone hinzufügen")
+                        Text(
+                            text = "Add Current Location",
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
 
                     safeZoneMessage?.let { msg ->
@@ -447,7 +384,7 @@ fun FindMyLeftBehindScreen(
 
                     if (uiState.safeZones.isEmpty()) {
                         Text(
-                            text = "Noch keine Safe Zones gespeichert.",
+                            text = "No Safe Zones saved yet.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -455,6 +392,7 @@ fun FindMyLeftBehindScreen(
                         uiState.safeZones.forEach { zone ->
                             SafeZoneCard(
                                 zone = zone,
+                                isGlass = isGlass,
                                 onRadiusChange = { monitor.updateSafeZoneRadius(zone.id, it) },
                                 onRadiusFinished = { SettingsSavedToast.show(context) },
                                 onDelete = {
@@ -467,116 +405,122 @@ fun FindMyLeftBehindScreen(
                 }
             }
 
-            // 5. Einklappbare Debug-/Test-Sektion
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            // 5. Debug & Test Section (ONLY visible when LibrePods Debug Mode is enabled)
+            if (debugMode) {
+                Surface(
+                    shape = RoundedCornerShape(cardRadius),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { debugExpanded = !debugExpanded },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Debug & Test",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (debugExpanded) "▲ Einklappen" else "▼ Aufklappen",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { debugExpanded = !debugExpanded },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Debug & Test",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (debugExpanded) "▲ Collapse" else "▼ Expand",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
 
-                    AnimatedVisibility(visible = debugExpanded) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val anchor = uiState.lastSeenAnchor
-                            val timeFmt = remember { SimpleDateFormat("dd.MM. HH:mm:ss", Locale.getDefault()) }
+                        AnimatedVisibility(visible = debugExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val anchor = uiState.lastSeenAnchor
+                                val timeFmt = remember { SimpleDateFormat("dd.MM. HH:mm:ss", Locale.US) }
 
-                            DebugLine(
-                                label = "Trigger-Status",
-                                value = buildString {
-                                    append(uiState.triggerStatus.label)
-                                    uiState.lastDistanceMeters?.let { append(" (Distanz: ${it.roundToInt()} m)") }
-                                }
-                            )
-                            DebugLine(
-                                label = "BeaconStore-Keys",
-                                value = if (uiState.hasBeaconKeys) {
-                                    uiState.availableBeaconKinds.joinToString(", ") { it.label }
-                                } else {
-                                    "Keine importiert"
-                                }
-                            )
-                            DebugLine(
-                                label = "Last-Seen-Anker",
-                                value = if (anchor == null) {
-                                    "Noch kein Anker"
-                                } else {
-                                    buildString {
-                                        append(timeFmt.format(Date(anchor.timestampMs)))
-                                        append(" • ${anchor.source}\n")
-                                        anchor.location?.let {
-                                            append("%.5f, %.5f (±%.0f m)".format(Locale.US, it.latitude, it.longitude, it.accuracyMeters))
-                                        } ?: append("Kein GPS-Fix")
-                                        anchor.wifiSsid?.let { append("\nWLAN: $it") }
-                                        append("\nBuds außerhalb Case: L=${anchor.budState.leftOutOfCase}, R=${anchor.budState.rightOutOfCase}")
-                                    }
-                                }
-                            )
-                            DebugLine(
-                                label = "Safe-Zone-Status",
-                                value = uiState.matchingSafeZoneName?.let { "In Safe Zone „$it“" }
-                                    ?: "Außerhalb aller Safe Zones"
-                            )
-                            DebugLine(
-                                label = "Anti-Spam-Flag",
-                                value = if (uiState.notifiedForCurrentSeparation) "Aktiv (bereits gewarnt)" else "Bereit"
-                            )
-
-                            uiState.lastScanOutcome?.let { outcome ->
                                 DebugLine(
-                                    label = "Letzter 15s-Scan (${timeFmt.format(Date(outcome.timestampMs))})",
+                                    label = "Trigger Status",
                                     value = buildString {
-                                        append(outcome.summary)
-                                        if (outcome.matchedDetails.isNotEmpty()) {
-                                            append("\nTreffer:\n")
-                                            outcome.matchedDetails.forEach { (k, v) ->
-                                                append("• ${k.label}: $v\n")
-                                            }
-                                        }
-                                    }.trimEnd()
-                                )
-                            }
-
-                            Button(
-                                onClick = { monitor.simulateExitTriggerNow() },
-                                enabled = !uiState.isScanningNow,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    if (uiState.isScanningNow) {
-                                        "15s-Ratchet-Scan läuft … (${uiState.scanSecondsRemaining} s)"
-                                    } else {
-                                        "Exit-Trigger jetzt simulieren (15s-Scan)"
+                                        append(uiState.triggerStatus.label)
+                                        uiState.lastDistanceMeters?.let { append(" (Distance: ${it.roundToInt()} m)") }
                                     }
                                 )
-                            }
+                                DebugLine(
+                                    label = "BeaconStore Keys",
+                                    value = if (uiState.hasBeaconKeys) {
+                                        uiState.availableBeaconKinds.joinToString(", ") { it.label }
+                                    } else {
+                                        "None imported"
+                                    }
+                                )
+                                DebugLine(
+                                    label = "Last-Seen Anchor",
+                                    value = if (anchor == null) {
+                                        "No anchor yet"
+                                    } else {
+                                        buildString {
+                                            append(timeFmt.format(Date(anchor.timestampMs)))
+                                            append(" · ${anchor.source}\n")
+                                            anchor.location?.let {
+                                                append("%.5f, %.5f (±%.0f m)".format(Locale.US, it.latitude, it.longitude, it.accuracyMeters))
+                                            } ?: append("No GPS fix")
+                                            anchor.wifiSsid?.let { append("\nWi-Fi: $it") }
+                                            append("\nBuds out of case: L=${anchor.budState.leftOutOfCase}, R=${anchor.budState.rightOutOfCase}")
+                                        }
+                                    }
+                                )
+                                DebugLine(
+                                    label = "Safe Zone Status",
+                                    value = uiState.matchingSafeZoneName?.let { "Inside \"$it\"" }
+                                        ?: "Outside all Safe Zones"
+                                )
+                                DebugLine(
+                                    label = "Anti-Spam Flag",
+                                    value = if (uiState.notifiedForCurrentSeparation) "Active (already notified)" else "Ready"
+                                )
 
-                            if (uiState.notifiedForCurrentSeparation) {
-                                OutlinedButton(
-                                    onClick = { monitor.resetAntiSpamForTest() },
+                                uiState.lastScanOutcome?.let { outcome ->
+                                    DebugLine(
+                                        label = "Last 15s Scan (${timeFmt.format(Date(outcome.timestampMs))})",
+                                        value = buildString {
+                                            append(outcome.summary)
+                                            if (outcome.matchedDetails.isNotEmpty()) {
+                                                append("\nMatches:\n")
+                                                outcome.matchedDetails.forEach { (k, v) ->
+                                                    append("• ${k.label}: $v\n")
+                                                }
+                                            }
+                                        }.trimEnd()
+                                    )
+                                }
+
+                                StyledButton(
+                                    onClick = { monitor.simulateExitTriggerNow() },
+                                    enabled = !uiState.isScanningNow,
+                                    backdrop = rememberLayerBackdrop(),
+                                    materialButtonStyle = MaterialButtonStyle.Filled,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Anti-Spam-Flag zurücksetzen")
+                                    Text(
+                                        if (uiState.isScanningNow) {
+                                            "15s verification scan running… (${uiState.scanSecondsRemaining}s)"
+                                        } else {
+                                            "Simulate Exit Trigger (15s Scan)"
+                                        }
+                                    )
+                                }
+
+                                if (uiState.notifiedForCurrentSeparation) {
+                                    StyledButton(
+                                        onClick = { monitor.resetAntiSpamForTest() },
+                                        backdrop = rememberLayerBackdrop(),
+                                        materialButtonStyle = MaterialButtonStyle.Outlined,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Reset Anti-Spam Flag")
+                                    }
                                 }
                             }
                         }
@@ -584,19 +528,19 @@ fun FindMyLeftBehindScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(bottomPadding + 16.dp))
         }
     }
 
     if (showBgRationale) {
         AlertDialog(
             onDismissRequest = { showBgRationale = false },
-            title = { Text("Hintergrund-Standort erklären") },
+            title = { Text("Background Location") },
             text = {
                 Text(
-                    "Damit LibrePods ohne dauerhaften BLE-Scan erkennt, dass du dich mehr als " +
-                        "${uiState.exitRadiusMeters.roundToInt()} m von deinen AirPods entfernt hast, " +
-                        "wird die Standortberechtigung „Immer zulassen“ benötigt. Es werden keine Standortdaten hochgeladen."
+                    "To detect when you move more than ${uiState.exitRadiusMeters.roundToInt()} m away " +
+                        "from your AirPods without continuous BLE scanning, LibrePods needs location " +
+                        "access set to \"Allow all the time\". Location data stays on your device."
                 )
             },
             confirmButton = {
@@ -608,12 +552,12 @@ fun FindMyLeftBehindScreen(
                         }
                     }
                 ) {
-                    Text("Weiter")
+                    Text("Continue")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showBgRationale = false }) {
-                    Text("Abbrechen")
+                    Text("Cancel")
                 }
             }
         )
@@ -625,13 +569,13 @@ fun FindMyLeftBehindScreen(
             onConfirm = { name, radius, includeWifi ->
                 showAddSafeZoneDialog = false
                 scope.launch {
-                    val res = monitor.addCurrentLocationAsSafeZone(name, radius, includeWifi)
-                    safeZoneMessage = res.fold(
+                    val result = monitor.addCurrentLocationAsSafeZone(name, radius, includeWifi)
+                    safeZoneMessage = result.fold(
                         onSuccess = {
                             SettingsSavedToast.show(context)
-                            "Safe Zone „${it.name}“ gespeichert (${it.radiusMeters.roundToInt()} m)."
+                            "Safe Zone \"${it.name}\" saved (${it.radiusMeters.roundToInt()} m)."
                         },
-                        onFailure = { it.message ?: "Standort konnte nicht ermittelt werden." }
+                        onFailure = { "Could not get current location: ${it.message}" }
                     )
                 }
             }
@@ -666,8 +610,13 @@ private fun PermissionRow(
             )
         }
         if (!granted) {
-            OutlinedButton(onClick = onRequest, enabled = enabled) {
-                Text("Erlauben")
+            StyledButton(
+                onClick = onRequest,
+                enabled = enabled,
+                backdrop = rememberLayerBackdrop(),
+                materialButtonStyle = MaterialButtonStyle.Tonal
+            ) {
+                Text("Allow")
             }
         }
     }
@@ -676,6 +625,7 @@ private fun PermissionRow(
 @Composable
 private fun SafeZoneCard(
     zone: SafeZone,
+    isGlass: Boolean,
     onRadiusChange: (Float) -> Unit,
     onRadiusFinished: () -> Unit,
     onDelete: () -> Unit
@@ -683,7 +633,7 @@ private fun SafeZoneCard(
     var localRadius by remember(zone.id, zone.radiusMeters) { mutableFloatStateOf(zone.radiusMeters) }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(if (isGlass) 20.dp else 14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -704,15 +654,15 @@ private fun SafeZoneCard(
                     )
                     Text(
                         text = buildString {
-                            append("%.5f, %.5f • %d m".format(Locale.US, zone.latitude, zone.longitude, localRadius.roundToInt()))
-                            zone.wifiSsid?.let { append(" • WLAN: $it") }
+                            append("%.5f, %.5f · %d m".format(Locale.US, zone.latitude, zone.longitude, localRadius.roundToInt()))
+                            zone.wifiSsid?.let { append(" · Wi-Fi: $it") }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 TextButton(onClick = onDelete) {
-                    Text("Löschen", color = MaterialTheme.colorScheme.error)
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
                 }
             }
             Slider(
@@ -734,19 +684,19 @@ private fun AddSafeZoneDialog(
     onDismiss: () -> Unit,
     onConfirm: (name: String, radiusMeters: Float, includeWifi: Boolean) -> Unit
 ) {
-    var name by remember { mutableStateOf("Zuhause") }
+    var name by remember { mutableStateOf("Home") }
     var radius by remember { mutableFloatStateOf(150f) }
     var includeWifi by remember { mutableStateOf(true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Safe Zone hinzufügen") },
+        title = { Text("Add Safe Zone") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Name (z. B. Zuhause, Büro)") },
+                    label = { Text("Name (e.g. Home, Office)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -764,19 +714,23 @@ private fun AddSafeZoneDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Aktuelles WLAN mit speichern", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = includeWifi, onCheckedChange = { includeWifi = it })
+                    Text("Include current Wi-Fi", style = MaterialTheme.typography.bodyMedium)
+                    StyledSwitch(
+                        checked = includeWifi,
+                        onCheckedChange = { includeWifi = it },
+                        backgroundColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    )
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(name, radius, includeWifi) }) {
-                Text("Speichern")
+                Text("Save")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Abbrechen")
+                Text("Cancel")
             }
         }
     )
@@ -787,13 +741,12 @@ private fun DebugLine(label: String, value: String) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface
+            style = MaterialTheme.typography.bodySmall
         )
     }
 }

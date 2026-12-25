@@ -113,7 +113,6 @@ fun AppSettingsScreen(
     // Find My: Karte oder Anmeldung - als eigenes Fenster ueber den Einstellungen, damit der
     // Einstieg ein Eintrag bleibt und keine eigene Karte im Scrollbereich ist.
     var showFindMy by remember { mutableStateOf(false) }
-    var showLeftBehind by remember { mutableStateOf(false) }
 
     val contactBottomSheet = remember { mutableStateOf(false) }
     val subjectState = remember { TextFieldState() }
@@ -138,25 +137,6 @@ fun AppSettingsScreen(
                     color = MaterialTheme.colorScheme.background
                 ) {
                     FindMyGateway(onClose = { showFindMy = false })
-                }
-            }
-        }
-
-        if (showLeftBehind) {
-            Dialog(
-                onDismissRequest = { showLeftBehind = false },
-                properties = DialogProperties(
-                    usePlatformDefaultWidth = false,
-                    decorFitsSystemWindows = false
-                )
-            ) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    me.kavishdevar.librepods.presentation.components.apple.FindMyLeftBehindScreen(
-                        onClose = { showLeftBehind = false }
-                    )
                 }
             }
         }
@@ -226,13 +206,6 @@ fun AppSettingsScreen(
             StyledListItem(
                 contentText = "Find My",
                 onClick = { showFindMy = true }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            StyledListItem(
-                contentText = "Bei Zurücklassen benachrichtigen",
-                onClick = { showLeftBehind = true }
             )
 
             Spacer(modifier = Modifier.height(16.dp))

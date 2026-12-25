@@ -203,6 +203,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
                 "lp_pref_disconnect_not_wearing" to state.disconnectNotWearing,
                 "lp_pref_sleep_detect" to state.sleepDetection,
                 "lp_pref_opt_charging" to state.optimizedCharging,
+                "lp_pref_case_sounds" to state.caseChargingSounds,
                 "lp_pref_allow_off" to state.allowOffMode,
                 "lp_pref_hq_two_way" to state.highQualityTwoWay
             )
@@ -773,16 +774,25 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
             "Lernt aus deinem Ladeverhalten, um die Akkulebensdauer zu schonen.",
             liveState?.optimizedCharging == true, "opt_charging"
         )
-        addJumpRow(catChargingAccess, "lp_sub_access", 2, "Accessibility", "Bedienungshilfen", requiresL2cap = true) {
+        addSwitch(
+            catChargingAccess, "lp_pref_case_sounds", 2,
+            "Enable Charging Case Sounds", "Ladecase-Töne aktivieren",
+            "Play sounds when your Charging Case starts charging or has low battery.",
+            "Spielt Töne ab, wenn das Ladecase lädt oder der Akku schwach ist.",
+            liveState?.caseChargingSounds != false, "case_sounds",
+            requiresL2cap = false
+        )
+        sendControl("case_sounds_refresh", true)
+        addJumpRow(catChargingAccess, "lp_sub_access", 3, "Accessibility", "Bedienungshilfen", requiresL2cap = true) {
             openInPlaceSubpage("accessibility")
         }
         addJumpRow(
-            catChargingAccess, "lp_feat_trans", 3,
+            catChargingAccess, "lp_feat_trans", 4,
             "Customize Transparency Mode", "Transparenzmodus anpassen",
             requiresL2cap = true
         ) { openInPlaceSubpage("transparency") }
         addSwitch(
-            catChargingAccess, "lp_pref_allow_off", 4,
+            catChargingAccess, "lp_pref_allow_off", 5,
             "Off Listening Mode", "Hörmodus „Aus“",
             "Allow turning off all noise control modes.",
             "Erlaubt das vollständige Deaktivieren der Geräuschkontrolle.",

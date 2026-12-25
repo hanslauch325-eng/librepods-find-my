@@ -275,6 +275,9 @@ internal fun buildColorOsPodsState(
         disconnectNotWearing = settings.disconnectWhenNotWearing,
         sleepDetection = ctrlBool(ControlCommandIdentifier.SLEEP_DETECTION_CONFIG),
         optimizedCharging = ctrlBool(ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE),
+        caseChargingSounds = context
+            ?.getSharedPreferences("case_charging_sounds_prefs", android.content.Context.MODE_PRIVATE)
+            ?.getBoolean("last_enabled", true) ?: true,
         allowOffMode = ctrlBool(ControlCommandIdentifier.ALLOW_OFF_OPTION),
         modelNumber = metadata.modelNumber,
         firmwareVersion = metadata.version3,
@@ -518,19 +521,65 @@ private var headPoseStreamJob: kotlinx.coroutines.Job? = null
 private var activeRecPlayer: android.media.MediaPlayer? = null
 private var activeRecIndex: Int = -1
 private var activeNearbyFinder: me.kavishdevar.librepods.findmy.NearbyFinder? = null
+private var activeBudSoundPlayer: me.kavishdevar.librepods.findmy.BudSoundPlayer? = null
+private var activeCaseSoundPlayer: me.kavishdevar.librepods.findmy.CaseSoundPlayer? = null
 private var nearbyCollectJob: kotlinx.coroutines.Job? = null
+private var colorOsCaseSoundsController: me.kavishdevar.librepods.findmy.CaseChargingSoundsController? = null
+private var colorOsCaseSoundsCollectJob: kotlinx.coroutines.Job? = null
+
+private fun getOrCreateColorOsCaseSoundsController(
+    context: android.content.Context
+): me.kavishdevar.librepods.findmy.CaseChargingSoundsController {
+    colorOsCaseSoundsController?.let { return it }
+    val ctrl = me.kavishdevar.librepods.findmy.CaseChargingSoundsController(context.applicationContext)
+    colorOsCaseSoundsController = ctrl
+    colorOsCaseSoundsCollectJob?.cancel()
+    colorOsCaseSoundsCollectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+        var lastSynced: Boolean? = null
+        var lastErr: String? = null
+        ctrl.state.collect { st ->
+            if (st.isSyncedWithCase && st.enabled != null && st.enabled != lastSynced) {
+                lastSynced = st.enabled
+                colorOsForceSyncFlow.value = System.nanoTime()
+            }
+            if (st.errorMessage != null && st.errorMessage != lastErr) {
+                lastErr = st.errorMessage
+                colorOsForceSyncFlow.value = System.nanoTime()
+            } else if (st.errorMessage == null) {
+                lastErr = null
+            }
+        }
+    }
+    return ctrl
+}
 
 private fun startColorOsNearbyStream(context: android.content.Context) {
     stopColorOsNearbyStream()
-    val finder = me.kavishdevar.librepods.findmy.NearbyFinder(context.applicationContext)
+    val appCtx = context.applicationContext
+    val finder = me.kavishdevar.librepods.findmy.NearbyFinder(appCtx)
+    val budPlayer = me.kavishdevar.librepods.findmy.BudSoundPlayer(appCtx).apply {
+        startMonitoring()
+    }
+    val casePlayer = me.kavishdevar.librepods.findmy.CaseSoundPlayer(appCtx).apply {
+        setMode(me.kavishdevar.librepods.findmy.CaseSoundMode.AUTO)
+        refreshOwnerBridgeStatus()
+    }
     activeNearbyFinder = finder
+    activeBudSoundPlayer = budPlayer
+    activeCaseSoundPlayer = casePlayer
     finder.start()
     nearbyCollectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
         val startedAt = android.os.SystemClock.elapsedRealtime()
-        finder.state.collect { st ->
+        kotlinx.coroutines.flow.combine(
+            finder.state,
+            budPlayer.state,
+            casePlayer.state
+        ) { st, budSt, caseSt -> Triple(st, budSt, caseSt) }.collect { (st, budSt, caseSt) ->
             // Safety cap: auto-stop after 10 minutes if UI died without sending nearby_stop
             if (android.os.SystemClock.elapsedRealtime() - startedAt > 10 * 60_000L) {
-                stopColorOsNearbyStream()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    stopColorOsNearbyStream()
+                }
                 return@collect
             }
             runCatching {
@@ -571,6 +620,36 @@ private fun startColorOsNearbyStream(context: android.content.Context) {
                     targetsObj.put(key, o)
                 }
                 root.put("targets", targetsObj)
+                val leftPlaying = budSt.isPlaying && (
+                    budSt.activeTarget == me.kavishdevar.librepods.findmy.BudSoundTarget.LEFT ||
+                        budSt.activeTarget == me.kavishdevar.librepods.findmy.BudSoundTarget.BOTH
+                )
+                val rightPlaying = budSt.isPlaying && (
+                    budSt.activeTarget == me.kavishdevar.librepods.findmy.BudSoundTarget.RIGHT ||
+                        budSt.activeTarget == me.kavishdevar.librepods.findmy.BudSoundTarget.BOTH
+                )
+                val soundMsg = when {
+                    caseSt.errorMessage != null -> caseSt.errorMessage
+                    budSt.warningMessage != null -> budSt.warningMessage
+                    caseSt.isPlaying || caseSt.isBusy ||
+                        caseSt.phase == me.kavishdevar.librepods.findmy.CaseSoundPhase.REJECTED ->
+                        caseSt.userMessage ?: ""
+                    budSt.isPlaying -> budSt.statusMessage ?: ""
+                    else -> ""
+                }
+                val soundIsError = caseSt.errorMessage != null ||
+                    budSt.warningMessage != null ||
+                    caseSt.phase == me.kavishdevar.librepods.findmy.CaseSoundPhase.REJECTED
+                val soundObj = JSONObject()
+                    .put("casePlaying", caseSt.isPlaying)
+                    .put("caseBusy", caseSt.isBusy && !caseSt.isPlaying)
+                    .put("leftPlaying", leftPlaying)
+                    .put("rightPlaying", rightPlaying)
+                    .put("leftBlocked", budSt.leftInEar || !budSt.bluetoothAudioConnected)
+                    .put("rightBlocked", budSt.rightInEar || !budSt.bluetoothAudioConnected)
+                    .put("msg", soundMsg)
+                    .put("isErr", soundIsError)
+                root.put("sound", soundObj)
                 context.sendBroadcast(
                     android.content.Intent("me.kavishdevar.librepods.COLOROS_NEARBY_STATE")
                         .setPackage(MY_DEVICES)
@@ -582,11 +661,72 @@ private fun startColorOsNearbyStream(context: android.content.Context) {
     Log.i(TAG, "ColorOS native NearbyFinder stream started")
 }
 
+private fun handleColorOsNearbyPlaySound(context: android.content.Context, targetCode: Int) {
+    if (activeNearbyFinder == null) {
+        startColorOsNearbyStream(context)
+    }
+    val finder = activeNearbyFinder
+    val budPlayer = activeBudSoundPlayer ?: return
+    val casePlayer = activeCaseSoundPlayer ?: return
+    when (targetCode) {
+        0 -> { // Charging Case (Auto: Path A Owner -> Path B DULT fallback)
+            val st = casePlayer.state.value
+            if (st.isPlaying || st.isBusy) {
+                casePlayer.stopSound()
+            } else {
+                budPlayer.stop()
+                val caseReading = finder?.state?.value?.targets?.get(
+                    me.kavishdevar.librepods.findmy.NearbyTargetKind.CASE
+                )
+                casePlayer.startSound(
+                    preferredDevice = finder?.latestDeviceFor(me.kavishdevar.librepods.findmy.NearbyTargetKind.CASE),
+                    preferredMac = caseReading?.matchedMac,
+                    fmnaState = finder?.latestFmnaStateFor(me.kavishdevar.librepods.findmy.NearbyTargetKind.CASE)
+                )
+            }
+        }
+        1 -> { // Left AirPod
+            val st = budPlayer.state.value
+            val leftActive = st.isPlaying && (
+                st.activeTarget == me.kavishdevar.librepods.findmy.BudSoundTarget.LEFT ||
+                    st.activeTarget == me.kavishdevar.librepods.findmy.BudSoundTarget.BOTH
+            )
+            if (leftActive) {
+                budPlayer.stop()
+            } else {
+                casePlayer.stopSound()
+                budPlayer.toggle(me.kavishdevar.librepods.findmy.BudSoundTarget.LEFT)
+            }
+        }
+        2 -> { // Right AirPod
+            val st = budPlayer.state.value
+            val rightActive = st.isPlaying && (
+                st.activeTarget == me.kavishdevar.librepods.findmy.BudSoundTarget.RIGHT ||
+                    st.activeTarget == me.kavishdevar.librepods.findmy.BudSoundTarget.BOTH
+            )
+            if (rightActive) {
+                budPlayer.stop()
+            } else {
+                casePlayer.stopSound()
+                budPlayer.toggle(me.kavishdevar.librepods.findmy.BudSoundTarget.RIGHT)
+            }
+        }
+        else -> {
+            budPlayer.stop()
+            casePlayer.stopSound()
+        }
+    }
+}
+
 private fun stopColorOsNearbyStream() {
     nearbyCollectJob?.cancel()
     nearbyCollectJob = null
     activeNearbyFinder?.stop()
     activeNearbyFinder = null
+    activeBudSoundPlayer?.release()
+    activeBudSoundPlayer = null
+    activeCaseSoundPlayer?.close()
+    activeCaseSoundPlayer = null
 }
 
 private fun broadcastRecordingsList(context: android.content.Context) {
@@ -652,7 +792,8 @@ internal fun registerColorOsControlReceiver(
                 "smart_routing", "disconnect_not_wearing", "ca_pause", "hrm_auto_start",
                 "flip_pitch_roll", "apple_recenter", "workout_toggle",
                 "play_recording", "delete_recording", "rename_recording", "share_recording",
-                "findmy_auto_sync", "findmy_sync_now", "nearby_start", "nearby_stop",
+                "findmy_auto_sync", "findmy_sync_now", "nearby_start", "nearby_stop", "nearby_play_sound",
+                "case_sounds", "case_sounds_refresh",
                 "leftbehind_enabled", "leftbehind_radius",
                 "leftbehind_add_safe_zone", "leftbehind_delete_safe_zone", "leftbehind_update_safe_zone"
             )
@@ -717,6 +858,14 @@ internal fun registerColorOsControlReceiver(
                 "opt_charging" -> {
                     device.setControlCommand(ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE, value == 1)
                     Log.i(TAG, "ColorOS optimized charging (${value == 1}) applied")
+                }
+                "case_sounds" -> {
+                    val on = value == 1
+                    getOrCreateColorOsCaseSoundsController(context).setCaseChargingSoundsEnabled(on)
+                    Log.i(TAG, "ColorOS charging case sounds ($on) requested")
+                }
+                "case_sounds_refresh" -> {
+                    getOrCreateColorOsCaseSoundsController(context).refreshState()
                 }
                 "allow_off" -> {
                     val on = value == 1
@@ -954,6 +1103,9 @@ internal fun registerColorOsControlReceiver(
                 "nearby_stop" -> {
                     stopColorOsNearbyStream()
                     Log.i(TAG, "ColorOS native NearbyFinder stream stopped")
+                }
+                "nearby_play_sound" -> {
+                    handleColorOsNearbyPlaySound(context, value)
                 }
                 "leftbehind_enabled" -> {
                     val mon = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.leftBehindMonitor
@@ -1228,7 +1380,8 @@ internal fun registerColorOsControlReceiver(
             val nonSettingKinds = setOf(
                 "test_head_gesture", "head_tracking", "recenter_head",
                 "hr_measure", "workout_toggle",
-                "nearby_start", "nearby_stop", "findmy_sync_now",
+                "nearby_start", "nearby_stop", "nearby_play_sound", "findmy_sync_now",
+                "case_sounds", "case_sounds_refresh",
                 "record_toggle", "play_recording", "delete_recording", "rename_recording", "share_recording"
             )
             if (kind !in nonSettingKinds) {

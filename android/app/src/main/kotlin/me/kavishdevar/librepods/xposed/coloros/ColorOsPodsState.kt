@@ -35,6 +35,7 @@ internal data class ColorOsPodsState(
     val disconnectNotWearing: Boolean = false,
     val sleepDetection: Boolean = false,
     val optimizedCharging: Boolean = false,
+    val caseChargingSounds: Boolean = true,
     val allowOffMode: Boolean = false,
     val modelNumber: String = "",
     val firmwareVersion: String = "",
@@ -115,6 +116,7 @@ internal data class ColorOsPodsState(
         .put("disconnectNotWearing", disconnectNotWearing)
         .put("sleepDetect", sleepDetection)
         .put("optCharging", optimizedCharging)
+        .put("caseSounds", caseChargingSounds)
         .put("allowOff", allowOffMode)
         .put("modelNumber", modelNumber)
         .put("firmware", firmwareVersion)
@@ -182,6 +184,7 @@ internal data class ColorOsPodsState(
                 json.optBoolean("disconnectNotWearing", false),
                 json.optBoolean("sleepDetect", false),
                 json.optBoolean("optCharging", false),
+                json.optBoolean("caseSounds", true),
                 json.optBoolean("allowOff", false),
                 json.optString("modelNumber", ""),
                 json.optString("firmware", ""),

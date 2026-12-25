@@ -37,19 +37,53 @@ object OwnerConfigStore {
 
     fun updateRandomMac(mac: String): Boolean {
         val normalized = normalizeMac(mac) ?: return false
-        // The file is intentionally 0600 and owned by Bluetooth (UID 1002), so the
-        // application UID cannot read it directly. Read it through su before updating
-        // random_mac; otherwise random_ltk would be dropped on every scan.
-        val values = (read()?.values ?: readRoot()?.values)?.toMutableMap()
-            ?: linkedMapOf(
+        return patchRootInSingleSu(mapOf("enabled" to "1", "random_mac" to normalized))
+    }
+
+    /**
+     * Updates both the rotating Case MAC and its freshly derived 16-byte BLE LTK atomically
+     * in a single `su` invocation. The LTK value is never logged.
+     */
+    fun updateRandomSlot(mac: String, ltk: ByteArray, reverse: Boolean = false): Boolean {
+        val normalized = normalizeMac(mac) ?: return false
+        if (ltk.size != 16) return false
+        val ltkHex = ltk.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        return patchRootInSingleSu(
+            mapOf(
                 "enabled" to "1",
-                "public_mac" to "78:79:84:2C:FD:25",
-                "public_rev_ltk" to "0",
-                "random_rev_ltk" to "0"
+                "random_mac" to normalized,
+                "random_ltk" to ltkHex,
+                "random_rev_ltk" to if (reverse) "1" else "0"
             )
-        values["enabled"] = "1"
-        values["random_mac"] = normalized
-        return writeRoot(values)
+        )
+    }
+
+    private fun patchRootInSingleSu(updates: Map<String, String>): Boolean {
+        val removePattern = updates.keys.joinToString("|") { "^$it=" }
+        val appendLines = updates.entries.joinToString("\n") { "${it.key}=${it.value}" }
+        val encodedAppend = Base64.encodeToString(
+            (appendLines + "\n").toByteArray(Charsets.UTF_8),
+            Base64.NO_WRAP
+        )
+        val command = """
+            set -eu
+            target='$PATH'
+            tmp="$PATH.tmp.${'$'}${'$'}"
+            if [ -f "${'$'}target" ]; then
+              grep -Ev '$removePattern' "${'$'}target" > "${'$'}tmp" || true
+            else
+              printf 'public_rev_ltk=0\n' > "${'$'}tmp"
+            fi
+            printf '%s' '$encodedAppend' | base64 -d >> "${'$'}tmp"
+            chown 1002:1002 "${'$'}tmp"
+            chmod 0600 "${'$'}tmp"
+            mv -f "${'$'}tmp" "${'$'}target"
+        """.trimIndent()
+        return runCatching {
+            val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            process.inputStream.close()
+            process.waitFor() == 0
+        }.getOrDefault(false)
     }
 
     private fun readRoot(): Config? {

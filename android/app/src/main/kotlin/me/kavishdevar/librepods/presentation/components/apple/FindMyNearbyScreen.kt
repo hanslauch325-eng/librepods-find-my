@@ -41,19 +41,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -82,16 +79,33 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import me.kavishdevar.librepods.core.devices.ComponentStatus
+import me.kavishdevar.librepods.data.app.DesignSystem
+import me.kavishdevar.librepods.findmy.BudSoundPlayer
+import me.kavishdevar.librepods.findmy.BudSoundTarget
+import me.kavishdevar.librepods.findmy.CaseSoundMode
+import me.kavishdevar.librepods.findmy.CaseSoundPhase
+import me.kavishdevar.librepods.findmy.CaseSoundPlayer
+import me.kavishdevar.librepods.findmy.CaseSoundState
 import me.kavishdevar.librepods.findmy.NearbyFinder
 import me.kavishdevar.librepods.findmy.NearbyProximityLevel
 import me.kavishdevar.librepods.findmy.NearbyTargetKind
 import me.kavishdevar.librepods.findmy.NearbyTargetReading
+import me.kavishdevar.librepods.presentation.components.primitives.MaterialButtonStyle
+import me.kavishdevar.librepods.presentation.components.primitives.StyledButton
+import me.kavishdevar.librepods.presentation.components.primitives.StyledIconButton
+import me.kavishdevar.librepods.presentation.components.primitives.StyledScaffold
+import me.kavishdevar.librepods.presentation.design.LocalDesign
+import me.kavishdevar.librepods.presentation.icons.LocalIcons
+import me.kavishdevar.librepods.presentation.utils.LocalDebugMode
 import java.util.Locale
 
 /**
- * Standard Material 3 BLE RSSI Nearby Finding screen for Charging Case, Left AirPod, and
- * Right AirPod inside the normal LibrePods app.
+ * Normal LibrePods BLE RSSI Nearby Finding screen for Charging Case, Left AirPod, and Right AirPod.
+ * Supports both **Liquid Glass** (`DesignSystem.Apple`) and **Material 3** automatically.
+ * Includes inline Speaker buttons per component (matching ColorOS 17) and gates all debug
+ * telemetry and GATT diagnostics strictly behind [LocalDebugMode].
  */
 @Composable
 fun FindMyNearbyScreen(
@@ -100,11 +114,22 @@ fun FindMyNearbyScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val debugMode = LocalDebugMode.current
+    val design = LocalDesign.current
+    val isGlass = design.system == DesignSystem.Apple
+
     val finder = remember(context) { NearbyFinder(context) }
+    val budSoundPlayer = remember(context) { BudSoundPlayer(context) }
+    val caseSoundPlayer = remember(context) {
+        CaseSoundPlayer(context).apply { setMode(CaseSoundMode.AUTO) }
+    }
     val state by finder.state.collectAsState()
+    val budSoundState by budSoundPlayer.state.collectAsState()
+    val caseSoundState by caseSoundPlayer.state.collectAsState()
 
     var selectedTarget by remember { mutableStateOf(initialTarget) }
-    var showDebug by remember { mutableStateOf(true) }
+    var showDebug by remember { mutableStateOf(false) }
+    var showCaseGattDebug by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -113,11 +138,20 @@ fun FindMyNearbyScreen(
         finder.start()
     }
 
-    DisposableEffect(finder, lifecycleOwner) {
+    DisposableEffect(finder, budSoundPlayer, caseSoundPlayer, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> finder.start()
-                Lifecycle.Event.ON_PAUSE -> finder.stop()
+                Lifecycle.Event.ON_RESUME -> {
+                    finder.start()
+                    budSoundPlayer.startMonitoring()
+                    caseSoundPlayer.refreshOwnerBridgeStatus()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    finder.stop()
+                    budSoundPlayer.stopMonitoring()
+                    budSoundPlayer.stop()
+                    caseSoundPlayer.stopSound()
+                }
                 else -> Unit
             }
         }
@@ -125,92 +159,79 @@ fun FindMyNearbyScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             finder.stop()
+            budSoundPlayer.release()
+            caseSoundPlayer.close()
         }
     }
 
     val focused = state.targets[selectedTarget] ?: NearbyTargetReading(kind = selectedTarget)
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val cardRadius = if (isGlass) 28.dp else 20.dp
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(top = statusTop)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable(onClick = onClose)
-            ) {
-                Text(
-                    text = "‹",
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Find Nearby", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    text = if (state.isScanning) {
-                        "BLE scan active · ${state.derivedMacCount} target MACs"
+    val pulseTransition = rememberInfiniteTransition(label = "nearbySpin")
+    val spinProgress by pulseTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "nearbySpinVal"
+    )
+
+    StyledScaffold(
+        title = "Find Nearby",
+        navigateBack = {
+            budSoundPlayer.stop()
+            caseSoundPlayer.stopSound()
+            onClose()
+        },
+        actionButtons = if (debugMode) {
+            listOf { hazeInput ->
+                StyledIconButton(
+                    hazeInput = hazeInput,
+                    onClick = { showDebug = !showDebug },
+                    surfaceColor = if (showDebug) {
+                        MaterialTheme.colorScheme.primaryContainer
                     } else {
-                        "Scan paused"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                        Color.Unspecified
+                    }
+                ) {
+                    Text(
+                        text = "DBG",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (showDebug) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                }
             }
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = if (showDebug) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { showDebug = !showDebug }
-            ) {
-                Text(
-                    text = "Debug",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (showDebug) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
+        } else {
+            emptyList()
         }
-
+    ) { topPadding, bottomPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = navBottom + 24.dp),
+                .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            Spacer(modifier = Modifier.height(topPadding + 4.dp))
+
             if (!state.bluetoothEnabled) {
                 WarningBanner(
                     title = "Bluetooth is off",
-                    body = "Turn on Bluetooth to detect your Charging Case and AirPods nearby."
+                    body = "Turn on Bluetooth to detect your Charging Case and AirPods nearby.",
+                    cardRadius = cardRadius
                 )
             } else if (!state.hasScanPermission) {
                 WarningBanner(
                     title = "Bluetooth scan permission missing",
                     body = "Nearby Bluetooth scanning permission is required to detect beacons.",
+                    cardRadius = cardRadius,
                     actionLabel = "Grant permission",
                     onAction = {
                         val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -228,22 +249,30 @@ fun FindMyNearbyScreen(
 
             if (!state.hasBeaconKeys) {
                 WarningBanner(
-                    title = "No BeaconStore keys imported",
-                    body = "Import Find My keys first to match rotating 0x12 / 0xFCB2 beacons."
+                    title = "No Find My keys imported",
+                    body = "Import Find My keys first to locate your Charging Case and earbuds nearby.",
+                    cardRadius = cardRadius
                 )
             }
 
             state.errorMessage?.let { err ->
                 if (state.bluetoothEnabled && state.hasScanPermission) {
-                    WarningBanner(title = "Notice", body = err)
+                    WarningBanner(
+                        title = "Notice",
+                        body = err,
+                        cardRadius = cardRadius
+                    )
                 }
             }
 
+            // Top Signal Radar Card
             ProximityRadarCard(
                 reading = focused,
-                isScanning = state.isScanning
+                isScanning = state.isScanning,
+                cardRadius = cardRadius
             )
 
+            // Device Components Card with inline Speaker buttons (matching ColorOS 17)
             Text(
                 text = "Device Components",
                 style = MaterialTheme.typography.titleSmall,
@@ -254,25 +283,136 @@ fun FindMyNearbyScreen(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 NearbyTargetKind.entries.forEach { kind ->
                     val reading = state.targets[kind] ?: NearbyTargetReading(kind = kind)
+                    val isCaseRow = kind == NearbyTargetKind.CASE
+                    val budTarget = when (kind) {
+                        NearbyTargetKind.LEFT_BUD -> BudSoundTarget.LEFT
+                        NearbyTargetKind.RIGHT_BUD -> BudSoundTarget.RIGHT
+                        NearbyTargetKind.CASE -> null
+                    }
+                    val rowPlaying = if (isCaseRow) {
+                        caseSoundState.isPlaying
+                    } else {
+                        budSoundState.isPlaying && (
+                            budSoundState.activeTarget == budTarget ||
+                                budSoundState.activeTarget == BudSoundTarget.BOTH
+                        )
+                    }
+                    val rowBusy = isCaseRow && caseSoundState.isBusy && !caseSoundState.isPlaying
+                    val rowDimmed = !isCaseRow && budTarget != null && (
+                        budSoundState.isTargetBlockedByInEar(budTarget) ||
+                            !budSoundState.bluetoothAudioConnected
+                    )
+
                     TargetSelectionCard(
                         reading = reading,
                         selected = selectedTarget == kind,
-                        onClick = { selectedTarget = kind }
+                        isGlass = isGlass,
+                        isPlaying = rowPlaying,
+                        isBusy = rowBusy,
+                        isDimmed = rowDimmed,
+                        spinProgress = spinProgress,
+                        onClick = { selectedTarget = kind },
+                        onToggleSound = {
+                            if (isCaseRow) {
+                                if (caseSoundState.isPlaying || caseSoundState.isBusy) {
+                                    caseSoundPlayer.stopSound()
+                                } else {
+                                    budSoundPlayer.stop()
+                                    caseSoundPlayer.startSound(
+                                        preferredDevice = finder.latestDeviceFor(NearbyTargetKind.CASE),
+                                        preferredMac = reading.matchedMac,
+                                        fmnaState = finder.latestFmnaStateFor(NearbyTargetKind.CASE)
+                                    )
+                                }
+                            } else if (budTarget != null) {
+                                if (rowPlaying) {
+                                    budSoundPlayer.stop("Sound stopped.")
+                                } else {
+                                    caseSoundPlayer.stopSound()
+                                    budSoundPlayer.toggle(budTarget)
+                                }
+                            }
+                        }
                     )
                 }
             }
 
-            AnimatedVisibility(visible = showDebug) {
-                DebugTelemetryCard(
-                    focused = focused,
-                    allTargets = state.targets,
-                    derivedMacCount = state.derivedMacCount,
-                    loadedRecordSummary = state.loadedRecordSummary,
-                    unmatchedDultSummary = state.unmatchedDultSummary,
-                    activeDeviceName = state.activeDeviceName,
-                    activeDeviceConnected = state.activeDeviceConnected
-                )
+            // Compact live sound status / warning card (only shown when active or warning)
+            val soundBanner: Pair<String, Boolean>? = when {
+                caseSoundState.errorMessage != null -> caseSoundState.errorMessage!! to true
+                budSoundState.warningMessage != null -> budSoundState.warningMessage!! to true
+                caseSoundState.isPlaying || caseSoundState.isBusy ||
+                    caseSoundState.phase == CaseSoundPhase.REJECTED ->
+                    caseSoundState.userMessage?.let { it to (caseSoundState.phase == CaseSoundPhase.REJECTED) }
+                budSoundState.isPlaying ->
+                    budSoundState.statusMessage?.let { it to false }
+                else -> null
             }
+            if (soundBanner != null) {
+                val (msg, isWarn) = soundBanner
+                Surface(
+                    shape = RoundedCornerShape(if (isGlass) 22.dp else 16.dp),
+                    color = if (isWarn) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (isWarn) "Sound Notice" else "Playing Sound",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isWarn) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            }
+                        )
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isWarn) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Debug-only controls (Case Mode selector, GATT Debug, BLE Telemetry) – hidden when Debug Mode is off
+            if (debugMode) {
+                AnimatedVisibility(visible = showDebug) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CaseSoundDebugControls(
+                            caseState = caseSoundState,
+                            liveCaseFmnaState = finder.latestFmnaStateFor(NearbyTargetKind.CASE),
+                            showCaseGattDebug = showCaseGattDebug,
+                            onToggleCaseGattDebug = { showCaseGattDebug = !showCaseGattDebug },
+                            onSelectCaseMode = { caseSoundPlayer.setMode(it) },
+                            onClearCaseDebugLog = { caseSoundPlayer.clearDebugLog() }
+                        )
+
+                        DebugTelemetryCard(
+                            focused = focused,
+                            allTargets = state.targets,
+                            derivedMacCount = state.derivedMacCount,
+                            loadedRecordSummary = state.loadedRecordSummary,
+                            unmatchedDultSummary = state.unmatchedDultSummary,
+                            activeDeviceName = state.activeDeviceName,
+                            activeDeviceConnected = state.activeDeviceConnected
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(bottomPadding + 16.dp))
         }
     }
 }
@@ -280,7 +420,8 @@ fun FindMyNearbyScreen(
 @Composable
 private fun ProximityRadarCard(
     reading: NearbyTargetReading,
-    isScanning: Boolean
+    isScanning: Boolean,
+    cardRadius: androidx.compose.ui.unit.Dp
 ) {
     val activeColor by animateColorAsState(
         targetValue = proximityColor(reading.proximity, reading.isStale),
@@ -314,14 +455,13 @@ private fun ProximityRadarCard(
             ),
             repeatMode = RepeatMode.Restart
         ),
-        label = "pulseProgress"
+        label = "pulseVal"
     )
 
-    val ringBg = MaterialTheme.colorScheme.surfaceVariant
-    val hasLiveSignal = reading.signalLevel > 0f && reading.smoothedRssi != null
+    val ringBg = MaterialTheme.colorScheme.outlineVariant
 
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(cardRadius),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier
             .fillMaxWidth()
@@ -330,7 +470,7 @@ private fun ProximityRadarCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 22.dp),
+                .padding(vertical = 22.dp, horizontal = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -352,48 +492,48 @@ private fun ProximityRadarCard(
                             text = "Out of case",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
 
             Box(
-                modifier = Modifier.size(190.dp),
+                modifier = Modifier.size(188.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val center = Offset(size.width / 2f, size.height / 2f)
-                    val maxRadius = size.minDimension / 2f - 8.dp.toPx()
+                    val maxR = size.minDimension / 2f - 8.dp.toPx()
 
                     drawCircle(
-                        color = ringBg,
-                        radius = maxRadius,
+                        color = ringBg.copy(alpha = 0.35f),
+                        radius = maxR,
                         center = center,
                         style = Stroke(width = 2.dp.toPx())
                     )
                     drawCircle(
-                        color = ringBg.copy(alpha = 0.65f),
-                        radius = maxRadius * 0.66f,
+                        color = ringBg.copy(alpha = 0.25f),
+                        radius = maxR * 0.68f,
                         center = center,
                         style = Stroke(width = 1.5.dp.toPx())
                     )
 
                     if (isScanning) {
-                        val waveRadius = maxRadius * (0.28f + 0.72f * pulse)
-                        val waveAlpha = ((1f - pulse) * if (animatedFraction > 0f) 0.45f else 0.22f)
+                        val waveR = maxR * (0.28f + 0.72f * pulse)
+                        val waveAlpha = (1f - pulse) * if (animatedFraction > 0f) 0.45f else 0.18f
                         drawCircle(
                             color = activeColor.copy(alpha = waveAlpha),
-                            radius = waveRadius,
+                            radius = waveR,
                             center = center,
                             style = Stroke(width = 3.dp.toPx())
                         )
                     }
 
-                    val coreRadius = maxRadius * (0.28f + 0.62f * animatedFraction)
+                    val fillR = maxR * (0.26f + 0.64f * animatedFraction)
                     drawCircle(
-                        color = activeColor.copy(alpha = 0.18f + 0.22f * animatedFraction),
-                        radius = coreRadius,
+                        color = activeColor.copy(alpha = 0.16f + 0.24f * animatedFraction),
+                        radius = fillR,
                         center = center
                     )
 
@@ -409,18 +549,15 @@ private fun ProximityRadarCard(
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val hasSignal = reading.signalLevel > 0f && reading.smoothedRssi != null
                     Text(
-                        text = if (hasLiveSignal) {
-                            String.format(Locale.US, "%.0f", reading.smoothedRssi)
-                        } else {
-                            "–"
-                        },
-                        fontSize = 38.sp,
+                        text = if (hasSignal) String.format(Locale.US, "%.0f", reading.smoothedRssi) else "–",
+                        style = MaterialTheme.typography.displaySmall,
                         fontWeight = FontWeight.Bold,
                         color = activeColor
                     )
                     Text(
-                        text = if (hasLiveSignal) "dBm" else "no signal",
+                        text = if (hasSignal) "dBm" else "no signal",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -429,27 +566,32 @@ private fun ProximityRadarCard(
 
             Text(
                 text = reading.proximity.label,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
                 color = activeColor,
                 textAlign = TextAlign.Center
             )
 
+            val subtitle = when {
+                reading.proximity == NearbyProximityLevel.SIGNAL_LOST ->
+                    "No new packets received for > 30s."
+                reading.proximity == NearbyProximityLevel.NO_SIGNAL && !reading.hasBeaconKey ->
+                    if (reading.kind == NearbyTargetKind.CASE) {
+                        "No Case BeaconStore record imported."
+                    } else {
+                        "No separate bud record – falls back to connected / 0x07 RSSI."
+                    }
+                reading.proximity == NearbyProximityLevel.NO_SIGNAL ->
+                    "Waiting for BLE packets…"
+                else -> {
+                    val age = reading.msSinceLastPacket?.let {
+                        String.format(Locale.US, " · %.1fs ago", it / 1000f)
+                    } ?: ""
+                    "${reading.source.label}$age"
+                }
+            }
             Text(
-                text = when (reading.proximity) {
-                    NearbyProximityLevel.NO_SIGNAL ->
-                        "Waiting for BLE packet… Move slowly around the area."
-                    NearbyProximityLevel.SIGNAL_LOST ->
-                        "No new packet received for over 30 seconds."
-                    NearbyProximityLevel.IMMEDIATE ->
-                        "Extremely strong signal – the device is right in front of you."
-                    NearbyProximityLevel.VERY_NEAR ->
-                        "Very strong signal – only a short distance away."
-                    NearbyProximityLevel.NEAR ->
-                        "Signal detected – move slowly and watch the dBm value."
-                    NearbyProximityLevel.FAR ->
-                        "Weak signal – keep moving until the dBm value increases."
-                },
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -462,38 +604,185 @@ private fun ProximityRadarCard(
 private fun TargetSelectionCard(
     reading: NearbyTargetReading,
     selected: Boolean,
-    onClick: () -> Unit
+    isGlass: Boolean,
+    isPlaying: Boolean,
+    isBusy: Boolean,
+    isDimmed: Boolean,
+    spinProgress: Float,
+    onClick: () -> Unit,
+    onToggleSound: () -> Unit
 ) {
     val accent = proximityColor(reading.proximity, reading.isStale)
-    val animatedProgress by animateFloatAsState(
+    val progress by animateFloatAsState(
         targetValue = reading.signalLevel.coerceIn(0f, 1f),
         animationSpec = tween(180),
         label = "rowProgress"
     )
-    val borderColor = when {
-        selected -> MaterialTheme.colorScheme.primary
-        reading.isOutOfCase -> MaterialTheme.colorScheme.tertiary
-        else -> Color.Transparent
+    val bgColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val hasLiveSignal = reading.signalLevel > 0f && reading.smoothedRssi != null
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else if (reading.isOutOfCase) {
+        MaterialTheme.colorScheme.tertiary
+    } else {
+        Color.Transparent
+    }
+    val shape = RoundedCornerShape(if (isGlass) 24.dp else 18.dp)
+    val hasSig = reading.signalLevel > 0f && reading.smoothedRssi != null
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        },
+        shape = shape,
+        color = bgColor,
         modifier = Modifier
             .fillMaxWidth()
             .border(
-                width = if (selected || reading.isOutOfCase) 1.5.dp else 0.dp,
+                width = if (borderColor != Color.Transparent) 1.5.dp else 0.dp,
                 color = borderColor,
-                shape = RoundedCornerShape(18.dp)
+                shape = shape
             )
-            .clip(RoundedCornerShape(18.dp))
+            .clip(shape)
             .clickable(onClick = onClick)
-            .alpha(if (reading.isStale) 0.72f else 1f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                        Text(
+                            text = reading.kind.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (reading.isOutOfCase) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer
+                            ) {
+                                Text(
+                                    text = when (reading.componentStatus) {
+                                        ComponentStatus.IN_EAR -> "In ear"
+                                        else -> "Out of case"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = buildString {
+                            append(reading.proximity.label)
+                            if (hasSig) {
+                                append(String.format(Locale.US, " · %.0f dBm", reading.smoothedRssi))
+                            }
+                            reading.msSinceLastPacket?.let {
+                                append(String.format(Locale.US, " · %.1fs ago", it / 1000f))
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // Inline circular Speaker / Busy / Stop button (matching ColorOS 17)
+                val btnBg = when {
+                    isPlaying -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                    isBusy -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                }
+                val iconTint = when {
+                    isPlaying -> MaterialTheme.colorScheme.error
+                    isBusy -> MaterialTheme.colorScheme.primary
+                    isDimmed -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(btnBg)
+                        .clickable(onClick = onToggleSound),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isBusy) {
+                        val prim = MaterialTheme.colorScheme.primary
+                        Canvas(modifier = Modifier.size(18.dp)) {
+                            drawArc(
+                                color = prim.copy(alpha = 0.25f),
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                            drawArc(
+                                color = prim,
+                                startAngle = spinProgress * 360f,
+                                sweepAngle = 110f,
+                                useCenter = false,
+                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = if (isPlaying) LocalIcons.current.Close else LocalIcons.current.SpeakerMax,
+                            contentDescription = if (isPlaying) "Stop sound" else "Play sound on ${reading.kind.label}",
+                            tint = iconTint,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { progress },
+                color = accent,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
+            )
+        }
+    }
+}
+
+@Composable
+private fun WarningBanner(
+    title: String,
+    body: String,
+    cardRadius: androidx.compose.ui.unit.Dp,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    Surface(
+        shape = RoundedCornerShape(cardRadius),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -501,85 +790,178 @@ private fun TargetSelectionCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            if (actionLabel != null && onAction != null) {
+                StyledButton(
+                    onClick = onAction,
+                    backdrop = rememberLayerBackdrop(),
+                    surfaceColor = MaterialTheme.colorScheme.error,
+                    materialButtonStyle = MaterialButtonStyle.Filled
+                ) {
+                    Text(
+                        text = actionLabel,
+                        color = MaterialTheme.colorScheme.onError,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaseSoundDebugControls(
+    caseState: CaseSoundState,
+    liveCaseFmnaState: String?,
+    showCaseGattDebug: Boolean,
+    onToggleCaseGattDebug: () -> Unit,
+    onSelectCaseMode: (CaseSoundMode) -> Unit,
+    onClearCaseDebugLog: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(accent)
-                    )
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = reading.kind.label,
-                        style = MaterialTheme.typography.titleSmall,
+                        text = "Case Sound Debug",
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
-                    val badge = statusBadgeText(reading)
-                    if (badge != null) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (reading.isOutOfCase) {
-                                MaterialTheme.colorScheme.tertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            }
-                        ) {
-                            Text(
-                                text = badge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (reading.isOutOfCase) {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
+                    val fmnaLabel = liveCaseFmnaState ?: caseState.fmnaAdvertisedState
+                    val bridgeLabel = if (caseState.ownerBridgeArmed) "Owner LTK armed" else "DULT only"
+                    Text(
+                        text = "$bridgeLabel · State: $fmnaLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 Text(
-                    text = if (hasLiveSignal) {
-                        String.format(Locale.US, "%.0f dBm", reading.smoothedRssi)
-                    } else {
-                        "–"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = accent
+                    text = if (showCaseGattDebug) "Hide GATT ▲" else "GATT Log ▼",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable(onClick = onToggleCaseGattDebug)
                 )
             }
 
-            LinearProgressIndicator(
-                progress = { animatedProgress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = accent,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CaseSoundMode.entries.forEach { mode ->
+                    val selected = caseState.mode == mode
+                    val chipText = when (mode) {
+                        CaseSoundMode.AUTO -> "Auto (A→B)"
+                        CaseSoundMode.OWNER_ONLY -> "Owner"
+                        CaseSoundMode.DULT_ONLY -> "DULT"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !caseState.isBusy && !caseState.isPlaying) {
+                                onSelectCaseMode(mode)
+                            }
+                    ) {
+                        Text(
+                            text = chipText,
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp)
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showCaseGattDebug) {
+                CaseGattDebugCard(
+                    state = caseState,
+                    onClearLog = onClearCaseDebugLog
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaseGattDebugCard(
+    state: CaseSoundState,
+    onClearLog: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = reading.proximity.label,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Case GATT Debug",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
                 )
+                if (state.debugLogs.isNotEmpty()) {
+                    Text(
+                        text = "Clear",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable(onClick = onClearLog)
+                    )
+                }
+            }
+            DebugRow("Target MAC", "${state.targetMac ?: "–"} (${state.targetAddressType})")
+            DebugRow("Channel", state.activeChannel.label)
+            DebugRow("Status", "${state.phase.name} · ${state.connectionStatus}")
+            DebugRow("CCCD", state.cccdStatus)
+            DebugRow("TX Hex", state.lastSentHex)
+            DebugRow("RX Ind", state.lastIndicationHex)
+            if (state.discoveredServices.isNotEmpty()) {
+                DebugRow("Services", state.discoveredServices.joinToString(", "))
+            }
+            if (state.debugLogs.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = reading.msSinceLastPacket?.let { ms ->
-                        String.format(Locale.US, "%.1fs ago", ms / 1000f)
-                    } ?: if (reading.hasBeaconKey) "Key ready" else "No key",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = state.debugLogs.takeLast(14).joinToString("\n"),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -599,75 +981,61 @@ private fun DebugTelemetryCard(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = "Debug telemetry (${focused.kind.label})",
+                text = "BLE Telemetry (${focused.kind.label})",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold
             )
-            DebugLine("Source", focused.source.label)
-            DebugLine("MAC", focused.matchedMac ?: "–")
-            DebugLine("Ratchet / Verif.", focused.ratchetInfo ?: "–")
-            DebugLine(
-                "RSSI (Raw / Smooth)",
-                "${focused.rawRssi?.let { "$it dBm" } ?: "–"} / " +
-                    "${focused.smoothedRssi?.let { String.format(Locale.US, "%.1f dBm", it) } ?: "–"}"
+            DebugRow("Source", focused.source.label)
+            DebugRow("MAC", focused.matchedMac ?: "–")
+            DebugRow("Ratchet", focused.ratchetInfo ?: "–")
+            DebugRow("Raw RSSI", focused.rawRssi?.let { "$it dBm" } ?: "–")
+            DebugRow(
+                "Smoothed RSSI",
+                focused.smoothedRssi?.let { String.format(Locale.US, "%.1f dBm", it) } ?: "–"
             )
-            DebugLine(
-                "Last packet",
+            DebugRow(
+                "Last Packet",
                 focused.msSinceLastPacket?.let {
-                    String.format(Locale.US, "%.1f s (%d pkts)", it / 1000f, focused.packetCount)
-                } ?: "none yet"
+                    String.format(Locale.US, "%.1fs ago (%d pkts)", it / 1000f, focused.packetCount)
+                } ?: "none"
             )
-            DebugLine(
-                "AAP / Device",
-                "${activeDeviceName ?: "no device"} (${if (activeDeviceConnected) "connected" else "disconnected"}) · $derivedMacCount MACs"
-            )
+            DebugRow("Derived MACs", derivedMacCount.toString())
             if (loadedRecordSummary.isNotBlank()) {
-                Text(
-                    text = "Records: $loadedRecordSummary",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                DebugRow("Records", loadedRecordSummary)
             }
             if (unmatchedDultSummary.isNotBlank()) {
-                Text(
-                    text = "Unmatched 0xFCB2: $unmatchedDultSummary",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.error
-                )
+                DebugRow("0xFCB2 Seen", unmatchedDultSummary)
             }
-            Spacer(modifier = Modifier.height(2.dp))
-            NearbyTargetKind.entries.forEach { kind ->
-                val r = allTargets[kind] ?: return@forEach
-                val rssiStr = r.smoothedRssi?.let { String.format(Locale.US, "%.0f dBm", it) } ?: "–"
-                val ageStr = r.msSinceLastPacket?.let { String.format(Locale.US, "%.1fs", it / 1000f) } ?: "–"
-                Text(
-                    text = "${kind.label}: ${r.source.label} | ${r.matchedMac ?: "–"} | $rssiStr | $ageStr",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            DebugRow(
+                "Active Device",
+                "${activeDeviceName ?: "none"} (${if (activeDeviceConnected) "connected" else "disconnected"})"
+            )
+            val budStates = NearbyTargetKind.entries.joinToString(" | ") { k ->
+                val r = allTargets[k]
+                val tag = when (k) {
+                    NearbyTargetKind.CASE -> "C"
+                    NearbyTargetKind.LEFT_BUD -> "L"
+                    NearbyTargetKind.RIGHT_BUD -> "R"
+                }
+                "$tag:${r?.componentStatus?.name ?: "?"}"
             }
+            DebugRow("AAP Status", budStates)
         }
     }
 }
 
 @Composable
-private fun DebugLine(label: String, value: String) {
+private fun DebugRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween
@@ -681,78 +1049,23 @@ private fun DebugLine(label: String, value: String) {
             text = value,
             style = MaterialTheme.typography.bodySmall,
             fontFamily = FontFamily.Monospace,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            modifier = Modifier.padding(start = 12.dp)
         )
     }
 }
 
-@Composable
-private fun WarningBanner(
-    title: String,
-    body: String,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onErrorContainer
-            )
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer
-            )
-            if (actionLabel != null && onAction != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onAction)
-                ) {
-                    Text(
-                        text = actionLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onError,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
-                }
-            }
-        }
+private fun proximityColor(level: NearbyProximityLevel, stale: Boolean): Color {
+    if (stale || level == NearbyProximityLevel.NO_SIGNAL || level == NearbyProximityLevel.SIGNAL_LOST) {
+        return Color(0xFF788496)
     }
-}
-
-private fun statusBadgeText(reading: NearbyTargetReading): String? = when {
-    reading.isOutOfCase && reading.componentStatus == ComponentStatus.IN_EAR -> "In ear (out of case)"
-    reading.isOutOfCase -> "Out of case"
-    reading.componentStatus == ComponentStatus.IN_CASE -> "In case"
-    reading.hasBeaconKey -> "BeaconStore key"
-    else -> null
-}
-
-@Composable
-private fun proximityColor(level: NearbyProximityLevel, isStale: Boolean): Color {
-    if (isStale) return MaterialTheme.colorScheme.outline
     return when (level) {
         NearbyProximityLevel.IMMEDIATE -> Color(0xFF2E7D32)
         NearbyProximityLevel.VERY_NEAR -> Color(0xFF00897B)
-        NearbyProximityLevel.NEAR -> MaterialTheme.colorScheme.primary
-        NearbyProximityLevel.FAR -> Color(0xFFE65100)
+        NearbyProximityLevel.NEAR -> Color(0xFF1E88E5)
+        NearbyProximityLevel.FAR -> Color(0xFFF57C00)
         NearbyProximityLevel.NO_SIGNAL,
-        NearbyProximityLevel.SIGNAL_LOST -> MaterialTheme.colorScheme.outline
+        NearbyProximityLevel.SIGNAL_LOST -> Color(0xFF788496)
     }
 }

@@ -108,6 +108,99 @@ object BeaconRatchet {
         return derive(material, seed, fromIndex, toIndex)
     }
 
+    private val skCheckpointLock = Any()
+    private var lastCheckpointSeedHash: Int = 0
+    private var lastCheckpointStep: Int = -1
+    private var lastCheckpointSk: ByteArray? = null
+
+    /**
+     * Berechnet den symmetrischen Ratchet-Key `SKᵢ` für Schritt `step` aus `seed` (`SK₀`).
+     * Nutzt einen In-Memory-Checkpoint, damit wiederholte Abrufe im selben/nächsten Fenster
+     * in ~0 ms statt 1000+ SHA-256-Runden laufen.
+     */
+    fun deriveSymmetricKey(seed: ByteArray, step: Int): ByteArray {
+        require(step >= 0) { "step darf nicht negativ sein" }
+        require(seed.size == 32) { "SK0 muss 32 Byte lang sein" }
+        val seedHash = seed.contentHashCode()
+        var startStep = 0
+        var sk: ByteArray = seed.copyOf()
+        synchronized(skCheckpointLock) {
+            val cached = lastCheckpointSk
+            if (cached != null && lastCheckpointSeedHash == seedHash && lastCheckpointStep in 0..step) {
+                startStep = lastCheckpointStep
+                sk = cached.copyOf()
+            }
+        }
+        repeat(step - startStep) {
+            sk = kdf(sk, "update", 32)
+        }
+        synchronized(skCheckpointLock) {
+            lastCheckpointSeedHash = seedHash
+            lastCheckpointStep = step
+            lastCheckpointSk = sk.copyOf()
+        }
+        return sk
+    }
+
+    /**
+     * Berechnet mehrere `SKᵢ`-Werte in einem einzigen Vorwärtsdurchlauf (statt N× ab 0).
+     */
+    fun deriveSymmetricKeys(seed: ByteArray, steps: Collection<Int>): Map<Int, ByteArray> {
+        if (steps.isEmpty()) return emptyMap()
+        require(seed.size == 32) { "SK0 muss 32 Byte lang sein" }
+        val sorted = steps.filter { it >= 0 }.distinct().sorted()
+        if (sorted.isEmpty()) return emptyMap()
+        val seedHash = seed.contentHashCode()
+        val minStep = sorted.first()
+        var curStep = 0
+        var sk = seed.copyOf()
+        synchronized(skCheckpointLock) {
+            val cached = lastCheckpointSk
+            if (cached != null && lastCheckpointSeedHash == seedHash && lastCheckpointStep in 0..minStep) {
+                curStep = lastCheckpointStep
+                sk = cached.copyOf()
+            }
+        }
+        val out = LinkedHashMap<Int, ByteArray>(sorted.size)
+        for (target in sorted) {
+            while (curStep < target) {
+                sk = kdf(sk, "update", 32)
+                curStep++
+            }
+            out[target] = sk.copyOf()
+        }
+        synchronized(skCheckpointLock) {
+            // Save the lowest requested step so nearby steps (±1..±2) also hit the checkpoint!
+            val anchorStep = sorted.first()
+            out[anchorStep]?.let { anchorSk ->
+                lastCheckpointSeedHash = seedHash
+                lastCheckpointStep = anchorStep
+                lastCheckpointSk = anchorSk.copyOf()
+            }
+        }
+        return out
+    }
+
+    /**
+     * Leitet den rotierenden 16-Byte-BLE-LTK für einen FMNA-Ratchet-Schritt ab:
+     * `IKᵢ = X9.63-KDF(SKᵢ, "intermediate", 32)`
+     * `LTKᵢ = X9.63-KDF(IKᵢ, "connect", 16)`
+     */
+    fun deriveOwnerLtkFromSk(sk: ByteArray): ByteArray {
+        require(sk.size == 32) { "SKᵢ muss 32 Byte lang sein" }
+        val ik = kdf(sk, "intermediate", 32)
+        return kdf(ik, "connect", 16)
+    }
+
+    fun deriveOwnerLtk(seed: ByteArray, step: Int): ByteArray =
+        deriveOwnerLtkFromSk(deriveSymmetricKey(seed, step))
+
+    fun deriveOwnerLtks(seed: ByteArray, steps: Collection<Int>): Map<Int, ByteArray> =
+        deriveSymmetricKeys(seed, steps).mapValues { (_, sk) -> deriveOwnerLtkFromSk(sk) }
+
+    fun x963Kdf(z: ByteArray, sharedInfo: String, length: Int): ByteArray =
+        kdf(z, sharedInfo, length)
+
     private fun derive(
         material: BeaconKeyMaterial,
         seed: ByteArray,

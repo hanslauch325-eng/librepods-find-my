@@ -83,6 +83,7 @@ import me.kavishdevar.librepods.presentation.components.apple.AboutCard
 import me.kavishdevar.librepods.presentation.components.apple.AudioSettings
 import me.kavishdevar.librepods.presentation.components.apple.BatteryView
 import me.kavishdevar.librepods.presentation.components.apple.CallControlSettings
+import me.kavishdevar.librepods.presentation.components.apple.CaseChargingSoundsSection
 import me.kavishdevar.librepods.presentation.components.apple.ConnectionSettings
 import me.kavishdevar.librepods.presentation.components.apple.HearingHealthSettings
 import me.kavishdevar.librepods.presentation.components.apple.NoiseControlSettings
@@ -611,6 +612,13 @@ fun AppleSettingsScreen(
                     checked = state.controlStates[ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE]?.getOrNull(0) == 0x01.toByte(),
                     onCheckedChange = { setControlCommandBoolean(ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE, it) }
                 )
+            }
+
+            if (spec.caseImageRes != null) {
+                item(key = "spacer_case_charging_sounds") { Spacer(modifier = Modifier.height(16.dp)) }
+                item(key = "case_charging_sounds") {
+                    CaseChargingSoundsSection()
+                }
             }
 
             item(key = "spacer_accessibility") { Spacer(modifier = Modifier.height(16.dp)) }

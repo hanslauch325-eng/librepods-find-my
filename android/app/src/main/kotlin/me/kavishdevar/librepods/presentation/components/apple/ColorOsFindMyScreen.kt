@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -104,6 +105,7 @@ import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextField
 import io.github.suqi8.coui.kmp.basic.TextFieldMode
 import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.basic.Close
 import io.github.suqi8.coui.kmp.icon.extended.Back
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
@@ -121,6 +123,11 @@ import me.kavishdevar.librepods.debug.CaseLocationFetcher
 import me.kavishdevar.librepods.debug.FindMyAutoRefresh
 import me.kavishdevar.librepods.debug.FindMyKeyVault
 import me.kavishdevar.librepods.debug.PythonFindMyCloudImporter
+import me.kavishdevar.librepods.findmy.BudSoundPlayer
+import me.kavishdevar.librepods.findmy.BudSoundTarget
+import me.kavishdevar.librepods.findmy.CaseSoundMode
+import me.kavishdevar.librepods.findmy.CaseSoundPhase
+import me.kavishdevar.librepods.findmy.CaseSoundPlayer
 import me.kavishdevar.librepods.findmy.FindMyPython
 import me.kavishdevar.librepods.findmy.NearbyFinder
 import me.kavishdevar.librepods.findmy.NearbyProximityLevel
@@ -129,6 +136,7 @@ import me.kavishdevar.librepods.findmy.NearbyTargetReading
 import me.kavishdevar.librepods.presentation.activities.CouiCardSection
 import me.kavishdevar.librepods.presentation.activities.CouiPage
 import me.kavishdevar.librepods.presentation.activities.CouiTopBarStyle
+import me.kavishdevar.librepods.presentation.icons.LocalIcons
 import me.kavishdevar.librepods.presentation.utils.LocalDebugMode
 import org.json.JSONObject
 import org.osmdroid.config.Configuration
@@ -587,14 +595,6 @@ private fun ColorOsFindMyMapScreen(
                 }
             }
         }
-
-        if (debugMode) {
-            item(key = "owner_debug") {
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    OwnerDebugCard(backdrop = rememberLayerBackdrop())
-                }
-            }
-        }
     }
 }
 
@@ -745,7 +745,13 @@ private fun ColorOsFindMyNearbyScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val finder = remember(context) { NearbyFinder(context) }
+    val budSoundPlayer = remember(context) { BudSoundPlayer(context) }
+    val caseSoundPlayer = remember(context) {
+        CaseSoundPlayer(context).apply { setMode(CaseSoundMode.AUTO) }
+    }
     val state by finder.state.collectAsState()
+    val budSoundState by budSoundPlayer.state.collectAsState()
+    val caseSoundState by caseSoundPlayer.state.collectAsState()
     val colors = COUITheme.colorScheme
 
     var selectedTarget by remember { mutableStateOf(initialTarget) }
@@ -757,11 +763,20 @@ private fun ColorOsFindMyNearbyScreen(
         finder.start()
     }
 
-    DisposableEffect(finder, lifecycleOwner) {
+    DisposableEffect(finder, budSoundPlayer, caseSoundPlayer, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> finder.start()
-                Lifecycle.Event.ON_PAUSE -> finder.stop()
+                Lifecycle.Event.ON_RESUME -> {
+                    finder.start()
+                    budSoundPlayer.startMonitoring()
+                    caseSoundPlayer.refreshOwnerBridgeStatus()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    finder.stop()
+                    budSoundPlayer.stopMonitoring()
+                    budSoundPlayer.stop()
+                    caseSoundPlayer.stopSound()
+                }
                 else -> Unit
             }
         }
@@ -769,6 +784,8 @@ private fun ColorOsFindMyNearbyScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             finder.stop()
+            budSoundPlayer.release()
+            caseSoundPlayer.close()
         }
     }
 
@@ -826,7 +843,11 @@ private fun ColorOsFindMyNearbyScreen(
         } else {
             "Scan paused"
         },
-        onBack = onClose,
+        onBack = {
+            budSoundPlayer.stop()
+            caseSoundPlayer.stopSound()
+            onClose()
+        },
         topBarStyle = CouiTopBarStyle.Large,
     ) {
         if (!state.bluetoothEnabled) {
@@ -981,10 +1002,33 @@ private fun ColorOsFindMyNearbyScreen(
                         val rowProg by animateFloatAsState(r.signalLevel.coerceIn(0f, 1f), tween(180), label = "cosRow$idx")
                         val rHasSig = r.signalLevel > 0f && r.smoothedRssi != null
 
+                        val isCaseRow = kind == NearbyTargetKind.CASE
+                        val budTarget = when (kind) {
+                            NearbyTargetKind.LEFT_BUD -> BudSoundTarget.LEFT
+                            NearbyTargetKind.RIGHT_BUD -> BudSoundTarget.RIGHT
+                            NearbyTargetKind.CASE -> null
+                        }
+                        val rowPlaying = if (isCaseRow) {
+                            caseSoundState.isPlaying
+                        } else {
+                            budSoundState.isPlaying && (
+                                budSoundState.activeTarget == budTarget ||
+                                    budSoundState.activeTarget == BudSoundTarget.BOTH
+                            )
+                        }
+                        val rowBusy = isCaseRow && caseSoundState.isBusy && !caseSoundState.isPlaying
+                        val rowDimmed = !isCaseRow && budTarget != null && (
+                            budSoundState.isTargetBlockedByInEar(budTarget) ||
+                                !budSoundState.bluetoothAudioConnected
+                        )
+
                         BasicComponent(
                             title = kind.label,
                             summary = buildString {
                                 append(r.proximity.label)
+                                if (rHasSig) {
+                                    append(String.format(Locale.US, " · %.0f dBm", r.smoothedRssi))
+                                }
                                 if (r.isOutOfCase) append(" · Out of case")
                                 r.msSinceLastPacket?.let {
                                     append(String.format(Locale.US, " · %.1fs ago", it / 1000f))
@@ -1011,12 +1055,71 @@ private fun ColorOsFindMyNearbyScreen(
                                 }
                             },
                             endActions = {
-                                Text(
-                                    text = if (rHasSig) String.format(Locale.US, "%.0f dBm", r.smoothedRssi) else "–",
-                                    style = COUITheme.textStyles.bodyL,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = acc
-                                )
+                                val btnBg = when {
+                                    rowPlaying -> colors.error.copy(alpha = 0.16f)
+                                    rowBusy -> colors.primary.copy(alpha = 0.16f)
+                                    else -> colors.container8
+                                }
+                                val iconTint = when {
+                                    rowPlaying -> colors.error
+                                    rowBusy -> colors.primary
+                                    rowDimmed -> colors.labelSecondary.copy(alpha = 0.45f)
+                                    else -> colors.labelPrimary
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(btnBg)
+                                        .clickable {
+                                            if (isCaseRow) {
+                                                if (caseSoundState.isPlaying || caseSoundState.isBusy) {
+                                                    caseSoundPlayer.stopSound()
+                                                } else {
+                                                    budSoundPlayer.stop()
+                                                    caseSoundPlayer.startSound(
+                                                        preferredDevice = finder.latestDeviceFor(NearbyTargetKind.CASE),
+                                                        preferredMac = r.matchedMac,
+                                                        fmnaState = finder.latestFmnaStateFor(NearbyTargetKind.CASE)
+                                                    )
+                                                }
+                                            } else if (budTarget != null) {
+                                                if (rowPlaying) {
+                                                    budSoundPlayer.stop()
+                                                } else {
+                                                    caseSoundPlayer.stopSound()
+                                                    budSoundPlayer.toggle(budTarget)
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (rowBusy) {
+                                        Canvas(modifier = Modifier.size(18.dp)) {
+                                            drawArc(
+                                                color = colors.primary.copy(alpha = 0.25f),
+                                                startAngle = 0f,
+                                                sweepAngle = 360f,
+                                                useCenter = false,
+                                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                                            )
+                                            drawArc(
+                                                color = colors.primary,
+                                                startAngle = pulse * 360f,
+                                                sweepAngle = 110f,
+                                                useCenter = false,
+                                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = if (rowPlaying) COUIIcons.Basic.Close else LocalIcons.current.SpeakerMax,
+                                            contentDescription = if (rowPlaying) "Stop sound" else "Play sound on ${kind.label}",
+                                            tint = iconTint,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                             },
                             bottomAction = {
                                 LinearProgressIndicator(
@@ -1031,6 +1134,34 @@ private fun ColorOsFindMyNearbyScreen(
                                     )
                                 )
                             }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact live sound feedback / safety warning banner (shown only when active or warning)
+        val soundBanner: Pair<String, Boolean>? = when {
+            caseSoundState.errorMessage != null -> caseSoundState.errorMessage!! to true
+            budSoundState.warningMessage != null -> budSoundState.warningMessage!! to true
+            caseSoundState.isPlaying || caseSoundState.isBusy ||
+                caseSoundState.phase == CaseSoundPhase.REJECTED ->
+                caseSoundState.userMessage?.let { it to (caseSoundState.phase == CaseSoundPhase.REJECTED) }
+            budSoundState.isPlaying ->
+                budSoundState.statusMessage?.let { it to false }
+            else -> null
+        }
+        if (soundBanner != null) {
+            item(key = "sound_status_banner") {
+                val (msg, isWarn) = soundBanner
+                CouiCardSection {
+                    item {
+                        BasicComponent(
+                            title = if (isWarn) "Sound Notice" else "Playing Sound",
+                            titleColor = BasicComponentDefaults.titleColor(
+                                color = if (isWarn) colors.error else colors.primary
+                            ),
+                            summary = msg
                         )
                     }
                 }

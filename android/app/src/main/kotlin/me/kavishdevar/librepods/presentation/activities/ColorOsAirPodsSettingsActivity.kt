@@ -284,14 +284,40 @@ private fun ColorOsAirPodsSettingsScreen(
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, activeMac) {
+    val caseSoundsController = remember(context) {
+        me.kavishdevar.librepods.findmy.CaseChargingSoundsController(context)
+    }
+    val caseSoundsState by caseSoundsController.state.collectAsState()
+    var didCaseSoundsInitSync by remember { mutableStateOf(false) }
+    LaunchedEffect(
+        caseSoundsState.bluetoothEnabled,
+        caseSoundsState.hasPermissions,
+        caseSoundsState.hasBeaconKeys,
+        caseSoundsState.ownerBridgeArmed
+    ) {
+        if (!didCaseSoundsInitSync &&
+            caseSoundsState.bluetoothEnabled &&
+            caseSoundsState.hasPermissions &&
+            caseSoundsState.hasBeaconKeys &&
+            caseSoundsState.ownerBridgeArmed
+        ) {
+            didCaseSoundsInitSync = true
+            caseSoundsController.refreshState()
+        }
+    }
+    DisposableEffect(lifecycleOwner, activeMac, caseSoundsController) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                resumeTick++
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> resumeTick++
+                Lifecycle.Event.ON_PAUSE -> caseSoundsController.disconnectIdle()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            caseSoundsController.close()
+        }
     }
 
     var hqTwoWayAudio by remember {
@@ -952,6 +978,49 @@ private fun ColorOsAirPodsSettingsScreen(
                                 me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
                             }
                         )
+                    }
+                    if (spec == null || spec.caseImageRes != null) {
+                        val casePrereqsOk = caseSoundsState.bluetoothEnabled &&
+                            caseSoundsState.hasPermissions &&
+                            caseSoundsState.hasBeaconKeys &&
+                            caseSoundsState.ownerBridgeArmed
+                        val caseSummary = when {
+                            caseSoundsState.isBusy -> loc(
+                                "Syncing with Charging Case…",
+                                "Synchronisiere mit Ladecase…"
+                            )
+                            !caseSoundsState.bluetoothEnabled -> loc(
+                                "Turn on Bluetooth to adjust Charging Case sounds.",
+                                "Aktiviere Bluetooth, um die Ladecase-Töne zu ändern."
+                            )
+                            !caseSoundsState.hasBeaconKeys -> loc(
+                                "Import Find My keys to adjust Charging Case sounds.",
+                                "Importiere Find-My-Keys, um Ladecase-Töne zu ändern."
+                            )
+                            !caseSoundsState.ownerBridgeArmed -> loc(
+                                "Owner BLE bridge required for Charging Case sounds.",
+                                "Owner-BLE-Bridge für Ladecase-Töne erforderlich."
+                            )
+                            caseSoundsState.errorMessage != null -> loc(
+                                "Could not reach Charging Case. Briefly open the lid and try again.",
+                                "Ladecase nicht erreichbar. Deckel kurz öffnen und erneut versuchen."
+                            )
+                            else -> loc(
+                                "Play sounds when your Charging Case starts charging or has low battery.",
+                                "Spielt Töne ab, wenn das Ladecase lädt oder der Akku schwach ist."
+                            )
+                        }
+                        item {
+                            SwitchPreference(
+                                title = loc("Enable Charging Case Sounds", "Ladecase-Töne aktivieren"),
+                                summary = caseSummary,
+                                checked = caseSoundsState.pendingEnabled ?: caseSoundsState.enabled ?: true,
+                                enabled = casePrereqsOk && !caseSoundsState.isBusy,
+                                onCheckedChange = { checked ->
+                                    caseSoundsController.setCaseChargingSoundsEnabled(checked)
+                                }
+                            )
+                        }
                     }
                     item {
                         ArrowPreference(

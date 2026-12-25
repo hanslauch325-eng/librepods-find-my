@@ -84,14 +84,14 @@ data class SafeZone(
 }
 
 enum class LeftBehindTriggerStatus(val label: String) {
-    DISABLED("Deaktiviert"),
-    MISSING_KEYS("BeaconStore-Keys fehlen"),
-    CONNECTED("Verbunden (Anker aktiv)"),
-    WAITING_FOR_ANCHOR("Warte auf Standort-Anker"),
-    ARMED_EXIT_TRIGGER("Exit-Trigger aktiv"),
-    VERIFYING_15S("15s-Ratchet-Scan läuft …"),
-    SUPPRESSED_SAFE_ZONE("In Safe Zone (unterdrückt)"),
-    ALERTED("Warnung ausgelöst")
+    DISABLED("Disabled"),
+    MISSING_KEYS("Find My keys missing"),
+    CONNECTED("Connected (anchor active)"),
+    WAITING_FOR_ANCHOR("Waiting for location anchor"),
+    ARMED_EXIT_TRIGGER("Exit trigger armed"),
+    VERIFYING_15S("15s verification scan running…"),
+    SUPPRESSED_SAFE_ZONE("Inside Safe Zone (muted)"),
+    ALERTED("Alert triggered")
 }
 
 data class LeftBehindScanOutcome(

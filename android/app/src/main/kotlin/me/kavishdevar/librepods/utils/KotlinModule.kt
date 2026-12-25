@@ -244,9 +244,12 @@ class KotlinModule: XposedModule() {
 
                         val ownerAddress = address != null && isOwnerAddress(address)
                         hookLog("owner slot match=$ownerAddress for ${method.name}")
+                        // `authReq` stands directly before the byte[] value on this build:
+                        // writeDescriptor(5): (cb, dev, handle, authReq, value) -> valueIndex=4, authIndex=3
+                        // writeCharacteristic(6): (cb, dev, handle, writeType, authReq, value) -> valueIndex=5, authIndex=4
                         val authIndex = when {
+                            valueIndex > 0 && args[valueIndex - 1] is Int -> valueIndex - 1
                             args.size > 3 && args[3] is Int -> 3
-                            valueIndex > 0 -> valueIndex - 1
                             else -> -1
                         }
                         val forwardedArgs: Array<Any?>? = if (ownerAddress && authIndex >= 0) {
