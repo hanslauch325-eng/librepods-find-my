@@ -65,6 +65,7 @@ object FindMyAutoRefresh {
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
         if (enabled) schedule(context) else cancel(context)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
     }
 
     fun schedule(context: Context) {

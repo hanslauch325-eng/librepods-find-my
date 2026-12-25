@@ -16,6 +16,7 @@ internal object ColorOsBluetooth {
     private const val MANAGER = "com.oplus.bluetooth.feature.airpods.AirPodsManager"
     private const val REMOTE_EXT = "com.oplus.bluetooth.btservice.OplusRemoteDevicesExtImpl"
     private const val FEATURE_HELPER = "com.oplus.bluetooth.utils.OplusBtFeatureConfigHelper"
+    private const val ADAPTER_ENHANCER = "com.oplus.bluetooth.btservice.AdapterServiceEnhancer"
     private const val CACHE = "com.oplus.bluetooth.common.OplusFeatureCache"
 
     private const val FEAT_BATTERY = 0x0001
@@ -95,6 +96,7 @@ internal object ColorOsBluetooth {
     @Synchronized
     private fun attach(module: XposedModule, loader: ClassLoader, prefs: SharedPreferences): Boolean {
         installFeatureConfigHelper(module, loader, prefs)
+        installAbsoluteVolumeHooks(module, loader, prefs)
         val manager = runCatching { loader.loadClass(MANAGER) }.getOrNull()
         val remoteExt = runCatching { loader.loadClass(REMOTE_EXT) }.getOrNull()
         if (manager == null && remoteExt == null) return false
@@ -110,6 +112,123 @@ internal object ColorOsBluetooth {
             Log.i(TAG, "ColorOS AirPods Bluetooth hooks installed ($hooked methods)")
         }
         return hooked > 0
+    }
+
+    /**
+     * Authorizes LibrePods and My Devices to call ColorOS's per-device Absolute Volume APIs
+     * (`OplusBluetoothDevice.isAbsoluteVolumeOn` / `setAbsoluteVolumeOn` / `isSupportAbsoluteVolume`),
+     * which `AdapterServiceEnhancer` otherwise rejects with `com.oplus.permission.safe.SECURITY`.
+     * Also falls back to `bluetooth_abs_whilelist_map` SharedPreferences when the AirPods are
+     * currently disconnected so reading/saving the toggle works offline too.
+     */
+    private fun installAbsoluteVolumeHooks(
+        module: XposedModule,
+        loader: ClassLoader,
+        prefs: SharedPreferences
+    ) {
+        val enhancer = runCatching { loader.loadClass(ADAPTER_ENHANCER) }.getOrNull() ?: return
+        val extField = runCatching {
+            enhancer.getDeclaredField("mAdapterServiceExtImpl").apply { isAccessible = true }
+        }.getOrNull() ?: return
+
+        fun adapterContext(): android.content.Context? = runCatching {
+            val svcCls = loader.loadClass("com.android.bluetooth.btservice.AdapterService")
+            svcCls.getMethod("deprecatedGetAdapterService").invoke(null) as? android.content.Context
+        }.getOrNull()
+
+        fun isAuthorizedCaller(): Boolean {
+            val uid = android.os.Binder.getCallingUid()
+            val ctx = adapterContext() ?: return false
+            val pkgs = runCatching { ctx.packageManager.getPackagesForUid(uid) }.getOrNull() ?: return false
+            return pkgs.any { it == "me.kavishdevar.librepods" || it == MY_DEVICES }
+        }
+
+        fun absPrefs(): SharedPreferences? = runCatching {
+            adapterContext()?.getSharedPreferences("bluetooth_abs_whilelist_map", 0)
+        }.getOrNull()
+
+        var hooked = 0
+        for (method in enhancer.declaredMethods) {
+            if (method in installed) continue
+            when {
+                method.name == "isSupportAbsoluteVolume" && method.parameterCount == 1 -> {
+                    module.hook(method).intercept { chain ->
+                        if (!isEnabled(prefs) || !isAuthorizedCaller()) return@intercept chain.proceed()
+                        val device = chain.args.firstOrNull() as? BluetoothDevice ?: return@intercept false
+                        val ext = extField.get(null)
+                        val live = if (ext != null) {
+                            runCatching {
+                                ext.javaClass.getMethod("isSupportAbsoluteVolume", BluetoothDevice::class.java)
+                                    .invoke(ext, device) as? Boolean ?: false
+                            }.getOrDefault(false)
+                        } else false
+                        live || isKnown(prefs, device) || absPrefs()?.contains(device.address) == true
+                    }
+                    installed.add(method)
+                    hooked++
+                }
+                method.name == "isAbsoluteVolumeOn" && method.parameterCount == 1 -> {
+                    module.hook(method).intercept { chain ->
+                        if (!isEnabled(prefs) || !isAuthorizedCaller()) return@intercept chain.proceed()
+                        val device = chain.args.firstOrNull() as? BluetoothDevice ?: return@intercept false
+                        val ext = extField.get(null)
+                        val live = if (ext != null) {
+                            runCatching {
+                                ext.javaClass.getMethod("isAbsoluteVolumeOn", BluetoothDevice::class.java)
+                                    .invoke(ext, device) as? Boolean ?: false
+                            }.getOrDefault(false)
+                        } else false
+                        if (live) return@intercept true
+                        // When AirPods are not currently connected via AVRCP, fall back to the persisted map.
+                        val connectedSupport = if (ext != null) {
+                            runCatching {
+                                ext.javaClass.getMethod("isSupportAbsoluteVolume", BluetoothDevice::class.java)
+                                    .invoke(ext, device) as? Boolean ?: false
+                            }.getOrDefault(false)
+                        } else false
+                        if (connectedSupport) false else (absPrefs()?.getBoolean(device.address, false) == true)
+                    }
+                    installed.add(method)
+                    hooked++
+                }
+                method.name == "setAbsoluteVolumeOn" && method.parameterCount == 2 -> {
+                    module.hook(method).intercept { chain ->
+                        if (!isEnabled(prefs) || !isAuthorizedCaller()) return@intercept chain.proceed()
+                        val device = chain.args.getOrNull(0) as? BluetoothDevice ?: return@intercept false
+                        val enabled = chain.args.getOrNull(1) as? Boolean ?: return@intercept false
+                        val ext = extField.get(null)
+                        val appliedLive = if (ext != null) {
+                            runCatching {
+                                ext.javaClass.getMethod(
+                                    "setAbsoluteVolumeOn",
+                                    BluetoothDevice::class.java,
+                                    java.lang.Boolean.TYPE
+                                ).invoke(ext, device, enabled) as? Boolean ?: false
+                            }.getOrDefault(false)
+                        } else false
+                        if (appliedLive) {
+                            Log.i(TAG, "AdapterServiceEnhancer.setAbsoluteVolumeOn(${device.address}, $enabled) applied live")
+                            return@intercept true
+                        }
+                        // Persist offline into ColorOS's bluetooth_abs_whilelist_map so it applies on next connect.
+                        val sp = absPrefs() ?: return@intercept false
+                        val userSet = LinkedHashSet(sp.getStringSet("user_config_dynamic_abs_devices", emptySet()).orEmpty())
+                        userSet.add(device.address)
+                        sp.edit()
+                            .putBoolean(device.address, enabled)
+                            .putStringSet("user_config_dynamic_abs_devices", userSet)
+                            .apply()
+                        Log.i(TAG, "Persisted bluetooth_abs_whilelist_map[${device.address}]=$enabled (offline)")
+                        true
+                    }
+                    installed.add(method)
+                    hooked++
+                }
+            }
+        }
+        if (hooked > 0) {
+            Log.i(TAG, "Hooked AdapterServiceEnhancer Absolute Volume bridge ($hooked methods)")
+        }
     }
 
     private fun hookTargetClass(

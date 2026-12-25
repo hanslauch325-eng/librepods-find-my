@@ -43,6 +43,7 @@ internal class ColorOsSystemUi(private val host: ColorOsHost) {
                     val isDe = Locale.getDefault().language.equals("de", ignoreCase = true)
                     when (tileName) {
                         "NoiseReductionDetailTile" -> when (currentAnc(podState)) {
+                            1 -> if (isDe) "Aus" else "Off"
                             4 -> if (isDe) "Adaptiv" else "Adaptive"
                             3 -> if (isDe) "Transparenz" else "Transparency"
                             else -> if (isDe) "Geräuschunterdr." else "Noise Canceling"
@@ -130,11 +131,19 @@ internal class ColorOsSystemUi(private val host: ColorOsHost) {
                     val mode = currentAnc(podState)
                     val title = if (isDe) "Geräuschkontrolle" else "Noise control"
                     val sub = when (mode) {
+                        1 -> if (isDe) "Aus" else "Off"
                         4 -> if (isDe) "Adaptiv" else "Adaptive"
                         3 -> if (isDe) "Transparenz" else "Transparency"
                         else -> if (isDe) "Geräuschunterdr." else "Noise Canceling"
                     }
-                    applyTileState(tileState, active = true, label = title, secondary = sub)
+                    val iconName = when (mode) {
+                        1 -> "qs_detail_tile_noise_reduction_open"
+                        2 -> "qs_detail_tile_noise_reduction_open"
+                        4 -> "qs_detail_tile_noise_reduction_adaptive"
+                        3 -> "qs_detail_tile_noise_reduction_transparent"
+                        else -> null
+                    }
+                    applyTileState(tileState, active = mode != 1, label = title, secondary = sub, iconName = iconName)
                     res
                 }
             }
@@ -143,11 +152,16 @@ internal class ColorOsSystemUi(private val host: ColorOsHost) {
             if (click != null) {
                 host.module.hook(click).intercept { chain ->
                     val podState = activeConnected() ?: return@intercept chain.proceed()
-                    val nextMode = when (currentAnc(podState)) {
-                        2 -> 4 // ANC -> Adaptive
-                        4 -> 3 // Adaptive -> Transparency
-                        else -> 2 // Transparency / Off -> ANC
-                    }
+                    val mask = podState.cycleMask.takeIf { Integer.bitCount(it and 0x0F) >= 2 } ?: 0x0E
+                    val cycleOrder = buildList {
+                        if ((mask and 0x02) != 0) add(2) // Noise Cancellation
+                        if ((mask and 0x08) != 0) add(4) // Adaptive
+                        if ((mask and 0x04) != 0) add(3) // Transparency
+                        if ((mask and 0x01) != 0 && podState.allowOffMode) add(1) // Off
+                    }.ifEmpty { listOf(2, 4, 3) }
+                    val cur = currentAnc(podState)
+                    val idx = cycleOrder.indexOf(cur)
+                    val nextMode = if (idx >= 0) cycleOrder[(idx + 1) % cycleOrder.size] else cycleOrder.first()
                     optimisticAnc = nextMode
                     optimisticAncAt = System.currentTimeMillis()
                     sendControl(podState.macAddress, "anc", nextMode)
@@ -243,13 +257,68 @@ internal class ColorOsSystemUi(private val host: ColorOsHost) {
         }.onFailure { Log.d(TAG, "BluetoothDevice.getBatteryLevel unavailable", it) }
     }
 
-    private fun applyTileState(tileState: Any, active: Boolean, label: String, secondary: String) {
+    private fun resolveSystemUiIcon(iconName: String, tileState: Any? = null): Any? {
+        return runCatching {
+            val app = Class.forName("android.app.ActivityThread")
+                .getMethod("currentApplication")
+                .invoke(null) as? Context ?: return null
+            val resId = app.resources.getIdentifier(iconName, "drawable", "com.android.systemui")
+            if (resId == 0) {
+                Log.w(TAG, "SystemUI drawable not found: $iconName")
+                return null
+            }
+            val existingIcon = tileState?.let {
+                runCatching { getField(it.javaClass, it, "icon") }.getOrNull()
+            }
+            val candidateClasses = buildList {
+                runCatching { host.loader.loadClass("com.android.systemui.qs.tileimpl.QSTileImpl\$ResourceIcon") }.getOrNull()?.let { add(it) }
+                existingIcon?.javaClass?.let { add(it) }
+            }
+            for (cls in candidateClasses) {
+                val getMethod = runCatching { cls.getMethod("get", Int::class.javaPrimitiveType) }.getOrNull()
+                if (getMethod != null) {
+                    return getMethod.invoke(null, resId)
+                }
+            }
+            // Fallback: DrawableIcon wrapping the resolved drawable
+            val drawable = app.resources.getDrawable(resId, app.theme) ?: return null
+            val drawableIconCls = host.loader.loadClass("com.android.systemui.qs.tileimpl.QSTileImpl\$DrawableIcon")
+            drawableIconCls.getConstructor(android.graphics.drawable.Drawable::class.java).newInstance(drawable)
+        }.onFailure { Log.w(TAG, "Could not resolve SystemUI icon $iconName", it) }.getOrNull()
+    }
+
+    private fun getField(cls: Class<*>, target: Any, name: String): Any? {
+        var c: Class<*>? = cls
+        while (c != null) {
+            val f = runCatching { c.getDeclaredField(name) }.getOrNull()
+            if (f != null) {
+                f.isAccessible = true
+                return f.get(target)
+            }
+            c = c.superclass
+        }
+        return null
+    }
+
+    private fun applyTileState(
+        tileState: Any,
+        active: Boolean,
+        label: String,
+        secondary: String,
+        iconName: String? = null
+    ) {
         runCatching {
             val cls = tileState.javaClass
             setField(cls, tileState, "state", if (active) 2 else 1)
             setField(cls, tileState, "value", active)
             setField(cls, tileState, "label", label)
             setField(cls, tileState, "secondaryLabel", secondary)
+            if (iconName != null) {
+                resolveSystemUiIcon(iconName, tileState)?.let { iconObj ->
+                    setField(cls, tileState, "icon", iconObj)
+                    setField(cls, tileState, "iconSupplier", java.util.function.Supplier<Any> { iconObj })
+                }
+            }
         }.onFailure { Log.w(TAG, "Could not update QS detail tile state", it) }
     }
 

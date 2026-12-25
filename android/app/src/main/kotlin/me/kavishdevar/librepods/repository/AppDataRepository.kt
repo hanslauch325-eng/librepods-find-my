@@ -42,9 +42,14 @@ class AppDataRepository(
     fun updateSettings(
         transform: (AppSettingsEntity) -> AppSettingsEntity
     ) {
-        val newSettings = transform(_settings.value)
+        val previous = _settings.value
+        val newSettings = transform(previous)
 
         _settings.value = newSettings
+
+        if (newSettings != previous) {
+            me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+        }
 
         scope.launch {
             settingsDao.upsert(newSettings)

@@ -10,62 +10,33 @@ import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -79,14 +50,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.PlatformTextStyle
@@ -97,6 +68,28 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.suqi8.coui.kmp.basic.BasicComponent
+import io.github.suqi8.coui.kmp.basic.BasicComponentDefaults
+import io.github.suqi8.coui.kmp.basic.Button
+import io.github.suqi8.coui.kmp.basic.ButtonDefaults
+import io.github.suqi8.coui.kmp.basic.Card
+import io.github.suqi8.coui.kmp.basic.CardListGroup
+import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.IconButton
+import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Rename
+import io.github.suqi8.coui.kmp.layout.DialogButtonBar
+import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
+import io.github.suqi8.coui.kmp.overlay.OverlayDialog
+import io.github.suqi8.coui.kmp.overlay.OverlayInputDialog
+import io.github.suqi8.coui.kmp.preference.ArrowPreference
+import io.github.suqi8.coui.kmp.preference.SliderPreference
+import io.github.suqi8.coui.kmp.preference.SwitchPreference
+import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -116,13 +109,9 @@ import me.kavishdevar.librepods.core.devices.ConnectionState
 import me.kavishdevar.librepods.services.LibrePodsService
 import java.util.Locale
 
-private val ColorOsTeal = Color(0xFF00A2C7)
-private val ColorOsRed = Color(0xFFFF4D4F)
-private val ColorOsGreen = Color(0xFF34C759)
-
 /**
- * Fallback ColorOS 17 AirPods detail page matching the native AirpodsSettingActivity UI 1:1
- * for ROMs where MyDevices does not ship the CN AirPods plugin (e.g. Global 17.25.30).
+ * Fallback ColorOS 17 AirPods detail page built directly on authentic COUI 17 Compose components
+ * (`io.github.suqi8.coui.kmp`) for ROMs where MyDevices does not ship the CN AirPods plugin.
  */
 class ColorOsAirPodsSettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -133,38 +122,10 @@ class ColorOsAirPodsSettingsActivity : ComponentActivity() {
         val initialSubpage = intent.getStringExtra("subpage")?.takeIf { it.isNotBlank() }
 
         setContent {
-            val dark = isSystemInDarkTheme()
-            val colorScheme = if (dark) {
-                darkColorScheme(
-                    background = Color(0xFF0D0D0F),
-                    surface = Color(0xFF1C1C1F),
-                    surfaceVariant = Color(0xFF2E2E32),
-                    primary = ColorOsTeal,
-                    onPrimary = Color.White,
-                    onBackground = Color(0xFFF5F5F7),
-                    onSurface = Color(0xFFF5F5F7),
-                    onSurfaceVariant = Color(0xFF94949A),
-                    outlineVariant = Color(0xFF2E2E32)
-                )
-            } else {
-                lightColorScheme(
-                    background = Color(0xFFF2F3F5),
-                    surface = Color(0xFFFFFFFF),
-                    surfaceVariant = Color(0xFFE5E6EA),
-                    primary = ColorOsTeal,
-                    onPrimary = Color.White,
-                    onBackground = Color(0xFF181818),
-                    onSurface = Color(0xFF181818),
-                    onSurfaceVariant = Color(0xFF777A80),
-                    outlineVariant = Color(0xFFEAECEF)
-                )
-            }
-
-            MaterialTheme(colorScheme = colorScheme) {
+            ColorOsCouiTheme {
                 ColorOsAirPodsSettingsScreen(
                     requestedMac = requestedMac,
                     initialSubpage = initialSubpage,
-                    isDark = dark,
                     onBack = { finish() },
                     onOpenSpatialAudio = { openColorOsSpatialAudio() }
                 )
@@ -201,13 +162,14 @@ class ColorOsAirPodsSettingsActivity : ComponentActivity() {
 private fun ColorOsAirPodsSettingsScreen(
     requestedMac: String?,
     initialSubpage: String?,
-    isDark: Boolean,
     onBack: () -> Unit,
     onOpenSpatialAudio: () -> Unit
 ) {
     val context = LocalContext.current
     val serviceState = remember { mutableStateOf(LibrePodsService.instance) }
     var activeSubpage by remember(initialSubpage) { mutableStateOf(initialSubpage) }
+    // Hoisted LazyListState so returning from a subpage restores the exact scroll position immediately.
+    val mainListState = rememberLazyListState()
 
     DisposableEffect(context) {
         val connection = object : ServiceConnection {
@@ -237,22 +199,11 @@ private fun ColorOsAirPodsSettingsScreen(
             .firstOrNull { it.connectionState.value == ConnectionState.CONNECTED }
         ?: devices.values.filterIsInstance<AppleDevice>().firstOrNull())
 
-    val currentSubpage = activeSubpage
-    androidx.activity.compose.BackHandler(enabled = currentSubpage != null && initialSubpage == null) {
+    BackHandler(enabled = activeSubpage != null && initialSubpage == null) {
         activeSubpage = null
     }
-    if (currentSubpage != null) {
-        ColorOsSubpageHost(
-            subpage = currentSubpage,
-            device = device,
-            isDark = isDark,
-            onBack = {
-                if (initialSubpage != null) onBack() else activeSubpage = null
-            }
-        )
-        return
-    }
 
+    val colors = COUITheme.colorScheme
     val state = device?.state?.collectAsState()?.value
     val metadata = device?.metadata?.collectAsState()?.value
     val connectionState = device?.connectionState?.collectAsState()?.value ?: ConnectionState.DISCONNECTED
@@ -307,6 +258,7 @@ private fun ColorOsAirPodsSettingsScreen(
         ?.firstOrNull()?.toInt() == 1
     val allowOffEnabled = state?.controlStates?.get(ControlCommandIdentifier.ALLOW_OFF_OPTION)
         ?.firstOrNull()?.toInt() == 1
+    var allowOffUi by remember(allowOffEnabled) { mutableStateOf(allowOffEnabled) }
 
     val caps = spec?.baseCapabilities.orEmpty()
     val supportsConversationAwareness = BaseCapability.CONVERSATION_AWARENESS in caps
@@ -316,18 +268,19 @@ private fun ColorOsAirPodsSettingsScreen(
     val supportsSleepDetection = BaseCapability.SLEEP_DETECTION in caps
     val supportsListeningMode = spec == null || BaseCapability.LISTENING_MODE in caps
 
-    var volSyncChecked by remember(device?.macAddress) {
-        mutableStateOf(readAbsoluteVolumeOn(device?.bluetoothDevice))
-    }
+    var volSyncChecked by remember(device?.macAddress) { mutableStateOf(false) }
 
     val activeMac = device?.macAddress?.value ?: requestedMac
     var resumeTick by remember { mutableIntStateOf(0) }
     var spatialLabel by remember(activeMac) {
         mutableStateOf(readSpatialAudioLabel(context, activeMac, allowRootFallback = false))
     }
-    LaunchedEffect(activeMac, resumeTick) {
+    LaunchedEffect(activeMac, device?.bluetoothDevice, resumeTick) {
         spatialLabel = withContext(Dispatchers.IO) {
             readSpatialAudioLabel(context, activeMac, allowRootFallback = true)
+        }
+        volSyncChecked = withContext(Dispatchers.IO) {
+            readAbsoluteVolumeOn(device?.bluetoothDevice)
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -335,121 +288,167 @@ private fun ColorOsAirPodsSettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 resumeTick++
-                volSyncChecked = readAbsoluteVolumeOn(device?.bluetoothDevice)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    if (showRenameDialog && device != null) {
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            title = { Text(stringResource(R.string.coloros_rename_title)) },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val trimmed = renameText.trim()
-                    if (trimmed.isNotEmpty()) {
-                        runCatching {
-                            BluetoothDevice::class.java
-                                .getMethod("setAlias", String::class.java)
-                                .invoke(device.bluetoothDevice, trimmed)
-                        }
-                        customTitle = trimmed
-                    }
-                    showRenameDialog = false
-                }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            }
+    var hqTwoWayAudio by remember {
+        mutableStateOf(
+            runCatching {
+                val p = me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
+                p.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_ENABLED, false) &&
+                    p.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
+            }.getOrDefault(false)
         )
     }
 
-    if (showUnpairDialog && device != null) {
-        AlertDialog(
-            onDismissRequest = { showUnpairDialog = false },
-            title = { Text(stringResource(R.string.coloros_unpair_confirm_title)) },
-            text = { Text(stringResource(R.string.coloros_unpair_confirm_msg)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    runCatching {
-                        BluetoothDevice::class.java
-                            .getMethod("removeBond")
-                            .invoke(device.bluetoothDevice)
-                    }
-                    showUnpairDialog = false
-                    onBack()
-                }) {
-                    Text(stringResource(R.string.coloros_unpair), color = ColorOsRed)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showUnpairDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            }
-        )
+    val localUiPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("librepods_coloros_ui", Context.MODE_PRIVATE)
+    }
+    val smartRoutingKey = "smart_routing_${(device?.macAddress?.value ?: "DEFAULT").uppercase()}"
+    val liveSmartByte = state?.controlStates?.get(ControlCommandIdentifier.SMART_ROUTING_MODE)?.firstOrNull()
+    var smartRoutingUi by remember(smartRoutingKey) {
+        mutableStateOf(localUiPrefs.getBoolean(smartRoutingKey, smartRoutingEnabled))
+    }
+    LaunchedEffect(liveSmartByte) {
+        if (liveSmartByte != null) {
+            val on = liveSmartByte == 0x01.toByte()
+            smartRoutingUi = on
+            localUiPrefs.edit().putBoolean(smartRoutingKey, on).apply()
+        }
     }
 
-    val scrollState = rememberScrollState()
-    val collapsedTitleAlpha by animateFloatAsState(
-        targetValue = if (scrollState.value > 110) 1f else 0f,
-        animationSpec = tween(durationMillis = 160),
-        label = "collapsedTitleAlpha"
-    )
+    val mac = device?.macAddress?.value?.uppercase() ?: requestedMac
+    val modelAndFw = listOfNotNull(
+        metadata?.modelNumber?.takeIf { it.isNotBlank() },
+        metadata?.version3?.takeIf { it.isNotBlank() }?.let { "v$it" }
+    ).joinToString(" • ")
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            ColorOsBounceScrollColumn(
-                scrollState = scrollState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-            ) {
-                // Space reserved for the pinned ColorOS 17 floating back button
-                Spacer(modifier = Modifier.height(72.dp))
+    AnimatedContent(
+        targetState = activeSubpage,
+        transitionSpec = {
+            val animSpec = tween<androidx.compose.ui.unit.IntOffset>(durationMillis = 320, easing = FastOutSlowInEasing)
+            val fadeSpec = tween<Float>(durationMillis = 240, easing = FastOutSlowInEasing)
+            if (targetState != null) {
+                // Opening subpage: slide new page in from right over parallaxed main page
+                (slideInHorizontally(animationSpec = animSpec) { it } + fadeIn(tween(180)))
+                    .togetherWith(
+                        slideOutHorizontally(animationSpec = animSpec) { -(it * 0.25f).toInt() } + fadeOut(fadeSpec)
+                    ).apply { targetContentZIndex = 1f }
+            } else {
+                // Closing subpage: slide subpage off to right revealing main page gliding back from left
+                (slideInHorizontally(animationSpec = animSpec) { -(it * 0.25f).toInt() } + fadeIn(fadeSpec))
+                    .togetherWith(
+                        slideOutHorizontally(animationSpec = animSpec) { it } + fadeOut(tween(220))
+                    ).apply { targetContentZIndex = 0f }
+            }
+        },
+        label = "colorOsSubpageTransition"
+    ) { subpage ->
+        if (subpage != null) {
+            ColorOsSubpageHost(
+                subpage = subpage,
+                device = device,
+                onBack = {
+                    if (initialSubpage != null) onBack() else activeSubpage = null
+                }
+            )
+            return@AnimatedContent
+        }
 
-                // Large clickable ColorOS page title (tap to rename)
-            Text(
-                text = customTitle,
-                fontSize = 30.sp,
-                lineHeight = 36.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .padding(horizontal = 4.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = device != null) {
+    CouiPage(
+        title = customTitle,
+        onBack = onBack,
+        topBarStyle = CouiTopBarStyle.Large,
+        listState = mainListState,
+        actions = {
+            if (device != null) {
+                IconButton(
+                    onClick = {
                         renameText = customTitle
                         showRenameDialog = true
                     }
+                ) {
+                    Icon(
+                        imageVector = COUIIcons.Rename,
+                        contentDescription = stringResource(R.string.coloros_rename_title),
+                        tint = colors.labelPrimary,
+                    )
+                }
+            }
+        },
+        overlays = {
+            OverlayInputDialog(
+                show = showRenameDialog && device != null,
+                value = renameText,
+                onValueChange = { renameText = it },
+                title = stringResource(R.string.coloros_rename_title),
+                label = customTitle,
+                negative = DialogButtonBarAction(
+                    text = stringResource(android.R.string.cancel),
+                    onClick = { showRenameDialog = false }
+                ),
+                positive = DialogButtonBarAction(
+                    text = stringResource(android.R.string.ok),
+                    recommended = true,
+                    enabled = renameText.trim().isNotEmpty(),
+                    onClick = {
+                        val trimmed = renameText.trim()
+                        if (trimmed.isNotEmpty() && device != null) {
+                            runCatching {
+                                BluetoothDevice::class.java
+                                    .getMethod("setAlias", String::class.java)
+                                    .invoke(device.bluetoothDevice, trimmed)
+                            }
+                            customTitle = trimmed
+                            me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                        }
+                        showRenameDialog = false
+                    }
+                ),
+                onDismissRequest = { showRenameDialog = false }
             )
 
-            // Compact left-aligned battery row directly under title (Case / L / R)
-            if (hasAnyBattery) {
-                Spacer(modifier = Modifier.height(8.dp))
+            OverlayDialog(
+                show = showUnpairDialog && device != null,
+                title = stringResource(R.string.coloros_unpair_confirm_title),
+                summary = stringResource(R.string.coloros_unpair_confirm_msg),
+                onDismissRequest = { showUnpairDialog = false }
+            ) {
+                DialogButtonBar(
+                    negative = DialogButtonBarAction(
+                        text = stringResource(android.R.string.cancel),
+                        onClick = { showUnpairDialog = false }
+                    ),
+                    positive = null,
+                    neutral = DialogButtonBarAction(
+                        text = stringResource(R.string.coloros_unpair),
+                        onClick = {
+                            if (device != null) {
+                                runCatching {
+                                    BluetoothDevice::class.java
+                                        .getMethod("removeBond")
+                                        .invoke(device.bluetoothDevice)
+                                }
+                            }
+                            showUnpairDialog = false
+                            onBack()
+                        }
+                    )
+                )
+            }
+        }
+    ) {
+        // Compact left-aligned battery row directly under large title (Case / L / R)
+        if (hasAnyBattery) {
+            item(key = "battery_row") {
                 Row(
-                    modifier = Modifier.padding(horizontal = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -470,167 +469,142 @@ private fun ColorOsAirPodsSettingsScreen(
                     )
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Hero artwork: exact ColorOS 17 AirPods Pro 3 poster (falls back to spec art for other models)
+        // Centered AirPods hero product image
+        item(key = "hero_artwork") {
+            val activeModel = metadata?.model ?: AirPodsModel.AIRPODS_PRO_3
             val activeSpec = spec ?: AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_PRO_3)
-            val isPro3 = device == null || device.metadata.value.model == AirPodsModel.AIRPODS_PRO_3
+            val hasCaseImg = activeSpec.caseImageRes != null
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(228.dp),
+                    .height(216.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (isPro3) {
+                if (activeModel == AirPodsModel.AIRPODS_PRO_3) {
                     Image(
                         painter = painterResource(id = R.drawable.img_airpods_pro_3_detail),
                         contentDescription = customTitle,
-                        modifier = Modifier.size(220.dp),
+                        modifier = Modifier.size(204.dp),
                         contentScale = ContentScale.Fit
                     )
-                } else {
-                    val caseRes = activeSpec.caseImageRes
-                    if (caseRes != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
-                        ) {
-                            Image(
-                                painter = painterResource(id = caseRes),
-                                contentDescription = customTitle,
-                                modifier = Modifier.size(156.dp),
-                                contentScale = ContentScale.Fit
-                            )
-                            Image(
-                                painter = painterResource(id = activeSpec.primaryImageRes),
-                                contentDescription = customTitle,
-                                modifier = Modifier.size(144.dp),
-                                contentScale = ContentScale.Fit
-                            )
-                        }
-                    } else {
+                } else if (hasCaseImg && activeSpec.caseImageRes != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy((-14).dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Image(
+                            painter = painterResource(id = activeSpec.caseImageRes!!),
+                            contentDescription = customTitle,
+                            modifier = Modifier.size(156.dp),
+                            contentScale = ContentScale.Fit
+                        )
                         Image(
                             painter = painterResource(id = activeSpec.primaryImageRes),
                             contentDescription = customTitle,
-                            modifier = Modifier.size(196.dp),
+                            modifier = Modifier.size(144.dp),
                             contentScale = ContentScale.Fit
+                        )
+                    }
+                } else {
+                    Image(
+                        painter = painterResource(id = activeSpec.primaryImageRes),
+                        contentDescription = customTitle,
+                        modifier = Modifier.size(196.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+            }
+        }
+
+        // Prominent COUI 17 Connect button when AirPods are disconnected
+        if (device != null && !isConnected) {
+            item(key = "connect_cta") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 44.dp)
+                        .padding(top = 4.dp, bottom = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Button(
+                        onClick = { device.connect() },
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.connect),
+                            style = COUITheme.textStyles.buttonL,
                         )
                     }
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Prominent ColorOS 17 Connect pill button when AirPods are disconnected
-            if (device != null && !isConnected) {
-                Button(
-                    onClick = { device.connect() },
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ColorOsTeal,
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 36.dp)
-                        .height(46.dp)
-                        .colorOsContourGlow(
-                            cornerRadius = 23.dp,
-                            isDark = isDark,
-                            ambientBorderAlpha = 0.14f,
-                            glowColor = Color(0xFFD6F7FF)
-                        )
-                ) {
-                    Text(
-                        text = stringResource(R.string.connect),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+        // Circular COUI 17 Noise Control buttons (Noise cancellation | Adaptive | Transparency [+ Off when enabled])
+        if (device != null && supportsListeningMode) {
+            item(key = "noise_control_circles") {
+                val showOff = allowOffUi || listeningMode == 1
+                val modes = buildList {
+                    add(Triple(2, stringResource(R.string.noise_cancellation), R.drawable.ic_noise_cancellation))
+                    add(Triple(4, stringResource(R.string.adaptive), R.drawable.ic_adaptive))
+                    add(Triple(3, stringResource(R.string.transparency), R.drawable.ic_transparency))
+                    if (showOff) {
+                        add(Triple(1, stringResource(R.string.off), R.drawable.ic_noise_off))
+                    }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-
-            // Floating 3 circular Noise Control buttons (Noise cancellation | Adaptive | Transparency)
-            if (device != null && supportsListeningMode) {
-                val modes = listOf(
-                    Triple(2, stringResource(R.string.noise_cancellation), R.drawable.ic_noise_cancellation),
-                    Triple(4, stringResource(R.string.adaptive), R.drawable.ic_adaptive),
-                    Triple(3, stringResource(R.string.transparency), R.drawable.ic_transparency)
-                )
+                val btnSize = if (modes.size >= 4) 54.dp else 58.dp
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.Top
                 ) {
                     for ((modeValue, modeLabel, iconRes) in modes) {
                         val selected = listeningMode == modeValue
-                        val btnInteraction = remember { MutableInteractionSource() }
-                        val btnPressed by btnInteraction.collectIsPressedAsState()
-                        val btnScale by animateFloatAsState(
-                            targetValue = if (btnPressed && isConnected) 0.91f else 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "ancCircleBounce"
-                        )
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable(
-                                    interactionSource = btnInteraction,
-                                    indication = null,
-                                    enabled = isConnected
-                                ) {
-                                    device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE, modeValue)
-                                }
-                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                                .padding(horizontal = 3.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Box(
+                            Button(
+                                onClick = {
+                                    device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE, modeValue)
+                                    me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                                },
+                                enabled = isConnected,
+                                colors = if (selected) {
+                                    ButtonDefaults.buttonColorsPrimary()
+                                } else {
+                                    ButtonDefaults.buttonColors()
+                                },
+                                minWidth = btnSize,
+                                minHeight = btnSize,
+                                insideMargin = PaddingValues(0.dp),
                                 modifier = Modifier
-                                    .size(58.dp)
-                                    .graphicsLayer {
-                                        scaleX = btnScale
-                                        scaleY = btnScale
-                                        alpha = if (isConnected) 1f else 0.42f
-                                    }
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (selected) ColorOsTeal
-                                        else MaterialTheme.colorScheme.surfaceVariant
-                                    )
-                                    .colorOsContourGlow(
-                                        cornerRadius = 29.dp,
-                                        isDark = isDark,
-                                        ambientBorderAlpha = if (selected) 0.22f else 0.10f,
-                                        glowColor = if (selected) Color(0xFFD6F7FF) else Color.White,
-                                        enabled = isConnected
-                                    ),
-                                contentAlignment = Alignment.Center
+                                    .size(btnSize)
+                                    .alpha(if (isConnected) 1f else 0.45f)
                             ) {
                                 Image(
                                     painter = painterResource(id = iconRes),
                                     contentDescription = modeLabel,
-                                    modifier = Modifier.size(26.dp),
+                                    modifier = Modifier.size(24.dp),
                                     colorFilter = ColorFilter.tint(
-                                        if (selected) Color.White
-                                        else if (isDark) Color(0xFFD0D0D5)
-                                        else Color(0xFF5A5D63)
+                                        if (selected) colors.onPrimary else colors.labelPrimary
                                     )
                                 )
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
                                 text = modeLabel,
-                                fontSize = 12.sp,
-                                lineHeight = 15.sp,
+                                style = COUITheme.textStyles.bodyXS,
                                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (selected) colors.labelPrimary else colors.labelSecondary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center
@@ -638,602 +612,482 @@ private fun ColorOsAirPodsSettingsScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+            }
 
-                // Inline Adaptive Audio Strength ColorOS 17 Pill Slider directly below the 3 circles
-                if (supportsAdaptiveAudio && listeningMode == 4) {
-                    ColorOsCard {
-                        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = loc("Adaptive Audio", "Adaptives Audio"),
-                                    fontSize = 15.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${adaptiveSlider.toInt()}%",
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            // Inline COUI 17 Adaptive Audio Strength SliderPreference directly below the 3 circles
+            if (supportsAdaptiveAudio && listeningMode == 4) {
+                item(key = "adaptive_slider") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 6.dp, bottom = 16.dp)
+                    ) {
+                        CardListGroup {
+                            item {
+                                SliderPreference(
+                                    value = adaptiveSlider,
+                                    onValueChange = { adaptiveSlider = it },
+                                    onValueChangeFinished = {
+                                        device.setControlCommand(
+                                            ControlCommandIdentifier.AUTO_ANC_STRENGTH,
+                                            (100 - adaptiveSlider.toInt()).coerceIn(0, 100)
+                                        )
+                                        me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                                    },
+                                    title = loc("Adaptive Audio", "Adaptives Audio"),
+                                    valueText = "${adaptiveSlider.toInt()}%",
+                                    valueRange = 0f..100f,
+                                    enabled = isConnected,
+                                    showKeyPoints = true,
+                                    keyPoints = listOf(0f, 25f, 50f, 75f, 100f),
+                                    magnetThreshold = 0.03f,
+                                    material = true,
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            ColorOs17PillSlider(
-                                value = adaptiveSlider,
-                                onValueChange = { adaptiveSlider = it },
-                                onValueChangeFinished = {
-                                    device.setControlCommand(
-                                        ControlCommandIdentifier.AUTO_ANC_STRENGTH,
-                                        (100 - adaptiveSlider.toInt()).coerceIn(0, 100)
-                                    )
-                                },
-                                valueRange = 0f..100f,
-                                enabled = isConnected,
-                                isDark = isDark,
-                                accentColor = ColorOsTeal,
-                                tickFractions = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
-                            )
                         }
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
-                } else {
+                }
+            } else {
+                item(key = "noise_spacer") {
                     Spacer(modifier = Modifier.height(6.dp))
                 }
             }
+        }
 
-            // Audio effects section
-            SectionHeader(stringResource(R.string.coloros_audio_effects))
-            ColorOsCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenSpatialAudio)
-                        .padding(horizontal = 18.dp, vertical = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.coloros_spatial_audio),
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = spatialLabel,
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+        // 1. Audio effects (Personalized Spatial Audio)
+        item(key = "sec_audio_effects") {
+            CouiCardSection(title = stringResource(R.string.coloros_audio_effects)) {
+                item {
+                    ArrowPreference(
+                        title = stringResource(R.string.coloros_spatial_audio),
+                        endActions = {
+                            Text(
+                                text = spatialLabel,
+                                style = COUITheme.textStyles.bodyS,
+                                color = colors.labelSecondary,
+                            )
+                        },
+                        onClick = onOpenSpatialAudio,
                     )
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(18.dp))
+        if (device != null) {
+            val featMac = device.macAddress.value
 
-            // 2. Earbud settings (In-ear detection, Conversation awareness) — 1:1 native ColorOS 17 order
-            if (device != null) {
-                val featMac = device.macAddress.value
-                var hqTwoWayAudio by remember {
-                    mutableStateOf(
-                        runCatching {
-                            val p = me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
-                            p.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_ENABLED, false) &&
-                                p.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
-                        }.getOrDefault(false)
-                    )
-                }
-                SectionHeader(stringResource(R.string.coloros_earbud_settings))
-                ColorOsCard {
-                    ColorOsToggleRow(
-                        title = stringResource(R.string.ear_detection),
-                        subtitle = stringResource(R.string.coloros_in_ear_desc),
-                        checked = earDetectionEnabled,
-                        enabled = isConnected,
-                        isDark = isDark,
-                        onCheckedChange = { checked ->
-                            device.setControlCommand(ControlCommandIdentifier.EAR_DETECTION_CONFIG, checked)
-                            device.updateSettings { it.copy(earDetectionEnabled = checked) }
-                        }
-                    )
-                    if (supportsConversationAwareness) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 18.dp),
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
-                        )
-                        ColorOsToggleRow(
-                            title = stringResource(R.string.conversation_awareness),
-                            subtitle = stringResource(R.string.conversation_awareness_description),
-                            checked = conversationAwarenessEnabled,
+            // 2. Earbud settings (In-ear detection, Conversation awareness)
+            item(key = "sec_earbud_settings") {
+                CouiCardSection(title = stringResource(R.string.coloros_earbud_settings)) {
+                    item {
+                        SwitchPreference(
+                            title = stringResource(R.string.ear_detection),
+                            summary = stringResource(R.string.coloros_in_ear_desc),
+                            checked = earDetectionEnabled,
                             enabled = isConnected,
-                            isDark = isDark,
                             onCheckedChange = { checked ->
-                                device.setControlCommand(ControlCommandIdentifier.CONVERSATION_DETECT_CONFIG, checked)
+                                device.setControlCommand(ControlCommandIdentifier.EAR_DETECTION_CONFIG, checked)
+                                device.updateSettings { it.copy(earDetectionEnabled = checked) }
+                                me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
                             }
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // 3. Hearing Health (Hearing Protection, Hearing Aid)
-                SectionHeader(loc("Hearing Health", "Hörgesundheit"))
-                ColorOsCard {
-                    ColorOsNavRow(
-                        title = stringResource(R.string.hearing_protection),
-                        enabled = isConnected,
-                        onClick = { activeSubpage = SUBPAGE_HEARING_PROTECTION }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-                    ColorOsNavRow(
-                        title = loc("Hearing Aid", "Hörhilfe"),
-                        enabled = isConnected,
-                        onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_HEARING_AID, featMac) }
-                    )
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // 4. Recorder & Heart Rate
-                ColorOsCard {
-                    ColorOsNavRow(
-                        title = loc("Recorder", "Aufnahme"),
-                        subtitle = loc(
-                            "Use AirPods high-quality microphone to record audio.",
-                            "Hochwertiges AirPods-Mikrofon für Audioaufnahmen nutzen."
-                        ),
-                        enabled = isConnected,
-                        onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_RECORDINGS, featMac) }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-                    ColorOsNavRow(
-                        title = loc("Heart Rate", "Herzfrequenz"),
-                        enabled = isConnected,
-                        onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_HEART_RATE, featMac) }
-                    )
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // 5. Press and Hold AirPods (Press & Hold, Call Controls)
-                SectionHeader(loc("Press and Hold AirPods", "AirPods drücken & halten"))
-                ColorOsCard {
-                    ColorOsNavRow(
-                        title = loc("Press & Hold", "Drücken & Halten"),
-                        enabled = isConnected,
-                        onClick = { activeSubpage = SUBPAGE_PRESS_AND_HOLD }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-                    ColorOsNavRow(
-                        title = loc("Call Controls", "Anrufsteuerung"),
-                        enabled = isConnected,
-                        onClick = { activeSubpage = SUBPAGE_CALL_CONTROL }
-                    )
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // 6. Audio (Personalized Volume, Pause media during conversations, Loud Sound Reduction, Equalizer)
-                SectionHeader(loc("Audio", "Audio"))
-                ColorOsCard {
-                    if (supportsAdaptiveVolume) {
-                        ColorOsToggleRow(
-                            title = loc("Personalized Volume", "Personalisierte Lautstärke"),
-                            subtitle = loc(
-                                "Adjusts the volume of media in response to your environment.",
-                                "Passt die Medienlautstärke an deine Umgebung an."
-                            ),
-                            checked = adaptiveVolumeEnabled,
-                            enabled = isConnected,
-                            isDark = isDark,
-                            onCheckedChange = { checked ->
-                                device.setControlCommand(ControlCommandIdentifier.ADAPTIVE_VOLUME_CONFIG, checked)
-                            }
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 18.dp),
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
                         )
                     }
                     if (supportsConversationAwareness) {
-                        ColorOsToggleRow(
-                            title = loc("Pause media during conversations", "Medien bei Gespräch pausieren"),
-                            subtitle = loc(
-                                "Stops playback as soon as Conversation Awareness detects you talking, and resumes it when the conversation ends.",
-                                "Pausiert die Wiedergabe, sobald Konversationserkennung Sprache erkennt, und setzt sie danach fort."
-                            ),
-                            checked = settings?.conversationAwarenessPauseMusicEnabled == true,
-                            enabled = isConnected && conversationAwarenessEnabled,
-                            isDark = isDark,
-                            onCheckedChange = { checked ->
-                                device.updateSettings { it.copy(conversationAwarenessPauseMusicEnabled = checked) }
-                            }
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 18.dp),
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
-                        )
-                    }
-                    if (supportsLoudSoundReduction) {
-                        ColorOsToggleRow(
-                            title = stringResource(R.string.loud_sound_reduction),
-                            subtitle = stringResource(R.string.loud_sound_reduction_description),
-                            checked = loudSoundReductionEnabled,
-                            enabled = isConnected,
-                            isDark = isDark,
-                            onCheckedChange = { checked ->
-                                scope.launch(Dispatchers.IO) {
-                                    runCatching {
-                                        device.writeATTCharacteristic(
-                                            ATTHandle.LOUD_SOUND_REDUCTION,
-                                            byteArrayOf(if (checked) 0x01.toByte() else 0x00.toByte())
-                                        )
-                                    }
+                        item {
+                            SwitchPreference(
+                                title = stringResource(R.string.conversation_awareness),
+                                summary = stringResource(R.string.conversation_awareness_description),
+                                checked = conversationAwarenessEnabled,
+                                enabled = isConnected,
+                                onCheckedChange = { checked ->
+                                    device.setControlCommand(ControlCommandIdentifier.CONVERSATION_DETECT_CONFIG, checked)
+                                    me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
                                 }
-                            }
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 18.dp),
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
-                        )
-                    }
-                    ColorOsNavRow(
-                        title = loc("Equalizer", "Equalizer"),
-                        enabled = isConnected,
-                        onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_EQUALIZER, featMac) }
-                    )
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // 7. Connection & Microphone
-                val localUiPrefs = remember(context) {
-                    context.applicationContext.getSharedPreferences("librepods_coloros_ui", Context.MODE_PRIVATE)
-                }
-                val smartRoutingKey = "smart_routing_${device.macAddress.value.uppercase()}"
-                val liveSmartByte = state?.controlStates?.get(ControlCommandIdentifier.SMART_ROUTING_MODE)?.firstOrNull()
-                var smartRoutingUi by remember(smartRoutingKey) {
-                    mutableStateOf(localUiPrefs.getBoolean(smartRoutingKey, smartRoutingEnabled))
-                }
-                LaunchedEffect(liveSmartByte) {
-                    if (liveSmartByte != null) {
-                        val on = liveSmartByte == 0x01.toByte()
-                        smartRoutingUi = on
-                        localUiPrefs.edit().putBoolean(smartRoutingKey, on).apply()
+                            )
+                        }
                     }
                 }
-                ColorOsCard {
-                    ColorOsToggleRow(
-                        title = loc("Connect to this device automatically", "Automatisch mit diesem Gerät verbinden"),
-                        subtitle = loc(
-                            "AirPods will try to connect to this device automatically.",
-                            "AirPods versuchen automatisch, sich mit diesem Gerät zu verbinden."
-                        ),
-                        checked = smartRoutingUi,
-                        enabled = true,
-                        isDark = isDark,
-                        onCheckedChange = { checked ->
-                            smartRoutingUi = checked
-                            localUiPrefs.edit().putBoolean(smartRoutingKey, checked).apply()
-                            if (isConnected) {
-                                device.setControlCommand(ControlCommandIdentifier.SMART_ROUTING_MODE, checked)
-                            }
-                        }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-                    ColorOsToggleRow(
-                        title = loc("Disconnect AirPods when not wearing", "AirPods trennen, wenn nicht getragen"),
-                        subtitle = loc(
-                            "Disconnects audio after removing AirPods from your ears.",
-                            "Trennt die Audiowiedergabe nach dem Herausnehmen aus den Ohren."
-                        ),
-                        checked = settings?.disconnectWhenNotWearing == true,
-                        enabled = true,
-                        isDark = isDark,
-                        onCheckedChange = { checked ->
-                            device.updateSettings { it.copy(disconnectWhenNotWearing = checked) }
-                        }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-                    ColorOsNavRow(
-                        title = loc("Microphone Mode", "Mikrofonmodus"),
-                        enabled = isConnected,
-                        onClick = { activeSubpage = SUBPAGE_MICROPHONE }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-                    ColorOsToggleRow(
-                        title = loc("High quality two way audio", "Hochwertiges Zwei-Wege-Audio"),
-                        subtitle = loc(
-                            "Uses AirPods AAC-ELD mic instead of low-quality Bluetooth SCO.",
-                            "Nutzt das AirPods AAC-ELD-Mikrofon statt Bluetooth SCO."
-                        ),
-                        checked = hqTwoWayAudio,
-                        enabled = isConnected,
-                        isDark = isDark,
-                        onCheckedChange = { checked ->
-                            hqTwoWayAudio = checked
-                            runCatching {
-                                val p = me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
-                                p.putBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_ENABLED, checked)
-                                p.putBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_SPOOF_CALL_MODE, checked)
-                            }
-                        }
-                    )
-                }
-                Spacer(modifier = Modifier.height(14.dp))
+            }
 
-                // 8. Sleep & Head Gestures
-                ColorOsCard {
-                    if (supportsSleepDetection) {
-                        ColorOsToggleRow(
-                            title = loc("Pause media when falling asleep", "Medien beim Einschlafen pausieren"),
-                            subtitle = null,
-                            checked = sleepDetectionEnabled,
+            // 3. Hearing Health
+            item(key = "sec_hearing_health") {
+                CouiCardSection(title = loc("Hearing Health", "Hörgesundheit")) {
+                    item {
+                        ArrowPreference(
+                            title = stringResource(R.string.hearing_protection),
                             enabled = isConnected,
-                            isDark = isDark,
-                            onCheckedChange = { checked ->
-                                device.setControlCommand(ControlCommandIdentifier.SLEEP_DETECTION_CONFIG, checked)
-                            }
-                        )
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 18.dp),
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
+                            onClick = { activeSubpage = SUBPAGE_HEARING_PROTECTION }
                         )
                     }
-                    ColorOsNavRow(
-                        title = loc("Head Gestures", "Kopfgesten"),
-                        enabled = isConnected,
-                        onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_HEAD_TRACKING, featMac) }
-                    )
+                    item {
+                        ArrowPreference(
+                            title = loc("Hearing Aid", "Hörhilfe"),
+                            enabled = isConnected,
+                            onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_HEARING_AID, featMac) }
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
+            }
 
-                // 9. Optimized Charge Limit, Accessibility, Customize Transparency Mode, Off Listening Mode
-                ColorOsCard {
-                    ColorOsToggleRow(
-                        title = loc("Optimized Charge Limit", "Optimiertes Ladelimit"),
-                        subtitle = loc(
-                            "Learns from your daily charging routine to preserve battery lifespan.",
-                            "Lernt aus deinem Ladeverhalten, um die Akkulebensdauer zu schonen."
-                        ),
-                        checked = optimizedChargingEnabled,
-                        enabled = isConnected,
-                        isDark = isDark,
-                        onCheckedChange = { checked ->
-                            device.setControlCommand(ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE, checked)
+            // 4. Recorder & Heart Rate
+            item(key = "sec_recorder_hr") {
+                CouiCardSection {
+                    item {
+                        ArrowPreference(
+                            title = loc("Recorder", "Aufnahme"),
+                            summary = loc(
+                                "Use AirPods high-quality microphone to record audio.",
+                                "Hochwertiges AirPods-Mikrofon für Audioaufnahmen nutzen."
+                            ),
+                            enabled = true,
+                            onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_RECORDINGS, featMac) }
+                        )
+                    }
+                    item {
+                        ArrowPreference(
+                            title = loc("Heart Rate", "Herzfrequenz"),
+                            enabled = isConnected,
+                            onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_HEART_RATE, featMac) }
+                        )
+                    }
+                }
+            }
+
+            // 5. Press and Hold AirPods
+            item(key = "sec_press_hold") {
+                CouiCardSection(title = loc("Press and Hold AirPods", "AirPods drücken & halten")) {
+                    item {
+                        ArrowPreference(
+                            title = loc("Press & Hold", "Drücken & Halten"),
+                            enabled = isConnected,
+                            onClick = { activeSubpage = SUBPAGE_PRESS_AND_HOLD }
+                        )
+                    }
+                    item {
+                        ArrowPreference(
+                            title = loc("Call Controls", "Anrufsteuerung"),
+                            enabled = isConnected,
+                            onClick = { activeSubpage = SUBPAGE_CALL_CONTROL }
+                        )
+                    }
+                }
+            }
+
+            // 6. Audio
+            item(key = "sec_audio") {
+                CouiCardSection(title = loc("Audio", "Audio")) {
+                    if (supportsAdaptiveVolume) {
+                        item {
+                            SwitchPreference(
+                                title = loc("Personalized Volume", "Personalisierte Lautstärke"),
+                                summary = loc(
+                                    "Adjusts the volume of media in response to your environment.",
+                                    "Passt die Medienlautstärke an deine Umgebung an."
+                                ),
+                                checked = adaptiveVolumeEnabled,
+                                enabled = isConnected,
+                                onCheckedChange = { checked ->
+                                    device.setControlCommand(ControlCommandIdentifier.ADAPTIVE_VOLUME_CONFIG, checked)
+                                    me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                                }
+                            )
                         }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-                    ColorOsNavRow(
-                        title = stringResource(R.string.accessibility),
-                        enabled = isConnected,
-                        onClick = { activeSubpage = SUBPAGE_ACCESSIBILITY }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-                    ColorOsNavRow(
-                        title = loc("Customize Transparency Mode", "Transparenzmodus anpassen"),
-                        enabled = isConnected,
-                        onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_TRANSPARENCY, featMac) }
-                    )
+                    }
+                    if (supportsConversationAwareness) {
+                        item {
+                            SwitchPreference(
+                                title = loc("Pause media during conversations", "Medien bei Gespräch pausieren"),
+                                summary = loc(
+                                    "Stops playback as soon as Conversation Awareness detects you talking, and resumes it when the conversation ends.",
+                                    "Pausiert die Wiedergabe, sobald Konversationserkennung Sprache erkennt, und setzt sie danach fort."
+                                ),
+                                checked = settings?.conversationAwarenessPauseMusicEnabled == true,
+                                enabled = isConnected && conversationAwarenessEnabled,
+                                onCheckedChange = { checked ->
+                                    device.updateSettings { it.copy(conversationAwarenessPauseMusicEnabled = checked) }
+                                    me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                                }
+                            )
+                        }
+                    }
                     if (supportsLoudSoundReduction) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 18.dp),
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
-                        )
-                        ColorOsToggleRow(
-                            title = stringResource(R.string.off_listening_mode),
-                            subtitle = stringResource(R.string.off_listening_mode_description),
-                            checked = allowOffEnabled,
+                        item {
+                            SwitchPreference(
+                                title = stringResource(R.string.loud_sound_reduction),
+                                summary = stringResource(R.string.loud_sound_reduction_description),
+                                checked = loudSoundReductionEnabled,
+                                enabled = isConnected,
+                                onCheckedChange = { checked ->
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching {
+                                            device.writeATTCharacteristic(
+                                                ATTHandle.LOUD_SOUND_REDUCTION,
+                                                byteArrayOf(if (checked) 0x01.toByte() else 0x00.toByte())
+                                            )
+                                        }
+                                    }
+                                    me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                                }
+                            )
+                        }
+                    }
+                    item {
+                        ArrowPreference(
+                            title = loc("Equalizer", "Equalizer"),
                             enabled = isConnected,
-                            isDark = isDark,
+                            onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_EQUALIZER, featMac) }
+                        )
+                    }
+                }
+            }
+
+            // 7. Connection & Microphone
+            item(key = "sec_connection_mic") {
+                CouiCardSection {
+                    item {
+                        SwitchPreference(
+                            title = loc("Connect to this device automatically", "Automatisch mit diesem Gerät verbinden"),
+                            summary = loc(
+                                "AirPods will try to connect to this device automatically.",
+                                "AirPods versuchen automatisch, sich mit diesem Gerät zu verbinden."
+                            ),
+                            checked = smartRoutingUi,
+                            enabled = true,
                             onCheckedChange = { checked ->
-                                device.setControlCommand(ControlCommandIdentifier.ALLOW_OFF_OPTION, checked)
+                                smartRoutingUi = checked
+                                localUiPrefs.edit().putBoolean(smartRoutingKey, checked).apply()
+                                if (isConnected) {
+                                    device.setControlCommand(ControlCommandIdentifier.SMART_ROUTING_MODE, checked)
+                                }
+                                me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                            }
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            title = loc("Disconnect AirPods when not wearing", "AirPods trennen, wenn nicht getragen"),
+                            summary = loc(
+                                "Disconnects audio after removing AirPods from your ears.",
+                                "Trennt die Audiowiedergabe nach dem Herausnehmen aus den Ohren."
+                            ),
+                            checked = settings?.disconnectWhenNotWearing == true,
+                            enabled = true,
+                            onCheckedChange = { checked ->
+                                device.updateSettings { it.copy(disconnectWhenNotWearing = checked) }
+                                me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                            }
+                        )
+                    }
+                    item {
+                        ArrowPreference(
+                            title = loc("Microphone Mode", "Mikrofonmodus"),
+                            enabled = isConnected,
+                            onClick = { activeSubpage = SUBPAGE_MICROPHONE }
+                        )
+                    }
+                    item {
+                        SwitchPreference(
+                            title = loc("High quality two way audio", "Hochwertiges Zwei-Wege-Audio"),
+                            summary = loc(
+                                "Uses AirPods AAC-ELD mic instead of low-quality Bluetooth SCO.",
+                                "Nutzt das AirPods AAC-ELD-Mikrofon statt Bluetooth SCO."
+                            ),
+                            checked = hqTwoWayAudio,
+                            enabled = isConnected,
+                            onCheckedChange = { checked ->
+                                hqTwoWayAudio = checked
+                                runCatching {
+                                    val p = me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
+                                    p.putBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_ENABLED, checked)
+                                    p.putBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_SPOOF_CALL_MODE, checked)
+                                }
+                                me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
                             }
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // 10. Find My & About & Version
-                ColorOsCard {
-                    ColorOsNavRow(
-                        title = loc("Find My", "Wo ist?"),
-                        onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_FIND_MY, featMac) }
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-                    ColorOsNavRow(
-                        title = loc("About & Version", "Info & Version"),
-                        onClick = { activeSubpage = SUBPAGE_VERSION_INFO }
-                    )
-                }
-                Spacer(modifier = Modifier.height(14.dp))
             }
 
-            // Device volume sync card
-            if (device != null) {
-                ColorOsCard {
-                    ColorOsToggleRow(
-                        title = stringResource(R.string.coloros_vol_sync),
-                        subtitle = stringResource(R.string.coloros_vol_sync_desc),
-                        checked = volSyncChecked,
-                        enabled = true,
-                        isDark = isDark,
-                        onCheckedChange = { checked ->
-                            volSyncChecked = checked
-                            writeAbsoluteVolumeOn(device.bluetoothDevice, checked)
+            // 8. Sleep & Head Gestures
+            item(key = "sec_sleep_head") {
+                CouiCardSection {
+                    if (supportsSleepDetection) {
+                        item {
+                            SwitchPreference(
+                                title = loc("Pause media when falling asleep", "Medien beim Einschlafen pausieren"),
+                                checked = sleepDetectionEnabled,
+                                enabled = isConnected,
+                                onCheckedChange = { checked ->
+                                    device.setControlCommand(ControlCommandIdentifier.SLEEP_DETECTION_CONFIG, checked)
+                                    me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                                }
+                            )
                         }
-                    )
+                    }
+                    item {
+                        ArrowPreference(
+                            title = loc("Head Gestures", "Kopfgesten"),
+                            enabled = isConnected,
+                            onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_HEAD_TRACKING, featMac) }
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
             }
 
-            // About (Model & Firmware) & Device MAC address card
-            val mac = device?.macAddress?.value?.uppercase() ?: requestedMac
-            val modelAndFw = listOfNotNull(
-                metadata?.modelNumber?.takeIf { it.isNotBlank() },
-                metadata?.version3?.takeIf { it.isNotBlank() }?.let { "v$it" }
-            ).joinToString(" • ")
-            if (!mac.isNullOrBlank() || modelAndFw.isNotBlank()) {
-                ColorOsCard {
+            // 9. Optimized Charge Limit, Accessibility, Customize Transparency Mode, Off Listening Mode
+            item(key = "sec_charge_access") {
+                CouiCardSection {
+                    item {
+                        SwitchPreference(
+                            title = loc("Optimized Charge Limit", "Optimiertes Ladelimit"),
+                            summary = loc(
+                                "Learns from your daily charging routine to preserve battery lifespan.",
+                                "Lernt aus deinem Ladeverhalten, um die Akkulebensdauer zu schonen."
+                            ),
+                            checked = optimizedChargingEnabled,
+                            enabled = isConnected,
+                            onCheckedChange = { checked ->
+                                device.setControlCommand(ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE, checked)
+                                me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                            }
+                        )
+                    }
+                    item {
+                        ArrowPreference(
+                            title = stringResource(R.string.accessibility),
+                            enabled = isConnected,
+                            onClick = { activeSubpage = SUBPAGE_ACCESSIBILITY }
+                        )
+                    }
+                    item {
+                        ArrowPreference(
+                            title = loc("Customize Transparency Mode", "Transparenzmodus anpassen"),
+                            enabled = isConnected,
+                            onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_TRANSPARENCY, featMac) }
+                        )
+                    }
+                    if (supportsLoudSoundReduction || supportsListeningMode) {
+                        item {
+                            SwitchPreference(
+                                title = stringResource(R.string.off_listening_mode),
+                                summary = stringResource(R.string.off_listening_mode_description),
+                                checked = allowOffUi,
+                                enabled = isConnected,
+                                onCheckedChange = { checked ->
+                                    allowOffUi = checked
+                                    device.setControlCommand(ControlCommandIdentifier.ALLOW_OFF_OPTION, checked)
+                                    val curMask = state?.controlStates
+                                        ?.get(ControlCommandIdentifier.LISTENING_MODE_CONFIGS)
+                                        ?.firstOrNull()?.toInt()?.and(0xFF) ?: 0x0E
+                                    val newMask = if (checked) (curMask or 0x01) else (curMask and 0x01.inv())
+                                    if (newMask != curMask && Integer.bitCount(newMask and 0x0F) >= 2) {
+                                        device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE_CONFIGS, newMask)
+                                    }
+                                    if (!checked && listeningMode == 1) {
+                                        device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE, 3)
+                                    }
+                                    me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 10. Find My & About & Version
+            item(key = "sec_findmy_version") {
+                CouiCardSection {
+                    item {
+                        ArrowPreference(
+                            title = loc("Find My", "Wo ist?"),
+                            onClick = { ColorOsFeatureActivity.launch(context, ColorOsFeatureActivity.FEATURE_FIND_MY, featMac) }
+                        )
+                    }
+                    item {
+                        ArrowPreference(
+                            title = loc("About & Version", "Info & Version"),
+                            onClick = { activeSubpage = SUBPAGE_VERSION_INFO }
+                        )
+                    }
+                }
+            }
+
+            // 11. Device volume sync
+            item(key = "sec_vol_sync") {
+                CouiCardSection {
+                    item {
+                        SwitchPreference(
+                            title = stringResource(R.string.coloros_vol_sync),
+                            summary = stringResource(R.string.coloros_vol_sync_desc),
+                            checked = volSyncChecked,
+                            enabled = true,
+                            onCheckedChange = { checked ->
+                                volSyncChecked = checked
+                                scope.launch(Dispatchers.IO) {
+                                    writeAbsoluteVolumeOn(device.bluetoothDevice, checked)
+                                }
+                                me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 12. Model & Firmware / MAC address
+        if (!mac.isNullOrBlank() || modelAndFw.isNotBlank()) {
+            item(key = "sec_device_info") {
+                CouiCardSection {
                     if (modelAndFw.isNotBlank()) {
-                        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-                            Text(
-                                text = loc("Model & Firmware", "Modell & Firmware"),
-                                fontSize = 16.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = modelAndFw,
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (!mac.isNullOrBlank()) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 18.dp),
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant
+                        item {
+                            BasicComponent(
+                                title = loc("Model & Firmware", "Modell & Firmware"),
+                                summary = modelAndFw
                             )
                         }
                     }
                     if (!mac.isNullOrBlank()) {
-                        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-                            Text(
-                                text = stringResource(R.string.coloros_mac_address),
-                                fontSize = 16.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = mac,
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        item {
+                            BasicComponent(
+                                title = stringResource(R.string.coloros_mac_address),
+                                summary = mac
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(18.dp))
-            }
-
-            // Bottom Disconnect card
-            if (device != null) {
-                ColorOsCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (isConnected) device.disconnect() else device.connect()
-                            }
-                            .padding(horizontal = 18.dp, vertical = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (isConnected) stringResource(R.string.coloros_disconnect) else stringResource(R.string.connect),
-                            fontSize = 16.sp,
-                            color = if (isConnected) ColorOsRed else ColorOsTeal
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Bottom Unpair card
-                ColorOsCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showUnpairDialog = true }
-                            .padding(horizontal = 18.dp, vertical = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.coloros_unpair),
-                            fontSize = 16.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(28.dp))
-            }
-
-            // Top scrim + pinned ColorOS 17 glass back button + collapsing compact title
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.background,
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, end = 16.dp, top = 6.dp, bottom = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ColorOsGlassBackButton(
-                    isDark = isDark,
-                    onClick = onBack
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = customTitle,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = collapsedTitleAlpha),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
+
+        // 13. Disconnect & Unpair cards
+        if (device != null) {
+            item(key = "sec_disconnect") {
+                CouiCardSection {
+                    item {
+                        BasicComponent(
+                            title = if (isConnected) stringResource(R.string.coloros_disconnect) else stringResource(R.string.connect),
+                            titleColor = BasicComponentDefaults.titleColor(
+                                color = if (isConnected) colors.error else colors.primary
+                            ),
+                            onClick = {
+                                if (isConnected) device.disconnect() else device.connect()
+                            }
+                        )
+                    }
+                }
+            }
+            item(key = "sec_unpair") {
+                CouiCardSection {
+                    item {
+                        BasicComponent(
+                            title = stringResource(R.string.coloros_unpair),
+                            onClick = { showUnpairDialog = true }
+                        )
+                    }
+                }
+            }
+        }
+    }
     }
 }
 
@@ -1243,8 +1097,6 @@ private fun readSpatialAudioLabel(
     allowRootFallback: Boolean = false
 ): String {
     val isDe = Locale.getDefault().language.equals("de", ignoreCase = true)
-    // AOSP SpatializerHelper persists per-device state in Settings.Secure "audio_device_inventory":
-    // type,address,spatialEnabled,hasHeadTracker,headTrackerEnabled,... (type 8 = A2DP, 26 = BLE Audio)
     var inventory = runCatching {
         Settings.Secure.getString(context.contentResolver, "audio_device_inventory")
     }.getOrNull()
@@ -1291,77 +1143,71 @@ private fun readSpatialAudioLabel(
     }
 }
 
+private const val BT_ABS_VOL_PREFS_XML =
+    "/data/user_de/0/com.android.bluetooth/shared_prefs/bluetooth_abs_whilelist_map.xml"
+
 private fun readAbsoluteVolumeOn(device: BluetoothDevice?): Boolean {
-    if (device != null) {
-        val oplusVal = runCatching {
-            val cls = Class.forName("android.bluetooth.OplusBluetoothDevice")
-            val inst = cls.getConstructor(BluetoothDevice::class.java).newInstance(device)
-            cls.getMethod("isAbsoluteVolumeOn").invoke(inst) as? Boolean
-        }.getOrNull()
-        if (oplusVal != null) return oplusVal
+    if (device == null) return false
+    val oplusCls = runCatching { Class.forName("android.bluetooth.OplusBluetoothDevice") }.getOrNull()
+    val oplusInst = oplusCls?.let {
+        runCatching { it.getConstructor(BluetoothDevice::class.java).newInstance(device) }.getOrNull()
     }
-    return runCatching {
-        val sp = Class.forName("android.os.SystemProperties")
-        val disabled = sp.getMethod("getBoolean", String::class.java, java.lang.Boolean.TYPE)
-            .invoke(null, "persist.bluetooth.disableabsvol", false) as? Boolean ?: false
-        !disabled
-    }.getOrDefault(false)
+    if (oplusCls != null && oplusInst != null) {
+        val liveOn = runCatching {
+            oplusCls.getMethod("isAbsoluteVolumeOn").invoke(oplusInst) as? Boolean
+        }.getOrNull()
+        if (liveOn == true) return true
+        val supported = runCatching {
+            oplusCls.getMethod("isSupportAbsoluteVolume").invoke(oplusInst) as? Boolean
+        }.getOrNull()
+        if (supported == true) return false
+    }
+    return readAbsoluteVolumeFromXml(device.address)
 }
 
 private fun writeAbsoluteVolumeOn(device: BluetoothDevice, enabled: Boolean) {
-    val ok = runCatching {
+    val appliedLive = runCatching {
         val cls = Class.forName("android.bluetooth.OplusBluetoothDevice")
         val inst = cls.getConstructor(BluetoothDevice::class.java).newInstance(device)
-        cls.getMethod("setAbsoluteVolumeOn", java.lang.Boolean.TYPE).invoke(inst, enabled)
-        true
+        cls.getMethod("setAbsoluteVolumeOn", java.lang.Boolean.TYPE).invoke(inst, enabled) as? Boolean ?: false
     }.getOrDefault(false)
-    if (!ok) {
-        Thread {
-            runCatching {
-                Runtime.getRuntime()
-                    .exec(arrayOf("su", "-c", "setprop persist.bluetooth.disableabsvol ${!enabled}"))
-                    .waitFor()
-            }
-        }.start()
+    if (!appliedLive) {
+        writeAbsoluteVolumeToXml(device.address, enabled)
     }
 }
 
-@Composable
-internal fun SectionHeader(text: String) {
-    Text(
-        text = text,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Normal,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 18.dp, bottom = 8.dp)
-    )
-}
+internal fun readAbsoluteVolumeFromXml(mac: String): Boolean = runCatching {
+    val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", "cat $BT_ABS_VOL_PREFS_XML"))
+    val xml = proc.inputStream.bufferedReader().readText()
+    val regex = Regex("""<boolean\s+name="${Regex.escape(mac.uppercase())}"\s+value="(true|false)"\s*/>""", RegexOption.IGNORE_CASE)
+    regex.find(xml)?.groupValues?.get(1)?.equals("true", ignoreCase = true) ?: false
+}.getOrDefault(false)
 
-@Composable
-internal fun ColorOsCard(content: @Composable () -> Unit) {
-    val isDark = isSystemInDarkTheme()
-    val borderBrush = Brush.verticalGradient(
-        colors = if (isDark) {
-            listOf(
-                Color.White.copy(alpha = 0.11f),
-                Color.White.copy(alpha = 0.03f)
-            )
-        } else {
-            listOf(
-                Color.Black.copy(alpha = 0.07f),
-                Color.Black.copy(alpha = 0.02f)
-            )
+internal fun writeAbsoluteVolumeToXml(mac: String, enabled: Boolean) {
+    val upper = mac.uppercase()
+    runCatching {
+        val readProc = Runtime.getRuntime().exec(arrayOf("su", "-c", "cat $BT_ABS_VOL_PREFS_XML"))
+        val existing = readProc.inputStream.bufferedReader().readText()
+        val entryLine = """    <boolean name="$upper" value="$enabled" />"""
+        val boolRegex = Regex("""[ \t]*<boolean\s+name="${Regex.escape(upper)}"\s+value="(true|false)"\s*/>""", RegexOption.IGNORE_CASE)
+        val updated = when {
+            existing.isBlank() || !existing.contains("<map") ->
+                """<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+$entryLine
+    <set name="user_config_dynamic_abs_devices">
+        <string>$upper</string>
+    </set>
+</map>
+"""
+            boolRegex.containsMatchIn(existing) ->
+                existing.replace(boolRegex, entryLine)
+            else ->
+                existing.replaceFirst("<map>", "<map>\n$entryLine")
         }
-    )
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.75.dp, borderBrush)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            content()
-        }
+        val b64 = android.util.Base64.encodeToString(updated.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val cmd = "echo '$b64' | base64 -d > $BT_ABS_VOL_PREFS_XML && chmod 660 $BT_ABS_VOL_PREFS_XML && chown bluetooth:bluetooth $BT_ABS_VOL_PREFS_XML && chcon u:object_r:bluetooth_data_file:s0 $BT_ABS_VOL_PREFS_XML"
+        Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)).waitFor()
     }
 }
 
@@ -1372,27 +1218,27 @@ private fun CompactBatteryItem(
     charging: Boolean
 ) {
     if (level == null) return
-    val fg = MaterialTheme.colorScheme.onBackground
-    val bg = MaterialTheme.colorScheme.background
+    val colors = COUITheme.colorScheme
+    val fg = colors.labelPrimary
+    val bg = colors.backgroundWithCard
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (badge == "C") {
-            // Native ColorOS 17 AirPods case glyph
-            androidx.compose.foundation.Canvas(modifier = Modifier.size(width = 20.dp, height = 16.dp)) {
+            Canvas(modifier = Modifier.size(width = 20.dp, height = 16.dp)) {
                 val r = 5.dp.toPx()
                 drawRoundRect(
                     color = fg,
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r)
+                    cornerRadius = CornerRadius(r, r)
                 )
                 drawLine(
                     color = bg,
-                    start = androidx.compose.ui.geometry.Offset(1.5.dp.toPx(), size.height * 0.42f),
-                    end = androidx.compose.ui.geometry.Offset(size.width - 1.5.dp.toPx(), size.height * 0.42f),
+                    start = Offset(1.5.dp.toPx(), size.height * 0.42f),
+                    end = Offset(size.width - 1.5.dp.toPx(), size.height * 0.42f),
                     strokeWidth = 1.4.dp.toPx()
                 )
                 drawCircle(
                     color = bg,
                     radius = 1.3.dp.toPx(),
-                    center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height * 0.68f)
+                    center = Offset(size.width / 2f, size.height * 0.68f)
                 )
             }
         } else {
@@ -1406,6 +1252,7 @@ private fun CompactBatteryItem(
                 Text(
                     text = badge,
                     style = TextStyle(
+                        fontFamily = COUITheme.fontFamily,
                         fontSize = 10.sp,
                         lineHeight = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -1423,181 +1270,17 @@ private fun CompactBatteryItem(
         Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = "$level",
-            fontSize = 15.sp,
+            style = COUITheme.textStyles.bodyL,
             fontWeight = FontWeight.Medium,
-            color = if (level <= 20) ColorOsRed else fg
+            color = if (level <= 20) colors.error else fg
         )
         if (charging) {
             Spacer(modifier = Modifier.width(2.dp))
             Text(
                 text = "⚡",
                 fontSize = 12.sp,
-                color = ColorOsGreen
+                color = colors.green
             )
-        }
-    }
-}
-
-@Composable
-internal fun ColorOsToggleRow(
-    title: String,
-    subtitle: String?,
-    checked: Boolean,
-    enabled: Boolean,
-    isDark: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 14.dp)
-                .graphicsLayer { alpha = if (enabled) 1f else 0.38f }
-        ) {
-            Text(
-                text = title,
-                fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = subtitle,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        ColorOsSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-            isDark = isDark,
-            accentColor = ColorOsTeal
-        )
-    }
-}
-
-@Composable
-internal fun ColorOsGlassBackButton(
-    isDark: Boolean,
-    onClick: () -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val maxTravelPx = with(density) { 15.dp.toPx() }
-    val wideRangePx = with(density) { 115.dp.toPx() }
-    val clickSlopPx = with(density) { 64.dp.toPx() }
-    val dragX = remember { androidx.compose.animation.core.Animatable(0f) }
-    val dragY = remember { androidx.compose.animation.core.Animatable(0f) }
-    var pressed by remember { mutableStateOf(false) }
-
-    val baseScale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.65f,
-            stiffness = 400f
-        ),
-        label = "backBounce"
-    )
-
-    val normX = (dragX.value / maxTravelPx).coerceIn(-1.2f, 1.2f)
-    val normY = (dragY.value / maxTravelPx).coerceIn(-1.2f, 1.2f)
-    val absX = kotlin.math.abs(normX)
-    val absY = kotlin.math.abs(normY)
-    val stretchX = 1f + absX * 0.40f - absY * 0.16f
-    val stretchY = 1f + absY * 0.40f - absX * 0.16f
-
-    Box(
-        modifier = Modifier
-            .size(48.dp)
-            .pointerInput(maxTravelPx, wideRangePx) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    pressed = true
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    var releasedInside = true
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id }
-                                ?: event.changes.firstOrNull()
-                                ?: break
-                            if (!change.pressed) {
-                                releasedInside = kotlin.math.hypot(totalDx.toDouble(), totalDy.toDouble()) < clickSlopPx
-                                change.consume()
-                                break
-                            }
-                            totalDx = change.position.x - down.position.x
-                            totalDy = change.position.y - down.position.y
-                            val dampedX = (maxTravelPx * kotlin.math.tanh((totalDx / wideRangePx).toDouble())).toFloat()
-                            val dampedY = (maxTravelPx * kotlin.math.tanh((totalDy / wideRangePx).toDouble())).toFloat()
-                            scope.launch {
-                                dragX.snapTo(dampedX)
-                                dragY.snapTo(dampedY)
-                            }
-                            change.consume()
-                        }
-                    } finally {
-                        pressed = false
-                        scope.launch {
-                            dragX.animateTo(0f, spring(dampingRatio = 0.50f, stiffness = 320f))
-                        }
-                        scope.launch {
-                            dragY.animateTo(0f, spring(dampingRatio = 0.50f, stiffness = 320f))
-                        }
-                    }
-                    if (releasedInside) onClick()
-                }
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            modifier = Modifier
-                .size(42.dp)
-                .graphicsLayer {
-                    translationX = dragX.value
-                    translationY = dragY.value
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
-                        pivotFractionX = (0.5f - normX * 0.34f).coerceIn(0.10f, 0.90f),
-                        pivotFractionY = (0.5f - normY * 0.34f).coerceIn(0.10f, 0.90f)
-                    )
-                    scaleX = baseScale * stretchX
-                    scaleY = baseScale * stretchY
-                }
-                .clip(CircleShape)
-                .colorOsContourGlow(
-                    cornerRadius = 21.dp,
-                    isDark = isDark,
-                    ambientBorderAlpha = 0.24f,
-                    glowColor = if (isDark) Color.White else ColorOsTeal
-                ),
-            shape = CircleShape,
-            color = if (isDark) {
-                Color(0xFF28282C).copy(alpha = if (pressed) 0.96f else 0.86f)
-            } else {
-                Color.White.copy(alpha = if (pressed) 0.98f else 0.90f)
-            }
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
         }
     }
 }

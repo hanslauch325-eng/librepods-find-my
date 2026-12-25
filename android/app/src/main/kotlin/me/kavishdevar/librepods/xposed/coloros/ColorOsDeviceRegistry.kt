@@ -182,6 +182,10 @@ internal fun publishAirPodsAddresses(
             if (prefs.getBoolean(COLOROS_ENABLED, true) != enabled) {
                 editor.putBoolean(COLOROS_ENABLED, enabled)
             }
+            val toastEnabled = me.kavishdevar.librepods.utils.SettingsSavedToast.isEnabled(context)
+            if (prefs.getBoolean(SETTINGS_SAVED_TOAST_ENABLED, true) != toastEnabled) {
+                editor.putBoolean(SETTINGS_SAVED_TOAST_ENABLED, toastEnabled)
+            }
             if (enabled) {
                 val encoded = addresses.keys.sorted().joinToString(",")
                 val pro3 = addresses.filterValues { it == AirPodsModel.AIRPODS_PRO_3 }
@@ -199,6 +203,24 @@ internal fun publishAirPodsAddresses(
     }
 }
 
+@Volatile private var lastCapsuleTriggerTime: Long = 0L
+@Volatile private var lastNativePopupRequestAt: Long = 0L
+@Volatile private var lastNativePopupMac: String? = null
+
+/**
+ * Trigger the ColorOS Connected Live Alert (Fluid Cloud capsule) ONLY when LibrePods' own
+ * in-ear-on-connect Island logic fires, avoiding random triggers while already connected.
+ */
+internal fun triggerColorOsConnectedCapsule(
+    context: android.content.Context,
+    device: AppleDevice
+) {
+    if (!ColorOsIntegrationPrefs.isEnabled(context)) return
+    lastCapsuleTriggerTime = System.currentTimeMillis()
+    colorOsForceSyncFlow.value = System.nanoTime()
+    Log.i(TAG, "Triggered ColorOS Connected Live Alert for ${device.macAddress.value}")
+}
+
 internal fun buildColorOsPodsState(
     device: AppleDevice,
     context: android.content.Context? = null
@@ -207,6 +229,9 @@ internal fun buildColorOsPodsState(
     val metadata = device.metadata.value
     val settings = device.settings.value
     val connection = device.connectionState.value
+    if (connection != ConnectionState.CONNECTED) {
+        lastCapsuleTriggerTime = 0L
+    }
     val batteries = state.battery.associateBy { it.component }
     fun level(component: BatteryComponent) =
         batteries[component]?.level?.takeIf { it in 0..100 && batteries[component]?.status != BatteryStatus.DISCONNECTED } ?: -1
@@ -235,7 +260,18 @@ internal fun buildColorOsPodsState(
         adaptiveVolume = ctrlBool(ControlCommandIdentifier.ADAPTIVE_VOLUME_CONFIG),
         loudSoundReduction = state.loudSoundReductionEnabled,
         caPauseMusic = settings.conversationAwarenessPauseMusicEnabled,
-        smartRouting = ctrlBool(ControlCommandIdentifier.SMART_ROUTING_MODE),
+        smartRouting = run {
+            val uiPrefs = context?.getSharedPreferences("coloros_ui_prefs", android.content.Context.MODE_PRIVATE)
+            val key = "smart_routing_${device.macAddress.value.uppercase()}"
+            val liveRaw = state.controlStates[ControlCommandIdentifier.SMART_ROUTING_MODE]?.firstOrNull()?.toInt()
+            if (liveRaw != null) {
+                val on = liveRaw == 1
+                uiPrefs?.edit()?.putBoolean(key, on)?.apply()
+                on
+            } else {
+                uiPrefs?.getBoolean(key, false) ?: false
+            }
+        },
         disconnectNotWearing = settings.disconnectWhenNotWearing,
         sleepDetection = ctrlBool(ControlCommandIdentifier.SLEEP_DETECTION_CONFIG),
         optimizedCharging = ctrlBool(ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE),
@@ -253,7 +289,18 @@ internal fun buildColorOsPodsState(
         ppeEnabled = ctrlBool(ControlCommandIdentifier.PPE_TOGGLE_CONFIG),
         leftLongPress = if (settings.leftLongPressAction == me.kavishdevar.librepods.core.data.StemAction.DIGITAL_ASSISTANT) 1 else 0,
         rightLongPress = if (settings.rightLongPressAction == me.kavishdevar.librepods.core.data.StemAction.DIGITAL_ASSISTANT) 1 else 0,
-        cycleMask = state.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]?.firstOrNull()?.toInt()?.and(0xFF) ?: 0x0E,
+        cycleMask = run {
+            val uiPrefs = context?.getSharedPreferences("coloros_ui_prefs", android.content.Context.MODE_PRIVATE)
+            val key = "cycle_mask_${device.macAddress.value.uppercase()}"
+            val raw = state.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]
+                ?.firstOrNull()?.toInt()?.and(0xFF) ?: 0
+            if (raw != 0 && Integer.bitCount(raw and 0x0F) >= 2) {
+                uiPrefs?.edit()?.putInt(key, raw)?.apply()
+                raw
+            } else {
+                uiPrefs?.getInt(key, 0x0E) ?: 0x0E
+            }
+        },
         eqEnabled = state.customEq.isEnabled(),
         eqLow = state.customEq.low,
         eqMid = state.customEq.mid,
@@ -315,17 +362,78 @@ internal fun buildColorOsPodsState(
                 val keys = me.kavishdevar.librepods.debug.FindMyKeyVault(context)
                 val locs = me.kavishdevar.librepods.debug.FindMyKeyVault.forLocation(context)
                 val items = me.kavishdevar.librepods.presentation.components.apple.readItems(keys, locs).first
+                val lbState = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)
+                    ?.leftBehindMonitor?.state?.value
+                val sightings = lbState?.targetSightings.orEmpty()
+                val anchor = lbState?.lastSeenAnchor
                 val arr = org.json.JSONArray()
                 items.forEach { item ->
+                    val kind = when (item.record.lowercase(java.util.Locale.ROOT)) {
+                        "left" -> me.kavishdevar.librepods.findmy.NearbyTargetKind.LEFT_BUD
+                        "right" -> me.kavishdevar.librepods.findmy.NearbyTargetKind.RIGHT_BUD
+                        else -> me.kavishdevar.librepods.findmy.NearbyTargetKind.CASE
+                    }
+                    val localSighting = sightings[kind]
+                    val localLat = localSighting?.location?.latitude ?: anchor?.location?.latitude
+                    val localLon = localSighting?.location?.longitude ?: anchor?.location?.longitude
+                    val localTs = localSighting?.timestampMs ?: anchor?.timestampMs ?: 0L
+                    val icloudPt = item.latest
+                    val useLocal = localLat != null && localLon != null && localTs > 0L &&
+                        (icloudPt == null || localTs > icloudPt.publishedAtEpochMs)
+
                     val o = JSONObject().put("label", item.label)
-                    item.latest?.let { pt ->
-                        o.put("lat", pt.latitude).put("lon", pt.longitude).put("ts", pt.publishedAtEpochMs)
+                    if (useLocal) {
+                        o.put("lat", localLat).put("lon", localLon).put("ts", localTs).put("src", "Local")
+                    } else if (icloudPt != null) {
+                        o.put("lat", icloudPt.latitude).put("lon", icloudPt.longitude)
+                            .put("ts", icloudPt.publishedAtEpochMs).put("src", "iCloud")
                     }
                     arr.put(o)
                 }
                 arr.toString()
             }
-        }.getOrDefault("")
+        }.getOrDefault(""),
+        leftBehindEnabled = runCatching {
+            (context?.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)
+                ?.leftBehindMonitor?.state?.value?.enabled == true
+        }.getOrDefault(false),
+        leftBehindRadiusMeters = runCatching {
+            (context?.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)
+                ?.leftBehindMonitor?.state?.value?.exitRadiusMeters?.toInt() ?: 135
+        }.getOrDefault(135),
+        leftBehindStatus = runCatching {
+            val st = (context?.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)
+                ?.leftBehindMonitor?.state?.value
+            when (st?.triggerStatus) {
+                null, me.kavishdevar.librepods.findmy.LeftBehindTriggerStatus.DISABLED -> "Off"
+                me.kavishdevar.librepods.findmy.LeftBehindTriggerStatus.MISSING_KEYS -> "Find My keys required"
+                me.kavishdevar.librepods.findmy.LeftBehindTriggerStatus.CONNECTED -> "Connected • Anchor active"
+                me.kavishdevar.librepods.findmy.LeftBehindTriggerStatus.ARMED_EXIT_TRIGGER -> "Armed (${st.exitRadiusMeters.toInt()} m)"
+                me.kavishdevar.librepods.findmy.LeftBehindTriggerStatus.VERIFYING_15S -> "Verifying nearby…"
+                me.kavishdevar.librepods.findmy.LeftBehindTriggerStatus.SUPPRESSED_SAFE_ZONE ->
+                    st.matchingSafeZoneName?.let { "Safe Zone: $it" } ?: "In Safe Zone"
+                me.kavishdevar.librepods.findmy.LeftBehindTriggerStatus.ALERTED -> "Left behind alert sent"
+                me.kavishdevar.librepods.findmy.LeftBehindTriggerStatus.WAITING_FOR_ANCHOR -> "Waiting for location"
+            }
+        }.getOrDefault("Off"),
+        leftBehindSafeZonesJson = runCatching {
+            val zones = (context?.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)
+                ?.leftBehindMonitor?.state?.value?.safeZones.orEmpty()
+            val arr = org.json.JSONArray()
+            zones.forEach { z ->
+                arr.put(
+                    JSONObject()
+                        .put("id", z.id)
+                        .put("name", z.name)
+                        .put("radius", z.radiusMeters.toInt())
+                        .put("lat", z.latitude)
+                        .put("lon", z.longitude)
+                        .apply { if (!z.wifiSsid.isNullOrBlank()) put("wifi", z.wifiSsid) }
+                )
+            }
+            arr.toString()
+        }.getOrDefault("[]"),
+        capsuleTriggerTime = if (connection == ConnectionState.CONNECTED) lastCapsuleTriggerTime else 0L
     )
 }
 
@@ -350,6 +458,11 @@ internal fun tryShowColorOsNativePopup(
         0
     )
     val now = System.currentTimeMillis()
+    val mac = device.macAddress.value.uppercase()
+    if (now - lastNativePopupRequestAt < 12_000L && lastNativePopupMac.equals(mac, ignoreCase = true)) {
+        Log.d(TAG, "Suppressing duplicate native ColorOS popup request for $mac")
+        return@runCatching true
+    }
     val modelName = me.kavishdevar.librepods.core.devices.AirPodsSpecs
         .getSpec(device.metadata.value.model).name
     val podsState = buildColorOsPodsState(device, context)
@@ -361,7 +474,7 @@ internal fun tryShowColorOsNativePopup(
     val popupPayload = JSONObject()
         .put("time", now)
         .put("action", "open")
-        .put("mac", device.macAddress.value.uppercase())
+        .put("mac", mac)
         .put("model", modelName)
         .toString()
     val prefs = service.getRemotePreferences(PREFS)
@@ -371,12 +484,16 @@ internal fun tryShowColorOsNativePopup(
             .putString(POPUP_REQUEST, popupPayload)
             .commit()
     )
+    lastNativePopupRequestAt = now
+    lastNativePopupMac = mac
     Log.i(TAG, "Requested native ColorOS AirPods bottom popup ($modelName, L=${podsState.leftBattery} R=${podsState.rightBattery} C=${podsState.caseBattery})")
     true
 }.onFailure { Log.w(TAG, "Native ColorOS AirPods popup unavailable", it) }.getOrDefault(false)
 
 /** Dismiss the active native ColorOS AirPods bottom popup (e.g. on lid close or in-ear). */
 internal fun closeColorOsNativePopup() {
+    lastNativePopupRequestAt = 0L
+    lastNativePopupMac = null
     runCatching {
         val service = XposedServiceHolder.bindings.value ?: return
         val payload = JSONObject()
@@ -387,10 +504,90 @@ internal fun closeColorOsNativePopup() {
     }
 }
 
+/** Publish live workout telemetry to ColorOS 17 Fluid Cloud inside SystemUI via Xposed RemotePreferences. */
+internal fun publishColorOsWorkoutState(state: WorkoutFluidState): Boolean = runCatching {
+    val service = XposedServiceHolder.bindings.value ?: return false
+    service.getRemotePreferences(PREFS).edit()
+        .putString(WORKOUT_LIVE_STATE, state.encode().toString())
+        .commit()
+    true
+}.onFailure { Log.w(TAG, "Failed to publish workout state to ColorOS Fluid Cloud", it) }.getOrDefault(false)
+
 private val colorOsForceSyncFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
 private var headPoseStreamJob: kotlinx.coroutines.Job? = null
 private var activeRecPlayer: android.media.MediaPlayer? = null
 private var activeRecIndex: Int = -1
+private var activeNearbyFinder: me.kavishdevar.librepods.findmy.NearbyFinder? = null
+private var nearbyCollectJob: kotlinx.coroutines.Job? = null
+
+private fun startColorOsNearbyStream(context: android.content.Context) {
+    stopColorOsNearbyStream()
+    val finder = me.kavishdevar.librepods.findmy.NearbyFinder(context.applicationContext)
+    activeNearbyFinder = finder
+    finder.start()
+    nearbyCollectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        finder.state.collect { st ->
+            // Safety cap: auto-stop after 10 minutes if UI died without sending nearby_stop
+            if (android.os.SystemClock.elapsedRealtime() - startedAt > 10 * 60_000L) {
+                stopColorOsNearbyStream()
+                return@collect
+            }
+            runCatching {
+                val root = JSONObject()
+                    .put("scanning", st.isScanning)
+                    .put("btOn", st.bluetoothEnabled)
+                    .put("hasPerm", st.hasScanPermission)
+                    .put("hasKeys", st.hasBeaconKeys)
+                    .put("macCount", st.derivedMacCount)
+                    .put("records", st.loadedRecordSummary)
+                    .put("unmatched", st.unmatchedDultSummary)
+                    .put("devName", st.activeDeviceName ?: "")
+                    .put("devConn", st.activeDeviceConnected)
+                    .put("err", st.errorMessage ?: "")
+                val targetsObj = JSONObject()
+                st.targets.forEach { (kind, r) ->
+                    val key = when (kind) {
+                        me.kavishdevar.librepods.findmy.NearbyTargetKind.CASE -> "case"
+                        me.kavishdevar.librepods.findmy.NearbyTargetKind.LEFT_BUD -> "left"
+                        me.kavishdevar.librepods.findmy.NearbyTargetKind.RIGHT_BUD -> "right"
+                    }
+                    val o = JSONObject()
+                        .put("label", kind.label)
+                        .put("hasKey", r.hasBeaconKey)
+                        .put("out", r.isOutOfCase)
+                        .put("compStatus", r.componentStatus?.name ?: "")
+                        .put("prox", r.proximity.name)
+                        .put("proxLabel", r.proximity.label)
+                        .put("level", r.signalLevel.toDouble())
+                        .put("stale", r.isStale)
+                        .put("src", r.source.label)
+                        .put("mac", r.matchedMac ?: "")
+                        .put("ratchet", r.ratchetInfo ?: "")
+                        .put("pkts", r.packetCount)
+                    if (r.rawRssi != null) o.put("raw", r.rawRssi)
+                    if (r.smoothedRssi != null) o.put("smooth", r.smoothedRssi.toDouble())
+                    if (r.msSinceLastPacket != null) o.put("age", r.msSinceLastPacket)
+                    targetsObj.put(key, o)
+                }
+                root.put("targets", targetsObj)
+                context.sendBroadcast(
+                    android.content.Intent("me.kavishdevar.librepods.COLOROS_NEARBY_STATE")
+                        .setPackage(MY_DEVICES)
+                        .putExtra("json", root.toString())
+                )
+            }
+        }
+    }
+    Log.i(TAG, "ColorOS native NearbyFinder stream started")
+}
+
+private fun stopColorOsNearbyStream() {
+    nearbyCollectJob?.cancel()
+    nearbyCollectJob = null
+    activeNearbyFinder?.stop()
+    activeNearbyFinder = null
+}
 
 private fun broadcastRecordingsList(context: android.content.Context) {
     runCatching {
@@ -418,6 +615,26 @@ internal fun registerColorOsControlReceiver(
             val kind = intent.getStringExtra("kind") ?: return
             val mac = intent.getStringExtra("mac")
             val value = intent.getIntExtra("value", -1)
+            if (kind == "workout_pause" || kind == "workout_resume" || kind == "open_workout" ||
+                (kind == "workout_toggle" && value == 0)
+            ) {
+                val wm = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.workoutManager
+                when (kind) {
+                    "workout_pause" -> wm?.pause()
+                    "workout_resume" -> wm?.resume()
+                    "workout_toggle" -> wm?.stop()
+                    "open_workout" -> {
+                        val activeMac = (devices.value.values.firstOrNull { it is AppleDevice } as? AppleDevice)
+                            ?.macAddress?.value
+                        me.kavishdevar.librepods.presentation.activities.ColorOsFeatureActivity.launch(
+                            context,
+                            me.kavishdevar.librepods.presentation.activities.ColorOsFeatureActivity.FEATURE_HEART_RATE,
+                            activeMac
+                        )
+                    }
+                }
+                return
+            }
             val device = (mac?.let { devices.value[MacAddress(it)] }
                 ?: devices.value.values.firstOrNull {
                     it is AppleDevice && it.connectionState.value == ConnectionState.CONNECTED
@@ -432,10 +649,12 @@ internal fun registerColorOsControlReceiver(
                 return
             }
             val offlineKinds = setOf(
-                "disconnect_not_wearing", "ca_pause", "hrm_auto_start",
-                "high_quality_two_way", "flip_pitch_roll", "apple_recenter",
+                "smart_routing", "disconnect_not_wearing", "ca_pause", "hrm_auto_start",
+                "flip_pitch_roll", "apple_recenter", "workout_toggle",
                 "play_recording", "delete_recording", "rename_recording", "share_recording",
-                "findmy_auto_sync", "findmy_sync_now"
+                "findmy_auto_sync", "findmy_sync_now", "nearby_start", "nearby_stop",
+                "leftbehind_enabled", "leftbehind_radius",
+                "leftbehind_add_safe_zone", "leftbehind_delete_safe_zone", "leftbehind_update_safe_zone"
             )
             if (kind !in offlineKinds && device.connectionState.value != ConnectionState.CONNECTED) return
             when (kind) {
@@ -476,8 +695,16 @@ internal fun registerColorOsControlReceiver(
                     Log.i(TAG, "ColorOS CA pause music (${value == 1}) applied")
                 }
                 "smart_routing" -> {
-                    device.setControlCommand(ControlCommandIdentifier.SMART_ROUTING_MODE, value == 1)
-                    Log.i(TAG, "ColorOS smart routing (${value == 1}) applied")
+                    val on = value == 1
+                    context.getSharedPreferences("coloros_ui_prefs", android.content.Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("smart_routing_${device.macAddress.value.uppercase()}", on)
+                        .apply()
+                    if (device.connectionState.value == ConnectionState.CONNECTED) {
+                        device.setControlCommand(ControlCommandIdentifier.SMART_ROUTING_MODE, on)
+                    }
+                    colorOsForceSyncFlow.value = System.nanoTime()
+                    Log.i(TAG, "ColorOS smart routing ($on) applied")
                 }
                 "disconnect_not_wearing" -> {
                     device.updateSettings { it.copy(disconnectWhenNotWearing = value == 1) }
@@ -492,8 +719,20 @@ internal fun registerColorOsControlReceiver(
                     Log.i(TAG, "ColorOS optimized charging (${value == 1}) applied")
                 }
                 "allow_off" -> {
-                    device.setControlCommand(ControlCommandIdentifier.ALLOW_OFF_OPTION, value == 1)
-                    Log.i(TAG, "ColorOS allow off listening mode (${value == 1}) applied")
+                    val on = value == 1
+                    device.setControlCommand(ControlCommandIdentifier.ALLOW_OFF_OPTION, on)
+                    val curMask = device.state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]
+                        ?.firstOrNull()?.toInt()?.and(0xFF) ?: 0x0E
+                    val newMask = if (on) (curMask or 0x01) else (curMask and 0x01.inv())
+                    if (newMask != curMask && Integer.bitCount(newMask and 0x0F) >= 2) {
+                        device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE_CONFIGS, newMask)
+                    }
+                    if (!on && device.state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE]
+                            ?.firstOrNull()?.toInt() == 1
+                    ) {
+                        device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE, 3)
+                    }
+                    Log.i(TAG, "ColorOS allow off listening mode ($on) applied")
                 }
                 "mic_mode" -> {
                     if (value in 0..2) device.setControlCommand(ControlCommandIdentifier.MIC_MODE, value)
@@ -545,12 +784,38 @@ internal fun registerColorOsControlReceiver(
                     )
                 }
                 "cycle_toggle" -> {
-                    if (value in listOf(0x01, 0x02, 0x04, 0x08)) device.toggleListeningMode(value)
+                    if (value in listOf(0x01, 0x02, 0x04, 0x08)) {
+                        device.toggleListeningMode(value)
+                        colorOsForceSyncFlow.value = System.nanoTime()
+                    }
                 }
-                "cycle_anc" -> device.toggleListeningMode(0x02)
-                "cycle_adp" -> device.toggleListeningMode(0x08)
-                "cycle_trp" -> device.toggleListeningMode(0x04)
-                "cycle_off" -> device.toggleListeningMode(0x01)
+                "cycle_anc", "cycle_adp", "cycle_trp", "cycle_off" -> {
+                    val bit = when (kind) {
+                        "cycle_anc" -> 0x02
+                        "cycle_adp" -> 0x08
+                        "cycle_trp" -> 0x04
+                        else -> 0x01
+                    }
+                    val uiPrefs = context.getSharedPreferences("coloros_ui_prefs", android.content.Context.MODE_PRIVATE)
+                    val key = "cycle_mask_${device.macAddress.value.uppercase()}"
+                    val liveRaw = device.state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]
+                        ?.firstOrNull()?.toInt()?.and(0xFF) ?: 0
+                    val currentMask = if (liveRaw != 0 && Integer.bitCount(liveRaw and 0x0F) >= 2) {
+                        liveRaw
+                    } else {
+                        uiPrefs.getInt(key, 0x0E)
+                    }
+                    val desired = if (value == 1) {
+                        currentMask or bit
+                    } else {
+                        val cleared = currentMask and bit.inv()
+                        if (Integer.bitCount(cleared and 0x0F) >= 2) cleared else currentMask
+                    }
+                    uiPrefs.edit().putInt(key, desired).apply()
+                    device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE_CONFIGS, desired)
+                    colorOsForceSyncFlow.value = System.nanoTime()
+                    Log.i(TAG, "ColorOS cycleMask updated ($kind=$value): 0x${currentMask.toString(16)} -> 0x${desired.toString(16)}")
+                }
                 "eq_enabled" -> device.setCustomEqEnabled(value == 1)
                 "eq_all" -> {
                     val low = ((value shr 16) and 0xFF).coerceIn(0, 100)
@@ -683,13 +948,79 @@ internal fun registerColorOsControlReceiver(
                     me.kavishdevar.librepods.debug.FindMyAutoRefresh.setEnabled(context, value == 1)
                     colorOsForceSyncFlow.value = System.nanoTime()
                 }
+                "nearby_start" -> {
+                    startColorOsNearbyStream(context)
+                }
+                "nearby_stop" -> {
+                    stopColorOsNearbyStream()
+                    Log.i(TAG, "ColorOS native NearbyFinder stream stopped")
+                }
+                "leftbehind_enabled" -> {
+                    val mon = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.leftBehindMonitor
+                    mon?.setEnabled(value == 1)
+                    colorOsForceSyncFlow.value = System.nanoTime()
+                }
+                "leftbehind_radius" -> {
+                    val mon = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.leftBehindMonitor
+                    mon?.setExitRadiusMeters(value.toFloat())
+                    colorOsForceSyncFlow.value = System.nanoTime()
+                }
+                "leftbehind_add_safe_zone" -> {
+                    val mon = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.leftBehindMonitor
+                    val zoneName = intent.getStringExtra("name")?.takeIf { it.isNotBlank() } ?: "Safe Zone"
+                    val radius = if (value in 50..1000) value.toFloat() else 150f
+                    val includeWifi = intent.getIntExtra("wifi", 1) == 1
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+                        val res = mon?.addCurrentLocationAsSafeZone(zoneName, radius, includeWifi)
+                        colorOsForceSyncFlow.value = System.nanoTime()
+                        val msg = res?.fold(
+                            onSuccess = { "Safe Zone \"${it.name}\" added" },
+                            onFailure = { "Could not get current location. Check location permission in LibrePods." }
+                        ) ?: "Unavailable"
+                        android.widget.Toast.makeText(context.applicationContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+                        context.sendBroadcast(
+                            android.content.Intent("me.kavishdevar.librepods.COLOROS_FINDMY_UPDATED")
+                                .setPackage(MY_DEVICES)
+                                .putExtra("status", msg)
+                        )
+                    }
+                }
+                "leftbehind_update_safe_zone" -> {
+                    val mon = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.leftBehindMonitor
+                    val zoneId = intent.getStringExtra("zone_id").orEmpty()
+                    if (zoneId.isNotBlank() && value in 50..1000) {
+                        mon?.updateSafeZoneRadius(zoneId, value.toFloat())
+                        colorOsForceSyncFlow.value = System.nanoTime()
+                        context.sendBroadcast(
+                            android.content.Intent("me.kavishdevar.librepods.COLOROS_FINDMY_UPDATED")
+                                .setPackage(MY_DEVICES)
+                        )
+                    }
+                }
+                "leftbehind_delete_safe_zone" -> {
+                    val mon = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.leftBehindMonitor
+                    val zoneId = intent.getStringExtra("zone_id").orEmpty()
+                    if (zoneId.isNotBlank()) {
+                        mon?.removeSafeZone(zoneId)
+                        colorOsForceSyncFlow.value = System.nanoTime()
+                        context.sendBroadcast(
+                            android.content.Intent("me.kavishdevar.librepods.COLOROS_FINDMY_UPDATED")
+                                .setPackage(MY_DEVICES)
+                        )
+                    }
+                }
                 "findmy_sync_now" -> {
                     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                        var statusMsg = ""
                         runCatching {
                             val keys = me.kavishdevar.librepods.debug.FindMyKeyVault(context)
                             val account = me.kavishdevar.librepods.debug.FindMyKeyVault.forAccount(context)
                             val locs = me.kavishdevar.librepods.debug.FindMyKeyVault.forLocation(context)
                             val importer = me.kavishdevar.librepods.debug.PythonFindMyCloudImporter(context)
+                            me.kavishdevar.librepods.findmy.FindMyPython.ensureStarted(context)
+                            var newest = ""
+                            var reports = 0
+                            var lastLine = ""
                             me.kavishdevar.librepods.debug.CaseLocationFetcher(
                                 context,
                                 keys,
@@ -704,9 +1035,34 @@ internal fun registerColorOsControlReceiver(
                                         body
                                     } else null
                                 }
-                            ).run(24) { }
-                        }.onFailure { Log.w(TAG, "Find My sync failed", it) }
+                            ).run(24) { line ->
+                                lastLine = line
+                                if (line.startsWith("neuester:")) newest = line.removePrefix("neuester:").trim()
+                                if (line.contains("Report(s)")) {
+                                    reports = Regex("""(\d+) Report\(s\)""")
+                                        .find(line)?.groupValues?.get(1)?.toIntOrNull() ?: reports
+                                }
+                            }
+                            statusMsg = when {
+                                newest.isNotEmpty() -> newest
+                                reports > 0 -> "$reports Report(s)"
+                                else -> lastLine.ifBlank { "No new sighting" }
+                            }
+                            me.kavishdevar.librepods.debug.FindMyAutoRefresh.recordRun(context, statusMsg)
+                            Log.i(TAG, "Find My sync finished: $statusMsg")
+                        }.onFailure { err ->
+                            statusMsg = "Error: ${err.message ?: err.javaClass.simpleName}"
+                            me.kavishdevar.librepods.debug.FindMyAutoRefresh.recordRun(context, statusMsg)
+                            Log.w(TAG, "Find My sync failed", err)
+                        }
                         colorOsForceSyncFlow.value = System.nanoTime()
+                        runCatching {
+                            context.sendBroadcast(
+                                android.content.Intent("me.kavishdevar.librepods.COLOROS_FINDMY_UPDATED")
+                                    .setPackage(MY_DEVICES)
+                                    .putExtra("status", statusMsg)
+                            )
+                        }
                     }
                 }
                 "record_toggle" -> {
@@ -777,17 +1133,18 @@ internal fun registerColorOsControlReceiver(
                             val file = list[value].file
                             val uri = androidx.core.content.FileProvider.getUriForFile(
                                 context,
-                                "${me.kavishdevar.librepods.BuildConfig.APPLICATION_ID}.fileprovider",
+                                "${me.kavishdevar.librepods.BuildConfig.APPLICATION_ID}.provider",
                                 file
                             )
                             val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                                 type = "audio/wav"
                                 putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                clipData = android.content.ClipData.newRawUri(file.name, uri)
                                 addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             context.startActivity(
                                 android.content.Intent.createChooser(share, file.nameWithoutExtension)
-                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             )
                         }.onFailure { Log.w(TAG, "Share recording failed", it) }
                     }
@@ -849,16 +1206,33 @@ internal fun registerColorOsControlReceiver(
                     Log.i(TAG, "ColorOS Phone calls (HFP) set to $enabled")
                 }
                 "volsync" -> {
-                    val disabled = value != 1
+                    val enabled = value == 1
                     Thread {
                         runCatching {
-                            Runtime.getRuntime()
-                                .exec(arrayOf("su", "-c", "setprop persist.bluetooth.disableabsvol $disabled"))
-                                .waitFor()
-                            Log.i(TAG, "ColorOS Device volume sync set to ${!disabled}")
-                        }.onFailure { Log.w(TAG, "Could not set persist.bluetooth.disableabsvol", it) }
+                            val appliedLive = runCatching {
+                                val cls = Class.forName("android.bluetooth.OplusBluetoothDevice")
+                                val inst = cls.getConstructor(android.bluetooth.BluetoothDevice::class.java)
+                                    .newInstance(device.bluetoothDevice)
+                                cls.getMethod("setAbsoluteVolumeOn", java.lang.Boolean.TYPE)
+                                    .invoke(inst, enabled) as? Boolean ?: false
+                            }.getOrDefault(false)
+                            if (!appliedLive) {
+                                me.kavishdevar.librepods.presentation.activities
+                                    .writeAbsoluteVolumeToXml(device.macAddress.value, enabled)
+                            }
+                            Log.i(TAG, "ColorOS Device volume sync set to $enabled (live=$appliedLive)")
+                        }.onFailure { Log.w(TAG, "Could not set Device volume sync", it) }
                     }.start()
                 }
+            }
+            val nonSettingKinds = setOf(
+                "test_head_gesture", "head_tracking", "recenter_head",
+                "hr_measure", "workout_toggle",
+                "nearby_start", "nearby_stop", "findmy_sync_now",
+                "record_toggle", "play_recording", "delete_recording", "rename_recording", "share_recording"
+            )
+            if (kind !in nonSettingKinds) {
+                me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
             }
         }
     }

@@ -267,7 +267,8 @@ internal data class FindMyPoint(
     val latitude: Double,
     val longitude: Double,
     val accuracy: Int,
-    val confidence: Int
+    val confidence: Int,
+    val sourceLabel: String = "iCloud"
 )
 
 internal data class FindMyItem(val label: String, val record: String, val latest: FindMyPoint?) {

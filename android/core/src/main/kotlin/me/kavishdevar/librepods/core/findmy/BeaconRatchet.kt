@@ -155,8 +155,103 @@ object BeaconRatchet {
     }
 
     /** Zeitraster: Primary rotiert alle 15 Minuten, Secondary alle 24 Stunden. */
-    private const val PRIMARY_STEP_MS = 15 * 60 * 1000L
-    private const val SECONDARY_STEP_MS = 24 * 60 * 60 * 1000L
+    const val PRIMARY_STEP_MS = 15 * 60 * 1000L
+    const val SECONDARY_STEP_MS = 24 * 60 * 60 * 1000L
+
+    /**
+     * Bildet aus dem 28-Byte-`advKey` (X-Koordinate des P-224-Punkts) die erwartete 6-Byte-BLE-MAC:
+     * die ersten 6 Byte mit gesetzten oberen 2 Bits (`11` = Static Random Address).
+     */
+    fun expectedBleMac(advKey: ByteArray): ByteArray {
+        require(advKey.size == ADV_KEY_BYTES) {
+            "advKey muss $ADV_KEY_BYTES Byte lang sein"
+        }
+        return ByteArray(6).also { mac ->
+            mac[0] = ((advKey[0].toInt() and 0x3F) or 0xC0).toByte()
+            System.arraycopy(advKey, 1, mac, 1, 5)
+        }
+    }
+
+    /** Formatiert 6 MAC-Bytes als großgeschriebene `AA:BB:CC:DD:EE:FF`-Zeichenkette. */
+    fun formatBleMac(mac: ByteArray): String {
+        require(mac.size == 6) { "MAC muss 6 Byte haben" }
+        return mac.joinToString(":") { "%02X".format(it) }
+    }
+
+    /** Vorberechnete Ziel-MAC für den schnellen `O(1)`-Abgleich im BLE-Scan-Callback. */
+    data class ExpectedMacEntry(
+        val macAddress: String,
+        val advKey: ByteArray,
+        val kind: AdvertisementMatch.Kind,
+        val step: Int,
+        val delta: Int
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is ExpectedMacEntry) return false
+            return macAddress == other.macAddress &&
+                kind == other.kind &&
+                step == other.step &&
+                advKey.contentEquals(other.advKey)
+        }
+
+        override fun hashCode(): Int {
+            var result = macAddress.hashCode()
+            result = 31 * result + kind.hashCode()
+            result = 31 * result + step
+            result = 31 * result + advKey.contentHashCode()
+            return result
+        }
+    }
+
+    /**
+     * Berechnet die erwarteten BLE-MACs rund um [nowEpochMs] (mindestens vorheriges, aktuelles
+     * und nächstes 15-Minuten-Fenster plus Clock-Drift-Puffer sowie optional Secondary-24h-Fenster).
+     */
+    fun deriveExpectedMacs(
+        material: BeaconKeyMaterial,
+        nowEpochMs: Long,
+        primaryHalfWindow: Int = 4,
+        secondaryHalfWindow: Int = 1
+    ): List<ExpectedMacEntry> {
+        val anchor = material.ratchetAnchorEpochMs ?: return emptyList()
+        val halfPrimary = primaryHalfWindow.coerceAtLeast(1)
+        val currentStep = ((nowEpochMs - anchor) / PRIMARY_STEP_MS).toInt().coerceAtLeast(0)
+        val out = mutableListOf<ExpectedMacEntry>()
+
+        deriveRange(
+            material,
+            (currentStep - halfPrimary).coerceAtLeast(0),
+            currentStep + halfPrimary
+        ).forEach { derived ->
+            out += ExpectedMacEntry(
+                macAddress = formatBleMac(expectedBleMac(derived.advKey)),
+                advKey = derived.advKey,
+                kind = AdvertisementMatch.Kind.PRIMARY,
+                step = derived.index,
+                delta = derived.index - currentStep
+            )
+        }
+
+        if (material.secondarySharedSecret != null) {
+            val halfSecondary = secondaryHalfWindow.coerceAtLeast(1)
+            val currentDay = ((nowEpochMs - anchor) / SECONDARY_STEP_MS).toInt().coerceAtLeast(0)
+            deriveSecondaryRange(
+                material,
+                (currentDay - halfSecondary).coerceAtLeast(0),
+                currentDay + halfSecondary
+            ).forEach { derived ->
+                out += ExpectedMacEntry(
+                    macAddress = formatBleMac(expectedBleMac(derived.advKey)),
+                    advKey = derived.advKey,
+                    kind = AdvertisementMatch.Kind.SECONDARY,
+                    step = derived.index,
+                    delta = derived.index - currentDay
+                )
+            }
+        }
+        return out
+    }
 
     /**
      * Ein Treffer aus dem Live-Scan.

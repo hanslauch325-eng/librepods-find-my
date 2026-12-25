@@ -183,6 +183,42 @@ class BeaconRatchetTest {
     }
 
     @Test
+    fun expectedBleMacSetsStaticRandomTopBits() {
+        val advKey = ByteArray(28) { it.toByte() }
+        advKey[0] = 0x1A.toByte() // obere 2 Bits sind 00 -> müssen zu 11 (0xC0) werden
+        val mac = BeaconRatchet.expectedBleMac(advKey)
+
+        assertEquals(6, mac.size)
+        assertEquals((0x1A or 0xC0).toByte(), mac[0])
+        for (i in 1..5) {
+            assertEquals(advKey[i], mac[i])
+        }
+        assertEquals("DA:01:02:03:04:05", BeaconRatchet.formatBleMac(mac))
+    }
+
+    @Test
+    fun deriveExpectedMacsCoversPreviousCurrentNextWindows() {
+        val anchorMs = 1_700_000_000_000L
+        val material = material().copy(pairingDateEpochMs = anchorMs)
+        val nowMs = anchorMs + 5 * BeaconRatchet.PRIMARY_STEP_MS + 30_000L
+
+        val entries = BeaconRatchet.deriveExpectedMacs(
+            material = material,
+            nowEpochMs = nowMs,
+            primaryHalfWindow = 1
+        )
+
+        assertEquals(listOf(4, 5, 6), entries.map { it.step })
+        assertEquals(listOf(-1, 0, 1), entries.map { it.delta })
+        entries.forEach { entry ->
+            assertEquals(
+                BeaconRatchet.formatBleMac(BeaconRatchet.expectedBleMac(entry.advKey)),
+                entry.macAddress
+            )
+        }
+    }
+
+    @Test
     fun rejectsOutOfRangeArguments() {
         assertFails { BeaconRatchet.deriveRange(material(), -1, 0) }
         assertFails { BeaconRatchet.deriveRange(material(), 3, 2) }

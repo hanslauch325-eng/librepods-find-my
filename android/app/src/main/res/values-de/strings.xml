@@ -279,4 +279,6 @@
     <string name="coloros_integration_description">Verwendet native ColorOS Fluid Cloud, Bottom-Popup, Bluetooth-Einstellungen und Lautstärke-Toggles statt der LibrePods-Overlays.</string>
     <string name="hide_launcher_icon_toggle">App-Symbol im System-Launcher ausblenden</string>
     <string name="hide_launcher_icon_description">Blendet LibrePods auf dem Startbildschirm und im App-Drawer aus. Du kannst die App weiterhin über LSPosed / Vector öffnen.</string>
+    <string name="settings_saved_toast_toggle">„Settings saved“-Toast anzeigen</string>
+    <string name="settings_saved_toast_description">Zeigt eine kurze Bestätigung an, sobald eine Einstellung in LibrePods oder ColorOS geändert wird.</string>
 </resources>

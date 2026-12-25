@@ -50,6 +50,14 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
      */
     val workoutManager by lazy { WorkoutManager() }
 
+    /**
+     * „Notify When Left Behind“-Monitor. Singleton, damit LibrePodsService,
+     * Notification-Aktionen, NearbyFinder und Find-My-UI denselben Zustand teilen.
+     */
+    val leftBehindMonitor by lazy {
+        me.kavishdevar.librepods.findmy.LeftBehindMonitor(applicationContext)
+    }
+
     val healthConnectClient: HealthConnectClient? by lazy {
         val status = HealthConnectClient.getSdkStatus(this)
         if (status == HealthConnectClient.SDK_AVAILABLE) {
@@ -90,6 +98,7 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
         Handler(Looper.getMainLooper()).postDelayed({ maybeRunAnisetteSelfTest() }, 5_000L)
 
         instance = this
+        me.kavishdevar.librepods.utils.SettingsSavedToast.init(this)
         System.loadLibrary("hiddenapi")
 
         database = Room.databaseBuilder(

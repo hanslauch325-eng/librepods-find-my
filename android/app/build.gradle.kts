@@ -218,6 +218,12 @@ dependencies {
 //    compileOnly(files("../../../framework-classes.jar"))
     implementation(libs.androidx.healthconnect.client)
     implementation(libs.materialKolor.material3)
+
+    // Real ColorOS 17 (COUI 17) Compose library for the AirPods fallback UI
+    implementation("io.github.suqi8.coui.kmp:coui-ui:2.3.0")
+    implementation("io.github.suqi8.coui.kmp:coui-preference:2.3.0")
+    implementation("io.github.suqi8.coui.kmp:coui-icons:2.3.0")
+    implementation("io.github.suqi8.coui.kmp:coui-blur:2.3.0")
 }
 
 aboutLibraries {

@@ -349,7 +349,8 @@ class AppleDevice(
     }
 
     fun toggleListeningMode(modeBit: Int) {
-        val currentByte = state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]?.get(0)?.toInt() ?: 0
+        val raw = state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]?.get(0)?.toInt()?.and(0xFF) ?: 0
+        val currentByte = if (raw != 0) raw else 0x0E
         val newValue = if ((currentByte and modeBit) != 0) {
             val temp = currentByte and modeBit.inv()
             if (countEnabledModes(temp) >= 2) temp else currentByte

@@ -112,16 +112,19 @@ class AppSettingsViewModel(
     fun setVendorIdHook(enabled: Boolean) {
         xposedRemotePref.putBoolean("vendor_id_hook", enabled)
         vendorIdHook.value = enabled
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
     }
 
     fun setVirtualMic(enabled: Boolean) {
         xposedRemotePref.putBoolean(VirtualMicPrefs.KEY_ENABLED, enabled)
         virtualMic.value = enabled
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
     }
 
     fun setVirtualMicSpoofMode(enabled: Boolean) {
         xposedRemotePref.putBoolean(VirtualMicPrefs.KEY_SPOOF_CALL_MODE, enabled)
         virtualMicSpoofMode.value = enabled
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
     }
 
     fun showResetDialog() {

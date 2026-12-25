@@ -142,6 +142,7 @@ fun HeadTrackingScreen(
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
             .edit { putBoolean(SpatialHeadTrackingController.PREF_KEY, value) }
         spatialEnabled = value
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
     }
     var appleRecenter by remember {
         mutableStateOf(
@@ -153,6 +154,7 @@ fun HeadTrackingScreen(
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
             .edit { putBoolean(SpatialHeadTrackingController.APPLE_RECENTER_PREF_KEY, value) }
         appleRecenter = value
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
     }
     var legacyFrame by remember {
         mutableStateOf(
@@ -164,6 +166,7 @@ fun HeadTrackingScreen(
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
             .edit { putBoolean(SpatialHeadTrackingController.LEGACY_FRAME_PREF_KEY, value) }
         legacyFrame = value
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
     }
 
     StyledScaffold(
@@ -281,6 +284,7 @@ fun HeadTrackingScreen(
                             context.getSharedPreferences("settings", Context.MODE_PRIVATE)
                                 .edit { putBoolean(mirrorKey, value) }
                             mirrorEar = value
+                            me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
                         }
                     )
                     StyledToggle(

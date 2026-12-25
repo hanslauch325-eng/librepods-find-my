@@ -558,6 +558,7 @@ fun AppleSettingsScreen(
                         onCheckedChange = { value ->
                             prefs.putBoolean(key, value)
                             central = prefs.getBoolean(key, false)
+                            me.kavishdevar.librepods.utils.SettingsSavedToast.show()
                         }
                     )
                 }
@@ -627,7 +628,20 @@ fun AppleSettingsScreen(
                         label = stringResource(R.string.off_listening_mode),
                         description = stringResource(R.string.off_listening_mode_description),
                         checked = state.controlStates[id]?.getOrNull(0) == 0x01.toByte(),
-                        onCheckedChange = { setControlCommandBoolean(id, it) }
+                        onCheckedChange = { checked ->
+                            setControlCommandBoolean(id, checked)
+                            val curMask = state.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]
+                                ?.getOrNull(0)?.toInt()?.and(0xFF) ?: 0x0E
+                            val newMask = if (checked) (curMask or 0x01) else (curMask and 0x01.inv())
+                            if (newMask != curMask && Integer.bitCount(newMask and 0x0F) >= 2) {
+                                setControlCommandInt(ControlCommandIdentifier.LISTENING_MODE_CONFIGS, newMask)
+                            }
+                            if (!checked && state.controlStates[ControlCommandIdentifier.LISTENING_MODE]
+                                    ?.getOrNull(0)?.toInt() == 1
+                            ) {
+                                setControlCommandInt(ControlCommandIdentifier.LISTENING_MODE, 3)
+                            }
+                        }
                     )
                 }
             }

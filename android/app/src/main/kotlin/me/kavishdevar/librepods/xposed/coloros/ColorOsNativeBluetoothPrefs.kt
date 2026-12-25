@@ -76,9 +76,43 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
                         runCatching {
                             if (activeSubpage != null) {
                                 activeEnforceSubpageHide?.invoke()
+                                if (activeSubpage == "find_my_nearby") {
+                                    val ctx = frag.javaClass.getMethod("getContext").invoke(frag) as? Context
+                                    val mac = host.active()?.state?.macAddress.orEmpty()
+                                    ctx?.sendBroadcast(
+                                        android.content.Intent(ACTION_COLOROS_CONTROL)
+                                            .setPackage("me.kavishdevar.librepods")
+                                            .putExtra("mac", mac)
+                                            .putExtra("kind", "nearby_start")
+                                            .putExtra("value", 1)
+                                    )
+                                }
                             } else {
                                 refreshL2capLock(frag)
+                                refreshVolSyncPref(frag)
                             }
+                        }
+                    }
+                    res
+                }
+            }
+            val onPause = runCatching { fragCls.getDeclaredMethod("onPause") }.getOrNull()
+                ?: findMethod(fragCls, "onPause")
+            if (onPause != null) {
+                host.module.hook(onPause).intercept { chain ->
+                    val res = chain.proceed()
+                    if (activeSubpage == "find_my_nearby") {
+                        runCatching {
+                            val frag = chain.thisObject ?: return@runCatching
+                            val ctx = frag.javaClass.getMethod("getContext").invoke(frag) as? Context
+                            val mac = host.active()?.state?.macAddress.orEmpty()
+                            ctx?.sendBroadcast(
+                                android.content.Intent(ACTION_COLOROS_CONTROL)
+                                    .setPackage("me.kavishdevar.librepods")
+                                    .putExtra("mac", mac)
+                                    .putExtra("kind", "nearby_stop")
+                                    .putExtra("value", 0)
+                            )
                         }
                     }
                     res
@@ -154,9 +188,14 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         findPref.invoke(frag, "lp_cat_adaptive_inline")?.let {
             setVisible(it, connected && state?.ancMode == 4)
         }
+        // Show inline Noise Control Off toggle directly below Noise Control modes when Off Listening Mode is enabled
+        findPref.invoke(frag, "lp_cat_noise_off_inline")?.let {
+            setVisible(it, connected && (state?.allowOffMode == true || state?.ancMode == 1))
+        }
         // Live 2-way sync of all main-page switches from LibrePods state
         if (state != null) {
             val mainSwitches = mapOf(
+                "lp_pref_noise_off" to (state.ancMode == 1),
                 "lp_pref_adaptive_vol" to state.adaptiveVolume,
                 "lp_pref_ca_pause" to state.caPauseMusic,
                 "lp_pref_loud_sound" to state.loudSoundReduction,
@@ -175,10 +214,11 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
 
     private val l2capKeys = listOf(
         "lp_pref_adaptive_strength",
+        "lp_pref_noise_off",
         "lp_pref_adaptive_vol",
         "lp_pref_loud_sound",
         "lp_pref_ca_pause",
-        "lp_pref_smart_routing",
+        "lp_pref_hq_two_way",
         "lp_pref_sleep_detect",
         "lp_pref_opt_charging",
         "lp_pref_allow_off",
@@ -555,6 +595,43 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         }
         addPref(catAdaptiveInline, adaptiveSliderPref)
 
+        // 0b. Inline Off listening mode row directly below Noise Control modes when Off Listening Mode is enabled.
+        val catNoiseOffInline = newPref(catCls).apply {
+            setKey(this, "lp_cat_noise_off_inline")
+            setOrder(this, 2)
+            setVisible(this, l2capConnected && (liveState?.allowOffMode == true || liveState?.ancMode == 1))
+        }
+        addPref(screen, catNoiseOffInline)
+        val noiseOffPref = newPref(switchCls).apply {
+            setKey(this, "lp_pref_noise_off")
+            setTitle(this, loc("Off", "Aus"))
+            setSummary(
+                this,
+                loc(
+                    "Turn off Noise Cancellation, Adaptive Audio, and Transparency.",
+                    "Geräuschunterdrückung, Adaptives Audio und Transparenz ausschalten."
+                )
+            )
+            setPersistent(this, false)
+            setIconSpaceReserved(this, false)
+            setChecked(this, liveState?.ancMode == 1)
+            setEnabled(this, l2capConnected)
+            setOrder(this, 1)
+            setOnChange(this, cl) { enabled ->
+                runCatching {
+                    ctx.sendBroadcast(
+                        android.content.Intent(ACTION_COLOROS_CONTROL)
+                            .setPackage("me.kavishdevar.librepods")
+                            .putExtra("mac", mac)
+                            .putExtra("kind", "anc")
+                            .putExtra("value", if (enabled) 1 else 3)
+                    )
+                }
+                true
+            }
+        }
+        addPref(catNoiseOffInline, noiseOffPref)
+
         // Exact LibrePods section order inside native ColorOS 17 AirpodsSettingActivity:
         // 1. Hearing Health (Hearing Protection, Hearing Aid)
         val catHearing = newPref(catCls).apply {
@@ -581,7 +658,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
             "Recorder", "Aufnahme",
             "Use AirPods high-quality microphone to record audio.",
             "Hochwertiges AirPods-Mikrofon für Audioaufnahmen nutzen.",
-            requiresL2cap = true
+            requiresL2cap = false
         ) { openInPlaceSubpage("recordings") }
         addJumpRow(catMediaHealth, "lp_feat_hr", 2, "Heart Rate", "Herzfrequenz", requiresL2cap = true) {
             openInPlaceSubpage("heart_rate")
@@ -644,7 +721,8 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
             "Connect to this device automatically", "Automatisch mit diesem Gerät verbinden",
             "AirPods will try to connect to this device automatically.",
             "AirPods versuchen automatisch, sich mit diesem Gerät zu verbinden.",
-            liveState?.smartRouting == true, "smart_routing"
+            liveState?.smartRouting == true, "smart_routing",
+            requiresL2cap = false
         )
         addSwitch(
             catConnExtra, "lp_pref_disconnect_not_wearing", 2,
@@ -663,7 +741,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
             "Enables the AirPods microphone for VoIP while keeping high-quality A2DP playback.",
             "Aktiviert das AirPods-Mikrofon für VoIP bei gleichzeitiger A2DP-Wiedergabe.",
             liveState?.highQualityTwoWay == true, "high_quality_two_way",
-            requiresL2cap = false
+            requiresL2cap = true
         )
 
         // 6. Sleep & Head Gestures
@@ -748,7 +826,24 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
             setOrder(this, 1)
             setOnChange(this, cl) { enabled ->
                 if (device != null) {
-                    setAbsoluteVolumeOn(device, enabled)
+                    val ok = setAbsoluteVolumeOn(device, enabled)
+                    if (ok) {
+                        if (host.isSettingsSavedToastEnabled()) {
+                            android.widget.Toast.makeText(
+                                ctx.applicationContext,
+                                "Settings saved",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } else {
+                        ctx.sendBroadcast(
+                            android.content.Intent(ACTION_COLOROS_CONTROL)
+                                .setPackage("me.kavishdevar.librepods")
+                                .putExtra("mac", mac)
+                                .putExtra("kind", "volsync")
+                                .putExtra("value", if (enabled) 1 else 0)
+                        )
+                    }
                 }
                 true
             }
@@ -821,20 +916,30 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         cls.getConstructor(BluetoothDevice::class.java).newInstance(device)
     }.onFailure { Log.w(TAG, "OplusBluetoothDevice unavailable", it) }.getOrNull()
 
+    private fun refreshVolSyncPref(frag: Any) {
+        val findPref = findMethod(frag.javaClass, "findPreference", CharSequence::class.java) ?: return
+        val pref = runCatching { findPref.invoke(frag, keyVolSync) }.getOrNull() ?: return
+        val mac = host.active()?.state?.macAddress?.takeIf { it.isNotBlank() } ?: return
+        val dev = runCatching<BluetoothDevice?> {
+            android.bluetooth.BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(mac)
+        }.getOrNull() ?: return
+        val enabled = isAbsoluteVolumeOn(dev)
+        setChecked(pref, enabled)
+    }
+
     private fun isAbsoluteVolumeOn(device: BluetoothDevice): Boolean = runCatching {
         val oplusDev = oplusBluetoothDevice(device) ?: return false
         val m = oplusDev.javaClass.getMethod("isAbsoluteVolumeOn")
         m.invoke(oplusDev) as? Boolean ?: false
     }.onFailure { Log.w(TAG, "isAbsoluteVolumeOn failed", it) }.getOrDefault(false)
 
-    private fun setAbsoluteVolumeOn(device: BluetoothDevice, enabled: Boolean) {
-        runCatching {
-            val oplusDev = oplusBluetoothDevice(device) ?: return
-            val m = oplusDev.javaClass.getMethod("setAbsoluteVolumeOn", java.lang.Boolean.TYPE)
-            m.invoke(oplusDev, enabled)
-            Log.i(TAG, "OplusBluetoothDevice.setAbsoluteVolumeOn($enabled) applied")
-        }.onFailure { Log.w(TAG, "setAbsoluteVolumeOn failed", it) }
-    }
+    private fun setAbsoluteVolumeOn(device: BluetoothDevice, enabled: Boolean): Boolean = runCatching {
+        val oplusDev = oplusBluetoothDevice(device) ?: return false
+        val m = oplusDev.javaClass.getMethod("setAbsoluteVolumeOn", java.lang.Boolean.TYPE)
+        val ok = m.invoke(oplusDev, enabled) as? Boolean ?: false
+        Log.i(TAG, "OplusBluetoothDevice.setAbsoluteVolumeOn($enabled) -> $ok")
+        ok
+    }.onFailure { Log.w(TAG, "setAbsoluteVolumeOn failed", it) }.getOrDefault(false)
 
     private fun showRenameDialog(activity: Activity, device: BluetoothDevice, titleView: TextView) {
         val current = runCatching { device.alias?.takeIf { !it.isNullOrBlank() } }.getOrNull()
@@ -869,6 +974,13 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
                     m.invoke(device, updated)
                     titleView.text = updated
                     Log.i(TAG, "Renamed AirPods alias to $updated")
+                    if (host.isSettingsSavedToastEnabled()) {
+                        android.widget.Toast.makeText(
+                            activity.applicationContext,
+                            "Settings saved",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }.onFailure { Log.w(TAG, "Failed to rename device", it) }
             }
             .show()

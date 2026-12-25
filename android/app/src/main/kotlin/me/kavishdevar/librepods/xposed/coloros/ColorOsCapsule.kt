@@ -17,6 +17,8 @@ internal class ColorOsCapsule(private val host: ColorOsHost) {
     private var seedling = WeakReference<Any>(null)
     private var provider = WeakReference<Any>(null)
     private var activeMac: String? = null
+    private var lastHandledTriggerTime = 0L
+    private val allowNativeCapsuleCall = ThreadLocal.withInitial { false }
 
     private fun installCompactLabel(seedlingClass: Class<*>) {
         runCatching {
@@ -65,6 +67,26 @@ internal class ColorOsCapsule(private val host: ColorOsHost) {
                 result
             }
         }.onFailure { Log.d(TAG, "Seedling provider constructor unavailable") }
+
+        // Block unsolicited ColorOS AirpodsManager Connected Live Alert triggers for LibrePods AirPods
+        // so the Live Alert ONLY fires on LibrePods' explicit in-ear-on-connect trigger.
+        runCatching {
+            val mgrCls = host.loader.loadClass(CORE + "AirpodsManager")
+            val helperCls = mgrCls.getDeclaredField("capsuleHelper").type
+            val showMethod = helperCls.getDeclaredMethod(
+                "f", String::class.java, String::class.java, String::class.java,
+                IntArray::class.java, java.lang.Boolean.TYPE, java.lang.Boolean.TYPE
+            )
+            host.module.hook(showMethod).intercept { chain ->
+                val mac = chain.args.getOrNull(0) as? String
+                if (allowNativeCapsuleCall.get() != true && host.matchesPods(mac)) {
+                    Log.d(TAG, "Blocked unsolicited ColorOS AirPods capsule trigger for $mac")
+                    return@intercept null
+                }
+                chain.proceed()
+            }
+            Log.i(TAG, "Installed unsolicited AirPods capsule guard on ${helperCls.name}.f")
+        }.onFailure { Log.d(TAG, "AirPods capsule guard unavailable", it) }
     }
 
     private fun resolveSeedling(): Any? {
@@ -195,7 +217,18 @@ internal class ColorOsCapsule(private val host: ColorOsHost) {
         val isMock = !request.persistent
 
         if (!isMock) {
-            if (!state.isConnected || !state.inEar) {
+            if (!state.isConnected) {
+                if (wasInEar || activeMac != null) {
+                    wasInEar = false
+                    activeMac = null
+                    lastBatteries = null
+                    if (!hasLegacyAirPodsPlugin() && android.app.Application.getProcessName() == MY_DEVICES) {
+                        resolveSeedling()?.let { hideViaSeedling(it) }
+                    }
+                }
+                return
+            }
+            if (!state.inEar) {
                 if (wasInEar || activeMac != null) {
                     wasInEar = false
                     activeMac = null
@@ -210,15 +243,21 @@ internal class ColorOsCapsule(private val host: ColorOsHost) {
             return
         }
 
-        val enteredEar = isMock || !wasInEar || !activeMac.equals(state.macAddress, ignoreCase = true)
+        // Only fire a NEW Connected Live Alert when LibrePods explicitly triggered it on in-ear connect
+        // (or on manual mock), never from polling flickers or MyDevices restarts.
+        val triggerAge = System.currentTimeMillis() - state.capsuleTriggerTime
+        val freshTrigger = state.capsuleTriggerTime > 0L &&
+            state.capsuleTriggerTime != lastHandledTriggerTime &&
+            triggerAge in 0L..15_000L
+        val enteredEar = isMock || freshTrigger
         val batteries = state.batteries()
         val batteriesChanged = lastBatteries == null || !lastBatteries.contentEquals(batteries)
-        if (!enteredEar && !batteriesChanged) return
+        if (!enteredEar && (!batteriesChanged || activeMac == null)) return
 
         runCatching {
             if (android.app.Application.getProcessName() != MY_DEVICES) return
             if (hasLegacyAirPodsPlugin()) {
-                // capsuleHelper.f() always opens a new popup, so only call it when entering ear or on manual mock.
+                // capsuleHelper.f() always opens a new popup, so only call it on explicit trigger or mock.
                 if (!enteredEar) return
                 val manager = legacyManager()
                 if (manager == null) {
@@ -232,11 +271,17 @@ internal class ColorOsCapsule(private val host: ColorOsHost) {
                     "f", String::class.java, String::class.java, String::class.java,
                     IntArray::class.java, java.lang.Boolean.TYPE, java.lang.Boolean.TYPE
                 ).apply { isAccessible = true }
-                host.module.getInvoker(show).invoke(
-                    helper, state.macAddress, state.deviceName, state.deviceName,
-                    batteries, false, false
-                )
+                allowNativeCapsuleCall.set(true)
+                try {
+                    host.module.getInvoker(show).invoke(
+                        helper, state.macAddress, state.deviceName, state.deviceName,
+                        batteries, false, false
+                    )
+                } finally {
+                    allowNativeCapsuleCall.set(false)
+                }
                 if (!isMock) {
+                    lastHandledTriggerTime = state.capsuleTriggerTime
                     wasInEar = true
                     activeMac = state.macAddress
                     lastBatteries = batteries
@@ -251,6 +296,7 @@ internal class ColorOsCapsule(private val host: ColorOsHost) {
                 }
                 showViaSeedling(seed, state, allowStart = enteredEar)
                 if (!isMock) {
+                    if (freshTrigger) lastHandledTriggerTime = state.capsuleTriggerTime
                     wasInEar = true
                     activeMac = state.macAddress
                     lastBatteries = batteries

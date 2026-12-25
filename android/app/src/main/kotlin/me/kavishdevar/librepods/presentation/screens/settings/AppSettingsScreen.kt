@@ -113,6 +113,7 @@ fun AppSettingsScreen(
     // Find My: Karte oder Anmeldung - als eigenes Fenster ueber den Einstellungen, damit der
     // Einstieg ein Eintrag bleibt und keine eigene Karte im Scrollbereich ist.
     var showFindMy by remember { mutableStateOf(false) }
+    var showLeftBehind by remember { mutableStateOf(false) }
 
     val contactBottomSheet = remember { mutableStateOf(false) }
     val subjectState = remember { TextFieldState() }
@@ -137,6 +138,25 @@ fun AppSettingsScreen(
                     color = MaterialTheme.colorScheme.background
                 ) {
                     FindMyGateway(onClose = { showFindMy = false })
+                }
+            }
+        }
+
+        if (showLeftBehind) {
+            Dialog(
+                onDismissRequest = { showLeftBehind = false },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    me.kavishdevar.librepods.presentation.components.apple.FindMyLeftBehindScreen(
+                        onClose = { showLeftBehind = false }
+                    )
                 }
             }
         }
@@ -208,6 +228,13 @@ fun AppSettingsScreen(
                 onClick = { showFindMy = true }
             )
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            StyledListItem(
+                contentText = "Bei Zurücklassen benachrichtigen",
+                onClick = { showLeftBehind = true }
+            )
+
             Spacer(modifier = Modifier.height(16.dp))
 
             if (state.state.hasConnectedToAACP) {
@@ -217,6 +244,12 @@ fun AppSettingsScreen(
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
+
+                var settingsSavedToastEnabled by remember(context) {
+                    mutableStateOf(
+                        me.kavishdevar.librepods.utils.SettingsSavedToast.isEnabled(context)
+                    )
+                }
 
                 StyledList(title = stringResource(R.string.interaction)) {
                     styledToggle(
@@ -235,6 +268,19 @@ fun AppSettingsScreen(
                         onCheckedChange = { checked ->
                             viewModel.updateSettings {
                                 it.copy(useHighestRefreshRate = checked)
+                            }
+                        }
+                    )
+
+                    styledToggle(
+                        label = stringResource(R.string.settings_saved_toast_toggle),
+                        description = stringResource(R.string.settings_saved_toast_description),
+                        checked = settingsSavedToastEnabled,
+                        onCheckedChange = { enabled ->
+                            settingsSavedToastEnabled = enabled
+                            me.kavishdevar.librepods.utils.SettingsSavedToast.setEnabled(context, enabled)
+                            if (enabled) {
+                                me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
                             }
                         }
                     )
@@ -278,6 +324,7 @@ fun AppSettingsScreen(
                         onCheckedChange = { enabled ->
                             me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs
                                 .setEnabled(context, enabled)
+                            me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
                         }
                     )
                     styledToggle(
@@ -297,6 +344,7 @@ fun AppSettingsScreen(
                                 },
                                 android.content.pm.PackageManager.DONT_KILL_APP
                             )
+                            me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
                         }
                     )
                 }

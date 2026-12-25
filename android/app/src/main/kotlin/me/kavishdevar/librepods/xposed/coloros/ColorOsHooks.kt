@@ -126,6 +126,11 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
             REQUEST, LIVE_STATE, COLOROS_ENABLED -> main.post { refresh() }
+            WORKOUT_LIVE_STATE -> if (pkg == "com.android.systemui" &&
+                android.app.Application.getProcessName() == pkg
+            ) {
+                main.post { workoutFluidCloud?.onWorkoutStateJson(prefs.getString(WORKOUT_LIVE_STATE, null)) }
+            }
             POPUP_REQUEST -> when (pkg) {
                 MY_DEVICES -> main.post { showNativePopup() }
                 "com.android.systemui" -> if (android.app.Application.getProcessName() == pkg) {
@@ -136,21 +141,28 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
     }
     private var capsule: ColorOsCapsule? = null
     private var sysUi: ColorOsSystemUi? = null
+    private var workoutFluidCloud: ColorOsWorkoutFluidCloud? = null
     internal var nativePrefs: ColorOsNativeBluetoothPrefs? = null
     @Volatile internal var activeDiscoveryActivity: java.lang.ref.WeakReference<android.app.Activity>? = null
+    @Volatile internal var lastDiscoveryLaunchedAt: Long = 0L
+    @Volatile internal var lastDiscoveryShownAt: Long = 0L
 
-    private fun showNativePopup() {
+    private fun showNativePopup(fromStart: Boolean = false) {
         val proc = android.app.Application.getProcessName() ?: return
         runCatching {
             val raw = prefs.getString(POPUP_REQUEST, null) ?: return
             val json = JSONObject(raw)
             val time = json.optLong("time", 0L)
-            if (time == lastPopupTime || System.currentTimeMillis() - time !in 0L..10_000L) return
+            val now = System.currentTimeMillis()
+            val maxAge = if (fromStart) 2_500L else 10_000L
+            if (time == lastPopupTime || now - time !in 0L..maxAge) return
             val action = json.optString("action", "open")
             if (action == "close") {
                 // AirpodsDiscoveryActivity runs in com.heytap.mydevices:ui, not the main process.
                 if (!proc.startsWith(MY_DEVICES)) return
                 lastPopupTime = time
+                lastDiscoveryLaunchedAt = 0L
+                lastDiscoveryShownAt = 0L
                 val act = activeDiscoveryActivity?.get() ?: return
                 if (!act.isFinishing && !act.isDestroyed) {
                     runCatching {
@@ -163,6 +175,10 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
             }
             if (proc != MY_DEVICES) return
             lastPopupTime = time
+            if (now - lastDiscoveryLaunchedAt < 12_000L) {
+                Log.d(TAG, "Skipping duplicate AirpodsDiscoveryActivity launch in $proc")
+                return
+            }
             val mac = json.optString("mac").takeIf { it.isNotBlank() } ?: return
             val model = json.optString("model", "AirPods Pro").ifBlank { "AirPods Pro" }
             val app = Class.forName("android.app.ActivityThread")
@@ -174,13 +190,18 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
                 .setClassName(MY_DEVICES, "com.heytap.mydevices.plugin.airpods.ui.AirpodsDiscoveryActivity")
                 .putExtra("bluetooth_device", btDevice)
                 .putExtra("device_model", model)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("lp_origin", true)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            lastDiscoveryLaunchedAt = now
             app.startActivity(intent)
             Log.i(TAG, "Launched native ColorOS AirpodsDiscoveryActivity ($model)")
         }.onFailure { Log.w(TAG, "Failed to handle AirpodsDiscoveryActivity request", it) }
     }
 
     fun isEnabled(): Boolean = runCatching { prefs.getBoolean(COLOROS_ENABLED, true) }.getOrDefault(true)
+
+    fun isSettingsSavedToastEnabled(): Boolean =
+        runCatching { prefs.getBoolean(SETTINGS_SAVED_TOAST_ENABLED, true) }.getOrDefault(true)
 
     fun active(): MockRequest? {
         if (!isEnabled()) return null
@@ -195,6 +216,7 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
                 current = null
                 capsule?.hide()
                 sysUi?.onLiveStateUpdated()
+                workoutFluidCloud?.onWorkoutStateJson(JSONObject().put("active", false).toString())
                 return
             }
             val liveJson = prefs.getString(LIVE_STATE, null)?.let(::JSONObject)
@@ -245,7 +267,10 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         main.post { refresh() }
-        if (pkg == MY_DEVICES) main.post { showNativePopup() }
+        if (pkg == "com.android.systemui" && android.app.Application.getProcessName() == pkg) {
+            main.post { workoutFluidCloud?.onWorkoutStateJson(prefs.getString(WORKOUT_LIVE_STATE, null)) }
+        }
+        if (pkg == MY_DEVICES) main.post { showNativePopup(fromStart = true) }
         Log.i(TAG, "ColorOS ready in $pkg")
     }
 
@@ -333,6 +358,9 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
 
     private fun systemUi() {
         sysUi = ColorOsSystemUi(this).apply { install() }
+        if (android.app.Application.getProcessName() == pkg) {
+            workoutFluidCloud = ColorOsWorkoutFluidCloud(this).apply { install() }
+        }
     }
 
     private fun melody() {

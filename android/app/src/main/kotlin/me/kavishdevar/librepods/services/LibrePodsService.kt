@@ -151,6 +151,11 @@ class LibrePodsService: Service() {
         (application as LibrePodsApplication).workoutManager
     }
 
+    /** „Notify When Left Behind“-Monitor – geteilt mit der normalen Find-My-UI. */
+    private val leftBehindMonitor by lazy {
+        (application as LibrePodsApplication).leftBehindMonitor
+    }
+
 
     private val bleManager by lazy {
         BLEManager(
@@ -824,6 +829,11 @@ class LibrePodsService: Service() {
 
         loadDevices()
 
+        val initialConnectedApple = devices.value.values
+            .filterIsInstance<AppleDevice>()
+            .firstOrNull { it.connectionState.value == ConnectionState.CONNECTED }
+        leftBehindMonitor.onServiceStarted(initialConnectedApple)
+
         me.kavishdevar.librepods.xposed.coloros.publishAirPodsAddresses(
             this, serviceCoroutineScope, devices
         )
@@ -933,6 +943,7 @@ class LibrePodsService: Service() {
     private var colorOsControlReceiver: BroadcastReceiver? = null
 
     override fun onDestroy() {
+        leftBehindMonitor.onServiceDestroyed()
         colorOsControlReceiver?.let { runCatching { unregisterReceiver(it) } }
         colorOsControlReceiver = null
         virtualMic.shutdown()
@@ -1184,7 +1195,10 @@ class LibrePodsService: Service() {
 
         if (device != null) {
             observeConnectionState(device)
-            if (device is AppleDevice) observeAutoHeartRate(device)
+            if (device is AppleDevice) {
+                observeAutoHeartRate(device)
+                observeLeftBehind(device)
+            }
         }
 
         return device
@@ -1214,6 +1228,26 @@ class LibrePodsService: Service() {
 
                 previousConnectionState = state
             }
+        }
+    }
+
+    private fun observeLeftBehind(device: AppleDevice) {
+        serviceCoroutineScope.launch {
+            var previousConnection: ConnectionState? = null
+            combine(
+                device.connectionState,
+                device.state.map { it.componentState }.distinctUntilChanged()
+            ) { connection, _ -> connection }
+                .collect { connection ->
+                    val wasConnected = previousConnection == ConnectionState.CONNECTED
+                    val nowConnected = connection == ConnectionState.CONNECTED
+                    previousConnection = connection
+                    when {
+                        !wasConnected && nowConnected -> leftBehindMonitor.onDeviceConnected(device)
+                        wasConnected && !nowConnected -> leftBehindMonitor.onDeviceDisconnected(device)
+                        nowConnected -> leftBehindMonitor.onBudStateUpdated(device)
+                    }
+                }
         }
     }
 
@@ -1852,6 +1886,9 @@ class LibrePodsService: Service() {
                     if (me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(this) &&
                         me.kavishdevar.librepods.utils.XposedServiceHolder.bindings.value != null
                     ) {
+                        if (type == IslandType.CONNECTED) {
+                            me.kavishdevar.librepods.xposed.coloros.triggerColorOsConnectedCapsule(this, device)
+                        }
                         Log.i(TAG, "ColorOS integration enabled – skipping LibrePods Island popup")
                         return
                     }
@@ -2079,8 +2116,40 @@ class LibrePodsService: Service() {
 
     fun updateWorkoutNotification(state: WorkoutState = workoutManager.state.value) {
         val notificationManager = getSystemService(NotificationManager::class.java)
+        val colorOsNative = me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(this)
 
-        if (!state.active) {
+        // Sync workout telemetry to ColorOS 17 Fluid Cloud (SystemUI hook via librepods_coloros remote prefs)
+        val publishedToFluidCloud = runCatching {
+            val rawSamples = state.samples
+            val maxPoints = 120
+            val compactSamples = if (rawSamples.size <= maxPoints) {
+                IntArray(rawSamples.size) { rawSamples[it].bpm }
+            } else {
+                IntArray(maxPoints) { i ->
+                    val idx = ((i.toFloat() / (maxPoints - 1)) * (rawSamples.size - 1)).toInt()
+                        .coerceIn(0, rawSamples.lastIndex)
+                    rawSamples[idx].bpm
+                }
+            }
+            val liveDeviceBpm = _devices.value.values
+                .filterIsInstance<AppleDevice>()
+                .firstNotNullOfOrNull { it.state.value.currentHeartRate?.bpm?.takeIf { b -> b > 0 } }
+            val fluidState = me.kavishdevar.librepods.xposed.coloros.WorkoutFluidState(
+                active = state.active && colorOsNative,
+                paused = state.paused,
+                bpm = state.latestBpm ?: liveDeviceBpm ?: -1,
+                elapsedSeconds = state.measuredSeconds,
+                minBpm = state.minBpm ?: -1,
+                avgBpm = state.averageBpm ?: -1,
+                maxBpm = state.maxBpm ?: -1,
+                samples = compactSamples,
+                zoneCounts = IntArray(5) { state.zoneCounts.getOrElse(it) { 0 } },
+                time = System.currentTimeMillis()
+            )
+            me.kavishdevar.librepods.xposed.coloros.publishColorOsWorkoutState(fluidState)
+        }.onFailure { Log.w(TAG, "Failed to sync workout state to ColorOS Fluid Cloud", it) }.getOrDefault(false)
+
+        if (!state.active || (colorOsNative && publishedToFluidCloud)) {
             notificationManager.cancel(WORKOUT_NOTIFICATION_ID)
             return
         }

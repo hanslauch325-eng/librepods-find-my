@@ -576,4 +576,6 @@
     <string name="coloros_integration_description">Use native ColorOS Fluid Cloud, bottom popup, Bluetooth settings, and volume panel controls instead of LibrePods overlays.</string>
     <string name="hide_launcher_icon_toggle">Hide app icon from system launcher</string>
     <string name="hide_launcher_icon_description">Hides LibrePods from the home screen and app drawer. You can still open it anytime from LSPosed / Vector.</string>
+    <string name="settings_saved_toast_toggle">Show "Settings saved" toast</string>
+    <string name="settings_saved_toast_description">Show a brief confirmation toast whenever a setting is changed in LibrePods or ColorOS.</string>
 </resources>

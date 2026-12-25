@@ -5,6 +5,7 @@ import org.json.JSONObject
 
 internal const val PREFS = "librepods_coloros"
 internal const val COLOROS_ENABLED = "coloros_enabled"
+internal const val SETTINGS_SAVED_TOAST_ENABLED = "settings_saved_toast_enabled"
 internal const val REQUEST = "mock_request"
 internal const val LIVE_STATE = "live_state"
 internal const val POPUP_REQUEST = "popup_request"
@@ -75,7 +76,12 @@ internal data class ColorOsPodsState(
     val findMySignedIn: Boolean = false,
     val findMyAutoSync: Boolean = false,
     val findMyAutoInfo: String = "",
-    val findMyItemsJson: String = ""
+    val findMyItemsJson: String = "",
+    val leftBehindEnabled: Boolean = false,
+    val leftBehindRadiusMeters: Int = 135,
+    val leftBehindStatus: String = "",
+    val leftBehindSafeZonesJson: String = "",
+    val capsuleTriggerTime: Long = 0L
 ) {
     fun batteries() = intArrayOf(
         leftBattery, rightBattery, caseBattery,
@@ -151,6 +157,11 @@ internal data class ColorOsPodsState(
         .put("fmAuto", findMyAutoSync)
         .put("fmAutoInfo", findMyAutoInfo)
         .put("fmItems", findMyItemsJson)
+        .put("lbEn", leftBehindEnabled)
+        .put("lbRad", leftBehindRadiusMeters)
+        .put("lbStat", leftBehindStatus)
+        .put("lbZones", leftBehindSafeZonesJson)
+        .put("capsuleTrigger", capsuleTriggerTime)
         .toString()
 
     companion object {
@@ -212,7 +223,12 @@ internal data class ColorOsPodsState(
                 json.optBoolean("fmSignedIn", false),
                 json.optBoolean("fmAuto", false),
                 json.optString("fmAutoInfo", ""),
-                json.optString("fmItems", "")
+                json.optString("fmItems", ""),
+                json.optBoolean("lbEn", false),
+                json.optInt("lbRad", 135),
+                json.optString("lbStat", ""),
+                json.optString("lbZones", ""),
+                json.optLong("capsuleTrigger", 0L)
             )
         }
     }

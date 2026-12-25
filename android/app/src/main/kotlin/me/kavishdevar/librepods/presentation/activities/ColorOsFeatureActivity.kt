@@ -11,14 +11,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -29,30 +33,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import io.github.suqi8.coui.kmp.basic.CircularProgressIndicator
+import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.kavishdevar.librepods.LibrePodsApplication
 import me.kavishdevar.librepods.core.devices.AppleDevice
 import me.kavishdevar.librepods.data.app.Design
 import me.kavishdevar.librepods.data.app.NightTheme
-import me.kavishdevar.librepods.presentation.components.apple.FindMyGateway
+import me.kavishdevar.librepods.presentation.components.apple.ColorOsFindMyGateway
 import me.kavishdevar.librepods.presentation.design.LibrePodsTheme
-import me.kavishdevar.librepods.presentation.screens.apple.EqualizerRoute
 import me.kavishdevar.librepods.presentation.screens.apple.HeadTrackingDiagnosticsScreen
 import me.kavishdevar.librepods.presentation.screens.apple.HeadTrackingScreen
-import me.kavishdevar.librepods.presentation.screens.apple.HearingAidAdjustmentsScreen
-import me.kavishdevar.librepods.presentation.screens.apple.HearingAidScreen
 import me.kavishdevar.librepods.presentation.screens.apple.HeartRateRoute
 import me.kavishdevar.librepods.presentation.screens.apple.RecordingScreenRoute
-import me.kavishdevar.librepods.presentation.screens.apple.TransparencySettingsScreen
-import me.kavishdevar.librepods.presentation.screens.apple.UpdateHearingTestRoute
-import me.kavishdevar.librepods.presentation.screens.apple.WorkoutScreenRoute
 import me.kavishdevar.librepods.presentation.utils.LocalDebugMode
 import me.kavishdevar.librepods.presentation.viewmodel.AppleViewModel
 import me.kavishdevar.librepods.services.LibrePodsService
@@ -154,30 +153,7 @@ class ColorOsFeatureActivity : ComponentActivity() {
                     fontSettings = settings.fontSettings,
                     darkTheme = darkTheme
                 ) {
-                    val colorOsScheme = if (darkTheme) {
-                        darkColorScheme(
-                            primary = Color(0xFF00A2C7),
-                            background = Color(0xFF0D0D0F),
-                            surface = Color(0xFF1C1C1F),
-                            surfaceContainer = Color(0xFF1C1C1F),
-                            onBackground = Color.White,
-                            onSurface = Color.White,
-                            onSurfaceVariant = Color(0xFF94949A),
-                            outlineVariant = Color(0xFF2E2E32)
-                        )
-                    } else {
-                        lightColorScheme(
-                            primary = Color(0xFF3D9EB0),
-                            background = Color(0xFFF5F5F7),
-                            surface = Color.White,
-                            surfaceContainer = Color.White,
-                            onBackground = Color(0xFF111111),
-                            onSurface = Color(0xFF111111),
-                            onSurfaceVariant = Color(0xFF6E6E73),
-                            outlineVariant = Color(0xFFE5E5EA)
-                        )
-                    }
-                    MaterialTheme(colorScheme = colorOsScheme) {
+                    ColorOsCouiTheme {
                         FeatureHost(
                             feature = feature,
                             requestedMac = requestedMac,
@@ -209,7 +185,7 @@ private fun FeatureHost(
     onClose: () -> Unit
 ) {
     if (feature == ColorOsFeatureActivity.FEATURE_FIND_MY) {
-        FindMyGateway(onClose = onClose)
+        ColorOsFindMyGateway(onClose = onClose)
         return
     }
 
@@ -225,7 +201,7 @@ private fun FeatureHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(if (isSystemInDarkTheme()) Color.Black else MaterialTheme.colorScheme.background),
+                .background(COUITheme.colorScheme.backgroundWithCard),
             contentAlignment = Alignment.Center
         ) {
             CircularProgressIndicator()
@@ -253,82 +229,89 @@ private fun FeatureHost(
     var subRoute by remember { mutableStateOf<String?>(null) }
     BackHandler(enabled = subRoute != null) { subRoute = null }
 
-    when (subRoute) {
-        "workout" -> {
-            ColorOsWorkoutScreen(app = app, onBack = { subRoute = null })
-            return
-        }
-        "ht_diag" -> {
-            HeadTrackingDiagnosticsScreen(
+    AnimatedContent(
+        targetState = subRoute,
+        transitionSpec = {
+            val animSpec = tween<androidx.compose.ui.unit.IntOffset>(durationMillis = 320, easing = FastOutSlowInEasing)
+            val fadeSpec = tween<Float>(durationMillis = 240, easing = FastOutSlowInEasing)
+            if (targetState != null) {
+                (slideInHorizontally(animationSpec = animSpec) { it } + fadeIn(tween(180)))
+                    .togetherWith(
+                        slideOutHorizontally(animationSpec = animSpec) { -(it * 0.25f).toInt() } + fadeOut(fadeSpec)
+                    ).apply { targetContentZIndex = 1f }
+            } else {
+                (slideInHorizontally(animationSpec = animSpec) { -(it * 0.25f).toInt() } + fadeIn(fadeSpec))
+                    .togetherWith(
+                        slideOutHorizontally(animationSpec = animSpec) { it } + fadeOut(tween(220))
+                    ).apply { targetContentZIndex = 0f }
+            }
+        },
+        label = "colorOsFeatureSubRoute"
+    ) { activeSub ->
+        when (activeSub) {
+            "workout" -> ColorOsWorkoutScreen(app = app, onBack = { subRoute = null })
+            "ht_diag" -> HeadTrackingDiagnosticsScreen(
                 viewModel = appleViewModel,
                 navigateBack = { subRoute = null }
             )
-            return
-        }
-        "ha_adj" -> {
-            HearingAidAdjustmentsScreen(
+            "ha_adj" -> ColorOsHearingAidAdjustmentsScreen(
                 viewModel = appleViewModel,
-                navigateBack = { subRoute = null }
+                onBack = { subRoute = null }
             )
-            return
-        }
-        "ha_test" -> {
-            UpdateHearingTestRoute(
+            "ha_test" -> ColorOsUpdateHearingTestScreen(
                 viewModel = appleViewModel,
-                navigateBack = { subRoute = null }
+                onBack = { subRoute = null }
             )
-            return
+            else -> when (feature) {
+                ColorOsFeatureActivity.FEATURE_EQUALIZER -> ColorOsEqualizerScreen(
+                    viewModel = appleViewModel,
+                    onBack = onClose
+                )
+                ColorOsFeatureActivity.FEATURE_HEART_RATE -> ColorOsHeartRateScreen(
+                    viewModel = appleViewModel,
+                    onBack = onClose,
+                    onOpenWorkout = { subRoute = "workout" }
+                )
+                ColorOsFeatureActivity.FEATURE_HEAD_TRACKING -> ColorOsHeadTrackingScreen(
+                    viewModel = appleViewModel,
+                    onBack = onClose,
+                    onOpenDiagnostics = { subRoute = "ht_diag" }
+                )
+                "head_tracking_3d" -> HeadTrackingScreen(
+                    viewModel = appleViewModel,
+                    navigateBack = onClose,
+                    navigateToPurchase = {},
+                    navigateToDiagnostics = { subRoute = "ht_diag" }
+                )
+                "heart_rate_full" -> HeartRateRoute(
+                    viewModel = appleViewModel,
+                    navigateBack = onClose,
+                    navigateToWorkout = { subRoute = "workout" }
+                )
+                "recordings_full" -> RecordingScreenRoute(
+                    viewModel = appleViewModel,
+                    navigateBack = onClose
+                )
+                "workout" -> ColorOsWorkoutScreen(
+                    app = app,
+                    onBack = onClose
+                )
+                ColorOsFeatureActivity.FEATURE_HEARING_AID -> ColorOsHearingAidScreen(
+                    viewModel = appleViewModel,
+                    onBack = onClose,
+                    onOpenAdjustments = { subRoute = "ha_adj" },
+                    onOpenHearingTest = { subRoute = "ha_test" }
+                )
+                ColorOsFeatureActivity.FEATURE_TRANSPARENCY -> ColorOsTransparencyScreen(
+                    device = device,
+                    onBack = onClose
+                )
+                ColorOsFeatureActivity.FEATURE_RECORDINGS -> ColorOsRecorderScreen(
+                    viewModel = appleViewModel,
+                    onBack = onClose
+                )
+                else -> onClose()
+            }
         }
-    }
-
-    when (feature) {
-        ColorOsFeatureActivity.FEATURE_EQUALIZER -> ColorOsEqualizerScreen(
-            viewModel = appleViewModel,
-            onBack = onClose
-        )
-        ColorOsFeatureActivity.FEATURE_HEART_RATE -> ColorOsHeartRateScreen(
-            viewModel = appleViewModel,
-            onBack = onClose,
-            onOpenWorkout = { subRoute = "workout" }
-        )
-        ColorOsFeatureActivity.FEATURE_HEAD_TRACKING -> ColorOsHeadTrackingScreen(
-            viewModel = appleViewModel,
-            onBack = onClose,
-            onOpenDiagnostics = { subRoute = "ht_diag" }
-        )
-        "head_tracking_3d" -> HeadTrackingScreen(
-            viewModel = appleViewModel,
-            navigateBack = onClose,
-            navigateToPurchase = {},
-            navigateToDiagnostics = { subRoute = "ht_diag" }
-        )
-        "heart_rate_full" -> HeartRateRoute(
-            viewModel = appleViewModel,
-            navigateBack = onClose,
-            navigateToWorkout = { subRoute = "workout" }
-        )
-        "recordings_full" -> RecordingScreenRoute(
-            viewModel = appleViewModel,
-            navigateBack = onClose
-        )
-        "workout" -> ColorOsWorkoutScreen(
-            app = app,
-            onBack = onClose
-        )
-        ColorOsFeatureActivity.FEATURE_HEARING_AID -> ColorOsHearingAidScreen(
-            viewModel = appleViewModel,
-            onBack = onClose,
-            onOpenAdjustments = { subRoute = "ha_adj" },
-            onOpenHearingTest = { subRoute = "ha_test" }
-        )
-        ColorOsFeatureActivity.FEATURE_TRANSPARENCY -> ColorOsTransparencyScreen(
-            device = device,
-            onBack = onClose
-        )
-        ColorOsFeatureActivity.FEATURE_RECORDINGS -> ColorOsRecorderScreen(
-            viewModel = appleViewModel,
-            onBack = onClose
-        )
-        else -> onClose()
     }
 }

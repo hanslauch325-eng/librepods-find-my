@@ -465,6 +465,7 @@ fun LoopingVideoView(
                                 false
                             }
                             setOnPreparedListener { mp ->
+                                mp.setVolume(0f, 0f)
                                 mp.start()
                             }
                             prepareAsync()

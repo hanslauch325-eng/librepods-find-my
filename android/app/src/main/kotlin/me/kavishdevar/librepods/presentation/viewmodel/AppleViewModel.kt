@@ -184,48 +184,77 @@ class AppleViewModel(
         }
     }
 
-    fun updateSettings(transform: (AppleSettings) -> AppleSettings) = device.updateSettings(transform)
+    fun updateSettings(transform: (AppleSettings) -> AppleSettings) {
+        device.updateSettings(transform)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    }
 
     fun setVirtualMic(enabled: Boolean) {
         XposedRemotePrefProvider.create().putBoolean(VirtualMicPrefs.KEY_ENABLED, enabled)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
     }
 
     fun setVirtualMicSpoofMode(enabled: Boolean) {
         XposedRemotePrefProvider.create().putBoolean(VirtualMicPrefs.KEY_SPOOF_CALL_MODE, enabled)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
     }
 
     fun sendRawPacket(packet: ByteArray) = device.sendRawPacket(packet)
-    fun setCustomEqEnabled(enabled: Boolean) = device.setCustomEqEnabled(enabled)
-    fun setCustomEq(low: Int, mid: Int, high: Int) = device.setCustomEq(low, mid, high)
+    fun setCustomEqEnabled(enabled: Boolean) {
+        device.setCustomEqEnabled(enabled)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    }
+    fun setCustomEq(low: Int, mid: Int, high: Int) {
+        device.setCustomEq(low, mid, high)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    }
     fun startHeadTracking() = device.startHeadTracking()
     fun stopHeadTracking() = device.stopHeadTracking()
     fun recenterHeadPose() {
         XposedRemotePrefProvider.create().putBoolean("apple_recenter", true)
     }
-    fun setHeadTrackingInterval(interval: Duration) = device.setHeadTrackingInterval(interval)
-    fun setHeadGesturesEnabled(enabled: Boolean) = device.setHeadGesturesEnabled(enabled)
+    fun setHeadTrackingInterval(interval: Duration) {
+        device.setHeadTrackingInterval(interval)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    }
+    fun setHeadGesturesEnabled(enabled: Boolean) {
+        device.setHeadGesturesEnabled(enabled)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    }
     fun detectHeadGestures(onGesture: (Boolean) -> Unit) = device.detectHeadGestures(onGesture)
-    fun setHeadGesturesHorizontalOffset(offset: Int) = device.setHeadGesturesHorizontalOffset(offset)
+    fun setHeadGesturesHorizontalOffset(offset: Int) {
+        device.setHeadGesturesHorizontalOffset(offset)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    }
     fun startHr() = device.startHr()
     fun stopHr() = device.stopHr()
     fun setHrRange(range: ClosedRange<Long>?) { _heartRateRange.value = range }
 
     fun setControlCommand(identifier: ControlCommandIdentifier, value: ByteArray): Boolean =
-        device.setControlCommand(identifier, value)
+        device.setControlCommand(identifier, value).also {
+            me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+        }
 
     fun setControlCommand(identifier: ControlCommandIdentifier, value: Byte): Boolean =
-        device.setControlCommand(identifier, value)
+        device.setControlCommand(identifier, value).also {
+            me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+        }
 
     fun setControlCommand(identifier: ControlCommandIdentifier, value: Int): Boolean =
-        device.setControlCommand(identifier, value)
+        device.setControlCommand(identifier, value).also {
+            me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+        }
 
     fun setControlCommand(identifier: ControlCommandIdentifier, value: Boolean): Boolean =
-        device.setControlCommand(identifier, value)
+        device.setControlCommand(identifier, value).also {
+            me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+        }
 
     fun writeATTCharacteristic(handle: ATTHandle, value: ByteArray) {
         viewModelScope.launch {
             device.writeATTCharacteristic(handle, value)
         }
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
     }
 
     fun observeATTCharacteristic(handle: ATTHandle) {
@@ -239,9 +268,18 @@ class AppleViewModel(
     fun startRecording() = device.startRecording(recordingRepository.createRecording())
     fun stopRecording() = device.stopRecording()
 
-    fun toggleListeningMode(modeBit: Int) = device.toggleListeningMode(modeBit)
+    fun toggleListeningMode(modeBit: Int) {
+        device.toggleListeningMode(modeBit)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    }
 
-    fun setLongPressAction(side: String, action: StemAction) = device.setLongPressAction(side, action)
+    fun setLongPressAction(side: String, action: StemAction) {
+        device.setLongPressAction(side, action)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    }
 
-    fun renameDevice(newName: String) = device.renameDevice(newName)
+    fun renameDevice(newName: String) {
+        device.renameDevice(newName)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    }
 }

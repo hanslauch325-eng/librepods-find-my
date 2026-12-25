@@ -216,17 +216,40 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
             }
         }.onFailure { Log.d(TAG, "AirpodsSettingViewModel hooks unavailable", it) }
 
-        // Track active AirpodsDiscoveryActivity so LibrePods can dismiss it on lid-close / in-ear.
+        // Track active AirpodsDiscoveryActivity so LibrePods can dismiss it on lid-close / in-ear
+        // and suppress duplicate or unsolicited ColorOS popups racing with LibrePods.
         runCatching {
             val discCls = host.loader.loadClass(
                 "com.heytap.mydevices.plugin.airpods.ui.AirpodsDiscoveryActivity"
             )
             val onCreate = discCls.getDeclaredMethod("onCreate", android.os.Bundle::class.java)
             host.module.hook(onCreate).intercept { chain ->
-                (chain.thisObject as? android.app.Activity)?.let {
-                    host.activeDiscoveryActivity = java.lang.ref.WeakReference(it)
+                val act = chain.thisObject as? android.app.Activity
+                val now = System.currentTimeMillis()
+                val existing = host.activeDiscoveryActivity?.get()
+                val existingAlive = existing != null && existing !== act && !existing.isFinishing && !existing.isDestroyed
+                val fromLibrePods = act?.intent?.getBooleanExtra("lp_origin", false) == true
+                val intentMac = runCatching {
+                    @Suppress("DEPRECATION")
+                    (act?.intent?.getParcelableExtra<android.bluetooth.BluetoothDevice>("bluetooth_device"))?.address
+                        ?: act?.intent?.getStringExtra("address")
+                        ?: act?.intent?.getStringExtra("device_mac")
+                }.getOrNull()
+                val suppressUnsolicited = !fromLibrePods &&
+                    host.active() != null &&
+                    (intentMac == null || host.matchesPods(intentMac))
+                val suppressDuplicate = existingAlive || (now - host.lastDiscoveryShownAt in 0L..8_000L)
+                val res = chain.proceed()
+                if (act != null) {
+                    if (suppressUnsolicited || suppressDuplicate) {
+                        Log.i(TAG, "Suppressed duplicate/unsolicited AirpodsDiscoveryActivity (lp=$fromLibrePods, dup=$suppressDuplicate, unsol=$suppressUnsolicited)")
+                        act.finish()
+                    } else {
+                        host.lastDiscoveryShownAt = now
+                        host.activeDiscoveryActivity = java.lang.ref.WeakReference(act)
+                    }
                 }
-                chain.proceed()
+                res
             }
             val onDestroy = discCls.getDeclaredMethod("onDestroy")
             host.module.hook(onDestroy).intercept { chain ->
@@ -309,27 +332,22 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
         }
         if (root.findViewWithTag<android.view.View>("librepods_prox_video") != null) return
 
-        val isNight = (context.resources.configuration.uiMode and
-            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
-        val cacheFile = java.io.File(
-            context.cacheDir,
-            if (isNight) "librepods_prox_loop_night.mp4" else "librepods_prox_loop_light.mp4"
-        )
-        if (!cacheFile.exists() || cacheFile.length() == 0L) {
-            runCatching {
-                java.util.zip.ZipFile(host.module.moduleApplicationInfo.sourceDir).use { apk ->
-                    val entry = (if (isNight) apk.getEntry("res/raw-night-v8/airpods_pro_2_prox_loop.mp4") else null)
-                        ?: apk.getEntry("res/raw/airpods_pro_2_prox_loop.mp4")
-                        ?: return
+        val cacheFile = java.io.File(context.cacheDir, "librepods_coloros_popup_v3.mp4")
+        runCatching {
+            java.util.zip.ZipFile(host.module.moduleApplicationInfo.sourceDir).use { apk ->
+                val entry = apk.getEntry("res/raw/coloros_airpods_popup_loop.mp4")
+                    ?: apk.entries().asSequence().firstOrNull { it.name.endsWith("coloros_airpods_popup_loop.mp4") }
+                    ?: apk.getEntry("res/raw/airpods_pro_2_prox_loop.mp4")
+                    ?: return
+                if (!cacheFile.exists() || cacheFile.length() == 0L || (entry.size > 0L && cacheFile.length() != entry.size)) {
                     apk.getInputStream(entry).use { input ->
                         cacheFile.outputStream().use { output -> input.copyTo(output) }
                     }
                 }
-            }.onFailure {
-                Log.w(TAG, "Could not extract LibrePods rotation video", it)
-                return
             }
+        }.onFailure {
+            Log.w(TAG, "Could not extract ColorOS popup video", it)
+            return
         }
         if (!cacheFile.exists() || cacheFile.length() == 0L) return
 
@@ -368,6 +386,7 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
                                     matrix.setScale(scaleX, scaleY, width / 2f, height / 2f)
                                     setTransform(matrix)
                                 }
+                                mp.setVolume(0f, 0f)
                                 mp.start()
                                 alpha = 1f
                                 origVideoView?.visibility = android.view.View.INVISIBLE

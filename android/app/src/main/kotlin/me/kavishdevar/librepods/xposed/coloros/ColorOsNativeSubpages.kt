@@ -33,6 +33,7 @@ internal object ColorOsNativeSubpages {
     private const val KEY_HEAD_3D = "lp_sp_head_3d_view"
     private const val KEY_RECORDER_CTRL = "lp_sp_rec_ctrl_view"
     private const val KEY_FINDMY_MAP = "lp_sp_findmy_map_view"
+    private const val KEY_FINDMY_NEARBY_RADAR = "lp_sp_findmy_nearby_radar"
     private const val TAG_SLIDER_BOX = "lp_tone_vol_slider_box"
     private const val TAG_SLIDER_VAL = "lp_tone_vol_slider_val"
     private const val TAG_CUSTOM_WIDGET = "lp_custom_coui_widget"
@@ -65,6 +66,26 @@ internal object ColorOsNativeSubpages {
     private var head3dViewRef: java.lang.ref.WeakReference<ColorOsHead3dView>? = null
     private var recorderViewRef: java.lang.ref.WeakReference<ColorOsRecorderView>? = null
     private var findMyMapViewRef: java.lang.ref.WeakReference<ColorOsFindMyMapView>? = null
+    private var nearbyRadarViewRef: java.lang.ref.WeakReference<ColorOsNearbyRadarView>? = null
+    private var nearbySelectedKey: String = "case"
+    private val nearbyTargetPrefRefs = mutableMapOf<String, java.lang.ref.WeakReference<Any>>()
+    private var nearbyDebugPrefRef: java.lang.ref.WeakReference<Any>? = null
+    private var nearbyStatusPrefRef: java.lang.ref.WeakReference<Any>? = null
+    private var nearbyShowDebug: Boolean = true
+    private var lastNearbyJson: org.json.JSONObject? = null
+    private var findMySyncNowPrefRef: java.lang.ref.WeakReference<Any>? = null
+    private var findMyAutoPrefRef: java.lang.ref.WeakReference<Any>? = null
+    private var findMyLeftBehindPrefRef: java.lang.ref.WeakReference<Any>? = null
+    private var lbSwitchPrefRef: java.lang.ref.WeakReference<Any>? = null
+    private var lbZonesCatRef: java.lang.ref.WeakReference<Any>? = null
+    private var lbZonesRefreshFn: ((String) -> Unit)? = null
+    private var lbLastZonesJson: String? = null
+    private val findMyDevPrefRefs = mutableMapOf<Int, java.lang.ref.WeakReference<Any>>()
+    private var findMySyncRequestedAt: Long = 0L
+    private var findMyInfoBeforeSync: String? = null
+    private var lastLiveAutoInfo: String = ""
+    private val cyclePrefRefs = mutableMapOf<Int, java.lang.ref.WeakReference<Any>>()
+    private var localCycleMask: Int = 0x0E
     private var findMyPinLat = 51.163375
     private var findMyPinLon = 10.447683
     private var findMyHasPin = false
@@ -110,15 +131,39 @@ internal object ColorOsNativeSubpages {
         liveReceiver = null
         liveReceiverCtx = null
         gestureTestPrefRef = null
+        findMySyncNowPrefRef = null
+        findMyAutoPrefRef = null
+        findMyLeftBehindPrefRef = null
+        lbSwitchPrefRef = null
+        lbZonesCatRef = null
+        lbZonesRefreshFn = null
+        lbLastZonesJson = null
+        findMyDevPrefRefs.clear()
+        findMySyncRequestedAt = 0L
+        findMyInfoBeforeSync = null
+        cyclePrefRefs.clear()
+        nearbyRadarViewRef?.get()?.stopPulse()
+        nearbyRadarViewRef = null
+        nearbyTargetPrefRefs.clear()
+        nearbyDebugPrefRef = null
+        nearbyStatusPrefRef = null
+        lastNearbyJson = null
         onRecordingListUpdated = null
         onRecordingLongPress = null
-        // Stop head tracking stream if it was auto-started
+        // Stop head tracking & nearby BLE scan streams if active
         runCatching {
             ctx.sendBroadcast(
                 android.content.Intent(ACTION_COLOROS_CONTROL)
                     .setPackage("me.kavishdevar.librepods")
                     .putExtra("mac", mac)
                     .putExtra("kind", "head_tracking")
+                    .putExtra("value", 0)
+            )
+            ctx.sendBroadcast(
+                android.content.Intent(ACTION_COLOROS_CONTROL)
+                    .setPackage("me.kavishdevar.librepods")
+                    .putExtra("mac", mac)
+                    .putExtra("kind", "nearby_stop")
                     .putExtra("value", 0)
             )
         }
@@ -148,6 +193,26 @@ internal object ColorOsNativeSubpages {
                         val listStr = intent.getStringExtra("list") ?: ""
                         onRecordingListUpdated?.invoke(listStr)
                     }
+                    "me.kavishdevar.librepods.COLOROS_FINDMY_UPDATED" -> {
+                        val status = intent.getStringExtra("status").orEmpty()
+                        findMySyncRequestedAt = 0L
+                        findMySyncNowPrefRef?.get()?.let { pref ->
+                            setSummary(
+                                pref,
+                                status.ifBlank {
+                                    loc("Location synchronized.", "Standort synchronisiert.")
+                                }
+                            )
+                        }
+                    }
+                    "me.kavishdevar.librepods.COLOROS_NEARBY_STATE" -> {
+                        val raw = intent.getStringExtra("json") ?: return
+                        runCatching {
+                            val obj = org.json.JSONObject(raw)
+                            lastNearbyJson = obj
+                            updateNearbyUi(obj)
+                        }
+                    }
                 }
             }
         }
@@ -155,6 +220,8 @@ internal object ColorOsNativeSubpages {
             addAction("me.kavishdevar.librepods.COLOROS_HEAD_POSE")
             addAction("me.kavishdevar.librepods.COLOROS_GESTURE_RESULT")
             addAction("me.kavishdevar.librepods.COLOROS_RECORDINGS_UPDATED")
+            addAction("me.kavishdevar.librepods.COLOROS_FINDMY_UPDATED")
+            addAction("me.kavishdevar.librepods.COLOROS_NEARBY_STATE")
         }
         runCatching {
             appCtx.registerReceiver(recv, filter, Context.RECEIVER_EXPORTED)
@@ -194,6 +261,109 @@ internal object ColorOsNativeSubpages {
         }
         recorderActive = state.isRecording
         recorderViewRef?.get()?.setRecording(state.isRecording)
+        if (cyclePrefRefs.isNotEmpty() && state.cycleMask != localCycleMask) {
+            localCycleMask = state.cycleMask
+            for ((bit, ref) in cyclePrefRefs) {
+                ref.get()?.let { setChecked(it, (state.cycleMask and bit) != 0) }
+            }
+        }
+        updateFindMyLiveUi(state)
+    }
+
+    private fun updateFindMyLiveUi(state: ColorOsPodsState) {
+        lastLiveAutoInfo = state.findMyAutoInfo
+        findMyLeftBehindPrefRef?.get()?.let { pref ->
+            val zoneCount = runCatching { org.json.JSONArray(state.leftBehindSafeZonesJson).length() }.getOrDefault(0)
+            val statusTxt = state.leftBehindStatus.ifBlank { if (state.leftBehindEnabled) "On" else "Off" }
+            val summary = if (state.leftBehindEnabled && zoneCount > 0) {
+                "$statusTxt • $zoneCount Safe ${if (zoneCount == 1) "Zone" else "Zones"}"
+            } else {
+                statusTxt
+            }
+            setSummary(pref, summary)
+        }
+        lbSwitchPrefRef?.get()?.let { pref ->
+            setSummary(
+                pref,
+                state.leftBehindStatus.takeIf { it.isNotBlank() && state.leftBehindEnabled }
+                    ?: "Alert when you leave your Charging Case or AirPods behind."
+            )
+        }
+        if (lbZonesRefreshFn != null && state.leftBehindSafeZonesJson != lbLastZonesJson) {
+            lbLastZonesJson = state.leftBehindSafeZonesJson
+            lbZonesRefreshFn?.invoke(state.leftBehindSafeZonesJson)
+        }
+        if (findMyAutoPrefRef?.get() == null && findMyMapViewRef?.get() == null && findMySyncNowPrefRef?.get() == null) return
+        if (findMySyncRequestedAt > 0L) {
+            val infoChanged = state.findMyAutoInfo.isNotBlank() && state.findMyAutoInfo != findMyInfoBeforeSync
+            val timedOut = System.currentTimeMillis() - findMySyncRequestedAt > 25_000L
+            if (infoChanged || timedOut) {
+                findMySyncRequestedAt = 0L
+                findMySyncNowPrefRef?.get()?.let { pref ->
+                    setSummary(
+                        pref,
+                        state.findMyAutoInfo.takeIf { it.isNotBlank() }
+                            ?: loc("Location synchronized.", "Standort synchronisiert.")
+                    )
+                }
+            }
+        }
+        findMyAutoPrefRef?.get()?.let { pref ->
+            val info = state.findMyAutoInfo.takeIf { it.isNotBlank() }
+            setSummary(
+                pref,
+                info?.let { loc("Updates every 15 min • $it", "Aktualisiert alle 15 Min. • $it") }
+                    ?: loc("Updates every 15 minutes in background.", "Aktualisiert alle 15 Minuten im Hintergrund.")
+            )
+        }
+        if (state.findMyItemsJson.isNotBlank()) {
+            runCatching {
+                val arr = org.json.JSONArray(state.findMyItemsJson)
+                data class FmEntry(val label: String, val lat: Double?, val lon: Double?, val ts: Long, val src: String)
+                val parsed = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    FmEntry(
+                        o.optString("label"),
+                        if (o.has("lat")) o.optDouble("lat") else null,
+                        if (o.has("lon")) o.optDouble("lon") else null,
+                        o.optLong("ts", 0L),
+                        o.optString("src", "iCloud")
+                    )
+                }
+                fun findEntry(vararg needles: String) = parsed.firstOrNull { e ->
+                    val low = e.label.lowercase(Locale.ROOT)
+                    needles.any { low.contains(it) }
+                }
+                val entries = listOf(
+                    findEntry("case", "ladecase", "etui") ?: parsed.getOrNull(0),
+                    findEntry("left", "links", "linker") ?: parsed.getOrNull(1),
+                    findEntry("right", "rechts", "rechter") ?: parsed.getOrNull(2)
+                )
+                val firstWithCoords = entries.firstOrNull { it?.lat != null && it.lon != null }
+                if (firstWithCoords?.lat != null && firstWithCoords.lon != null) {
+                    findMyPinLat = firstWithCoords.lat
+                    findMyPinLon = firstWithCoords.lon
+                    findMyHasPin = true
+                    findMyMapViewRef?.get()?.setLocation(firstWithCoords.lat, firstWithCoords.lon, true)
+                }
+                entries.forEachIndexed { idx, entry ->
+                    val pref = findMyDevPrefRefs[idx]?.get() ?: return@forEachIndexed
+                    val summary = if (entry?.lat != null && entry.lon != null) {
+                        val ageMin = ((System.currentTimeMillis() - entry.ts) / 60_000L).coerceAtLeast(0L)
+                        val ageTxt = when {
+                            ageMin < 1L -> loc("Just now", "Gerade eben")
+                            ageMin < 60L -> loc("${ageMin}m ago", "vor ${ageMin} Min.")
+                            else -> loc("${ageMin / 60}h ago", "vor ${ageMin / 60} Std.")
+                        }
+                        val srcTag = if (entry.src.isNotBlank()) " · ${entry.src}" else ""
+                        "$ageTxt$srcTag • ${String.format(Locale.US, "%.4f, %.4f", entry.lat, entry.lon)}"
+                    } else {
+                        loc("No location available yet", "Noch kein Standort verfügbar")
+                    }
+                    setSummary(pref, summary)
+                }
+            }
+        }
     }
     private var hostClassLoader: ClassLoader? = null
 
@@ -274,7 +444,7 @@ internal object ColorOsNativeSubpages {
             itemView.setOnLongClickListener(null)
         }
 
-        if (key == KEY_EQ_CURVE || key == KEY_HR_CHART || key == KEY_WORKOUT_ZONES || key == KEY_HEAD_3D || key == KEY_RECORDER_CTRL || key == KEY_FINDMY_MAP) {
+        if (key == KEY_EQ_CURVE || key == KEY_HR_CHART || key == KEY_WORKOUT_ZONES || key == KEY_HEAD_3D || key == KEY_RECORDER_CTRL || key == KEY_FINDMY_MAP || key == KEY_FINDMY_NEARBY_RADAR) {
             (existingBox?.parent as? ViewGroup)?.removeView(existingBox)
             (existingVal?.parent as? ViewGroup)?.removeView(existingVal)
             widgetFrame?.visibility = View.GONE
@@ -351,6 +521,12 @@ internal object ColorOsNativeSubpages {
                         ?: attachWidget(240f) { ColorOsFindMyMapView(ctx) } as ColorOsFindMyMapView
                     map.setLocation(findMyPinLat, findMyPinLon, findMyHasPin)
                     findMyMapViewRef = java.lang.ref.WeakReference(map)
+                }
+                KEY_FINDMY_NEARBY_RADAR -> {
+                    val radar = (existingCustom as? ColorOsNearbyRadarView)
+                        ?: attachWidget(245f) { ColorOsNearbyRadarView(ctx) } as ColorOsNearbyRadarView
+                    nearbyRadarViewRef = java.lang.ref.WeakReference(radar)
+                    lastNearbyJson?.let { updateNearbyUi(it) }
                 }
             }
             return
@@ -1783,6 +1959,8 @@ internal object ColorOsNativeSubpages {
         "recordings" -> loc("Recorder", "Aufnahme")
         "transparency" -> loc("Customize Transparency", "Transparenz anpassen")
         "find_my" -> loc("Find My", "Wo ist?")
+        "find_my_nearby" -> "Find Nearby"
+        "find_my_left_behind" -> "Notify When Left Behind"
         "version_info" -> loc("About & Version", "Info & Version")
         else -> "AirPods"
     }
@@ -1927,12 +2105,41 @@ internal object ColorOsNativeSubpages {
                 ) { onControl("right_lp", it) }
 
                 val mask = live?.cycleMask ?: 0x0E
+                localCycleMask = mask
+                cyclePrefRefs.clear()
                 val cycleCat = makeCat("lp_sp_cycle", 30, loc("Noise Control Cycle", "Zyklus-Modi"))
-                addSwitch(cycleCat, "lp_sp_c_anc", 1, loc("Noise Cancellation", "Geräuschunterdrückung"), null, (mask and 0x02) != 0, l2capConnected, "cycle_anc")
-                addSwitch(cycleCat, "lp_sp_c_adp", 2, loc("Adaptive", "Adaptiv"), null, (mask and 0x08) != 0, l2capConnected, "cycle_adp")
-                addSwitch(cycleCat, "lp_sp_c_trp", 3, loc("Transparency", "Transparenz"), null, (mask and 0x04) != 0, l2capConnected, "cycle_trp")
+                fun addCycleSwitch(key: String, order: Int, title: String, bit: Int, kind: String) {
+                    val p = newPref(switchCls).apply {
+                        setKey(this, key)
+                        setTitle(this, title)
+                        setPersistent(this, false)
+                        setIconSpaceReserved(this, false)
+                        setChecked(this, (localCycleMask and bit) != 0)
+                        setEnabled(this, l2capConnected)
+                        setOrder(this, order)
+                        setOnChange(this, cl) { v ->
+                            if (!v) {
+                                val next = localCycleMask and bit.inv()
+                                if (Integer.bitCount(next and 0x0F) < 2) {
+                                    // AirPods require at least 2 listening modes in the cycle
+                                    return@setOnChange false
+                                }
+                                localCycleMask = next
+                            } else {
+                                localCycleMask = localCycleMask or bit
+                            }
+                            onControl(kind, if (v) 1 else 0)
+                            true
+                        }
+                    }
+                    addPref(cl, cycleCat, p)
+                    cyclePrefRefs[bit] = java.lang.ref.WeakReference(p)
+                }
+                addCycleSwitch("lp_sp_c_anc", 1, loc("Noise Cancellation", "Geräuschunterdrückung"), 0x02, "cycle_anc")
+                addCycleSwitch("lp_sp_c_adp", 2, loc("Adaptive", "Adaptiv"), 0x08, "cycle_adp")
+                addCycleSwitch("lp_sp_c_trp", 3, loc("Transparency", "Transparenz"), 0x04, "cycle_trp")
                 if (live?.allowOffMode == true) {
-                    addSwitch(cycleCat, "lp_sp_c_off", 4, loc("Off", "Aus"), null, (mask and 0x01) != 0, l2capConnected, "cycle_off")
+                    addCycleSwitch("lp_sp_c_off", 4, loc("Off", "Aus"), 0x01, "cycle_off")
                 }
             }
             "call_control" -> {
@@ -2543,6 +2750,8 @@ internal object ColorOsNativeSubpages {
                 )
             }
             "find_my" -> {
+                registerLiveSubpageReceiver(ctx)
+                lastLiveAutoInfo = live?.findMyAutoInfo.orEmpty()
                 val signedIn = live?.findMySignedIn == true
                 if (!signedIn) {
                     val loginCat = makeCat("lp_sp_fm_login", 10, loc("Find My", "Wo ist?"))
@@ -2557,7 +2766,7 @@ internal object ColorOsNativeSubpages {
                     }
                     addPref(cl, loginCat, signInPref)
                 } else {
-                    data class FmEntry(val label: String, val lat: Double?, val lon: Double?, val ts: Long?)
+                    data class FmEntry(val label: String, val lat: Double?, val lon: Double?, val ts: Long?, val src: String)
                     val parsed = mutableListOf<FmEntry>()
                     runCatching {
                         val arr = org.json.JSONArray(live?.findMyItemsJson.orEmpty())
@@ -2568,7 +2777,8 @@ internal object ColorOsNativeSubpages {
                                     label = o.optString("label", ""),
                                     lat = if (o.has("lat")) o.optDouble("lat") else null,
                                     lon = if (o.has("lon")) o.optDouble("lon") else null,
-                                    ts = if (o.has("ts")) o.optLong("ts") else null
+                                    ts = if (o.has("ts")) o.optLong("ts") else null,
+                                    src = o.optString("src", "iCloud")
                                 )
                             )
                         }
@@ -2609,7 +2819,8 @@ internal object ColorOsNativeSubpages {
                                 ageMin < 60L -> loc("${ageMin}m ago", "vor ${ageMin} Min.")
                                 else -> loc("${ageMin / 60}h ago", "vor ${ageMin / 60} Std.")
                             }
-                            "$ageTxt • ${String.format(Locale.US, "%.4f, %.4f", entry.lat, entry.lon)}"
+                            val srcTag = if (entry.src.isNotBlank()) " · ${entry.src}" else ""
+                            "$ageTxt$srcTag • ${String.format(Locale.US, "%.4f, %.4f", entry.lat, entry.lon)}"
                         } else {
                             loc("No location available yet", "Noch kein Standort verfügbar")
                         }
@@ -2637,7 +2848,48 @@ internal object ColorOsNativeSubpages {
                             }
                         }
                         addPref(cl, devCat, p)
+                        findMyDevPrefRefs[idx] = java.lang.ref.WeakReference(p)
                     }
+
+                    // 2b. Native BLE Nearby Finding & Notify When Left Behind entries
+                    val nearbyCat = makeCat("lp_sp_fm_nearby_cat", 25, "Nearby & Alerts")
+                    val nearbyPref = newPref(prefCls).apply {
+                        setKey(this, "lp_sp_fm_nearby")
+                        setTitle(this, "Find Nearby")
+                        setSummary(this, "Locate Charging Case, Left & Right AirPod via Bluetooth signal")
+                        setPersistent(this, false)
+                        setIconSpaceReserved(this, false)
+                        setOrder(this, 1)
+                        setOnClick(this, cl) {
+                            nearbySelectedKey = "case"
+                            onOpenSubpage("find_my_nearby")
+                        }
+                    }
+                    addPref(cl, nearbyCat, nearbyPref)
+
+                    val lbZoneCount = runCatching {
+                        org.json.JSONArray(live?.leftBehindSafeZonesJson.orEmpty()).length()
+                    }.getOrDefault(0)
+                    val lbStatus = live?.leftBehindStatus?.takeIf { it.isNotBlank() }
+                        ?: if (live?.leftBehindEnabled == true) "On" else "Off"
+                    val lbSummary = if (live?.leftBehindEnabled == true && lbZoneCount > 0) {
+                        "$lbStatus • $lbZoneCount Safe ${if (lbZoneCount == 1) "Zone" else "Zones"}"
+                    } else {
+                        lbStatus
+                    }
+                    val leftBehindPref = newPref(prefCls).apply {
+                        setKey(this, "lp_sp_fm_left_behind")
+                        setTitle(this, "Notify When Left Behind")
+                        setSummary(this, lbSummary)
+                        setPersistent(this, false)
+                        setIconSpaceReserved(this, false)
+                        setOrder(this, 2)
+                        setOnClick(this, cl) {
+                            onOpenSubpage("find_my_left_behind")
+                        }
+                    }
+                    addPref(cl, nearbyCat, leftBehindPref)
+                    findMyLeftBehindPrefRef = java.lang.ref.WeakReference(leftBehindPref)
 
                     // 3. Synchronization: button for Sync Now + switch for Auto Sync every 15 min
                     val syncCat = makeCat("lp_sp_fm_sync", 30, loc("Synchronization", "Synchronisierung"))
@@ -2649,12 +2901,15 @@ internal object ColorOsNativeSubpages {
                         setIconSpaceReserved(this, false)
                         setOrder(this, 1)
                         setOnClick(this, cl) {
+                            findMySyncRequestedAt = System.currentTimeMillis()
+                            findMyInfoBeforeSync = lastLiveAutoInfo
                             setSummary(this, loc("Synchronizing…", "Synchronisiere…"))
                             onControl("findmy_sync_now", 1)
                         }
                     }
+                    findMySyncNowPrefRef = java.lang.ref.WeakReference(syncNowPref)
                     addPref(cl, syncCat, syncNowPref)
-                    addSwitch(
+                    val autoPref = addSwitch(
                         syncCat, "lp_sp_fm_auto", 2,
                         loc("Synchronize automatically", "Automatisch synchronisieren"),
                         live?.findMyAutoInfo?.takeIf { it.isNotBlank() }?.let {
@@ -2662,7 +2917,343 @@ internal object ColorOsNativeSubpages {
                         } ?: loc("Updates every 15 minutes in background.", "Aktualisiert alle 15 Minuten im Hintergrund."),
                         live?.findMyAutoSync == true, true, "findmy_auto_sync"
                     )
+                    findMyAutoPrefRef = java.lang.ref.WeakReference(autoPref)
                 }
+            }
+            "find_my_nearby" -> {
+                registerLiveSubpageReceiver(ctx)
+                nearbyTargetPrefRefs.clear()
+                onControl("nearby_start", 1)
+
+                // 1. Live ColorOS 17 Radar card (dBm readout, no percentages)
+                val radarCat = makeCat("lp_sp_nb_radar_cat", 10)
+                val radarPref = newPref(prefCls).apply {
+                    setKey(this, KEY_FINDMY_NEARBY_RADAR)
+                    setTitle(this, "Signal Radar")
+                    setPersistent(this, false)
+                    setIconSpaceReserved(this, false)
+                    setSelectable(this, false)
+                    setOrder(this, 1)
+                }
+                addPref(cl, radarCat, radarPref)
+
+                val statusPref = newPref(prefCls).apply {
+                    setKey(this, "lp_sp_nb_status")
+                    setTitle(this, "Scanner Status")
+                    setSummary(this, "Starting BLE scan…")
+                    setPersistent(this, false)
+                    setIconSpaceReserved(this, false)
+                    setSelectable(this, false)
+                    setOrder(this, 2)
+                }
+                nearbyStatusPrefRef = java.lang.ref.WeakReference(statusPref)
+                addPref(cl, radarCat, statusPref)
+
+                // 2. Charging Case, Left AirPod, Right AirPod selector cards
+                val devCat = makeCat("lp_sp_nb_devs", 20, "Device Components")
+                val items = listOf(
+                    Triple("case", "Charging Case", "case"),
+                    Triple("left", "Left AirPod", "left"),
+                    Triple("right", "Right AirPod", "right")
+                )
+                items.forEachIndexed { idx, (keyId, title, iconKind) ->
+                    val p = newPref(prefCls).apply {
+                        setKey(this, "lp_sp_nb_dev_$keyId")
+                        setTitle(this, if (nearbySelectedKey == keyId) "● $title" else title)
+                        setSummary(this, "Waiting for BLE signal…")
+                        setPersistent(this, false)
+                        loadAirPodsIcon(ctx, iconKind)?.let { dr ->
+                            setIcon(this, dr)
+                            setIconSpaceReserved(this, true)
+                        } ?: setIconSpaceReserved(this, false)
+                        setOrder(this, idx + 1)
+                        setOnClick(this, cl) {
+                            nearbySelectedKey = keyId
+                            lastNearbyJson?.let { updateNearbyUi(it) }
+                        }
+                    }
+                    addPref(cl, devCat, p)
+                    nearbyTargetPrefRefs[keyId] = java.lang.ref.WeakReference(p)
+                }
+            }
+            "find_my_left_behind" -> {
+                registerLiveSubpageReceiver(ctx)
+                val mac = live?.macAddress.orEmpty()
+
+                val mainCat = makeCat("lp_sp_lb_main", 10, "Notify When Left Behind")
+                val lbSwitch = addSwitch(
+                    mainCat, "lp_sp_lb_enable", 1,
+                    "Notify When Left Behind",
+                    live?.leftBehindStatus?.takeIf { it.isNotBlank() && live.leftBehindEnabled }
+                        ?: "Alert when you leave your Charging Case or AirPods behind.",
+                    live?.leftBehindEnabled == true, true, "leftbehind_enabled"
+                )
+                lbSwitchPrefRef = java.lang.ref.WeakReference(lbSwitch)
+
+                val initialRadius = (live?.leftBehindRadiusMeters ?: 135).coerceIn(120, 150)
+                sliderConfigs["lp_sp_lb_radius"] = PillSliderConfig(
+                    value = initialRadius,
+                    min = 120,
+                    max = 150,
+                    snap = 135,
+                    ticks = intArrayOf(120, 135, 150),
+                    minLabel = "120 m",
+                    maxLabel = "150 m",
+                    formatValue = { "$it m" },
+                    enabled = true,
+                    onCommit = { v -> onControl("leftbehind_radius", v) }
+                )
+                val radPref = newPref(prefCls).apply {
+                    setKey(this, "lp_sp_lb_radius")
+                    setTitle(this, "Alert Distance")
+                    setPersistent(this, false)
+                    setIconSpaceReserved(this, false)
+                    setSelectable(this, false)
+                    setEnabled(this, true)
+                    setOrder(this, 2)
+                }
+                addPref(cl, mainCat, radPref)
+
+                val zonesCat = makeCat("lp_sp_lb_zones", 20, "Safe Zones")
+                lbZonesCatRef = java.lang.ref.WeakReference(zonesCat)
+                val dynamicZonePrefs = mutableListOf<Any>()
+
+                fun sendZoneBroadcast(kind: String, value: Int, zoneId: String? = null, name: String? = null, wifi: Int? = null) {
+                    runCatching {
+                        val intent = android.content.Intent(ACTION_COLOROS_CONTROL)
+                            .setPackage("me.kavishdevar.librepods")
+                            .putExtra("mac", mac)
+                            .putExtra("kind", kind)
+                            .putExtra("value", value)
+                        if (zoneId != null) intent.putExtra("zone_id", zoneId)
+                        if (name != null) intent.putExtra("name", name)
+                        if (wifi != null) intent.putExtra("wifi", wifi)
+                        ctx.sendBroadcast(intent)
+                    }
+                }
+
+                val addZonePref = newPref(prefCls).apply {
+                    setKey(this, "lp_sp_lb_add_zone")
+                    setTitle(this, "Add current location")
+                    setSummary(this, "Suppress left-behind alerts at this place or Wi-Fi network")
+                    setPersistent(this, false)
+                    setIconSpaceReserved(this, false)
+                    setOrder(this, 1)
+                    setOnClick(this, cl) {
+                        val density = ctx.resources.displayMetrics.density
+                        val pad = (20 * density).toInt()
+                        val container = android.widget.LinearLayout(ctx).apply {
+                            orientation = android.widget.LinearLayout.VERTICAL
+                            setPadding(pad, (12 * density).toInt(), pad, 0)
+                        }
+                        val nameInput = android.widget.EditText(ctx).apply {
+                            setText("Home")
+                            hint = "Safe Zone name"
+                            setSingleLine(true)
+                        }
+                        val radiusLabel = android.widget.TextView(ctx).apply {
+                            text = "Radius: 150 m"
+                            setPadding(0, (12 * density).toInt(), 0, (4 * density).toInt())
+                        }
+                        var pickedRadius = 150
+                        val seek = android.widget.SeekBar(ctx).apply {
+                            max = 9 // 50..500 in 50m steps
+                            progress = 2 // 150m
+                            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                                override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                                    pickedRadius = 50 + p * 50
+                                    radiusLabel.text = "Radius: $pickedRadius m"
+                                }
+                                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+                            })
+                        }
+                        val wifiCheck = android.widget.CheckBox(ctx).apply {
+                            text = "Include current Wi-Fi"
+                            isChecked = true
+                        }
+                        container.addView(nameInput)
+                        container.addView(radiusLabel)
+                        container.addView(seek)
+                        container.addView(wifiCheck)
+                        fun showNativeCouiDialog(
+                            title: String,
+                            view: View,
+                            positiveLabel: String,
+                            onPositive: () -> Unit,
+                            neutralLabel: String? = null,
+                            onNeutral: (() -> Unit)? = null
+                        ) {
+                            val built = runCatching {
+                                val couiBuilderCls = cl.loadClass("com.coui.appcompat.dialog.COUIAlertDialogBuilder")
+                                val b = couiBuilderCls.getConstructor(Context::class.java).newInstance(ctx)
+                                couiBuilderCls.getMethod("setTitle", CharSequence::class.java).invoke(b, title)
+                                couiBuilderCls.getMethod("setView", View::class.java).invoke(b, view)
+                                couiBuilderCls.getMethod(
+                                    "setNegativeButton",
+                                    Int::class.javaPrimitiveType,
+                                    android.content.DialogInterface.OnClickListener::class.java
+                                ).invoke(b, android.R.string.cancel, null)
+                                couiBuilderCls.getMethod(
+                                    "setPositiveButton",
+                                    CharSequence::class.java,
+                                    android.content.DialogInterface.OnClickListener::class.java
+                                ).invoke(b, positiveLabel, android.content.DialogInterface.OnClickListener { _, _ -> onPositive() })
+                                if (neutralLabel != null && onNeutral != null) {
+                                    couiBuilderCls.getMethod(
+                                        "setNeutralButton",
+                                        CharSequence::class.java,
+                                        android.content.DialogInterface.OnClickListener::class.java
+                                    ).invoke(b, neutralLabel, android.content.DialogInterface.OnClickListener { _, _ -> onNeutral() })
+                                }
+                                couiBuilderCls.getMethod("show").invoke(b)
+                            }.isSuccess
+                            if (!built) {
+                                android.app.AlertDialog.Builder(ctx)
+                                    .setTitle(title)
+                                    .setView(view)
+                                    .setNegativeButton(android.R.string.cancel, null)
+                                    .setPositiveButton(positiveLabel) { _, _ -> onPositive() }
+                                    .apply {
+                                        if (neutralLabel != null && onNeutral != null) {
+                                            setNeutralButton(neutralLabel) { _, _ -> onNeutral() }
+                                        }
+                                    }
+                                    .show()
+                            }
+                        }
+                        showNativeCouiDialog(
+                            title = "Add Safe Zone",
+                            view = container,
+                            positiveLabel = "Save",
+                            onPositive = {
+                                val nm = nameInput.text?.toString()?.trim().orEmpty().ifBlank { "Safe Zone" }
+                                sendZoneBroadcast(
+                                    kind = "leftbehind_add_safe_zone",
+                                    value = pickedRadius,
+                                    name = nm,
+                                    wifi = if (wifiCheck.isChecked) 1 else 0
+                                )
+                            }
+                        )
+                    }
+                }
+                addPref(cl, zonesCat, addZonePref)
+
+                fun populateZoneRows(zonesJson: String) {
+                    val cat = lbZonesCatRef?.get() ?: return
+                    val remMethod = findMethod(cat.javaClass, "removePreference", cl.loadClass("androidx.preference.Preference"))
+                    dynamicZonePrefs.forEach { old -> runCatching { remMethod?.invoke(cat, old) } }
+                    dynamicZonePrefs.clear()
+
+                    val arr = runCatching { org.json.JSONArray(zonesJson) }.getOrNull()
+                    if (arr == null || arr.length() == 0) {
+                        val emptyPref = newPref(prefCls).apply {
+                            setKey(this, "lp_sp_lb_zone_empty")
+                            setTitle(this, "No Safe Zones")
+                            setSummary(this, "Add places like Home or Work to avoid alerts there.")
+                            setPersistent(this, false)
+                            setIconSpaceReserved(this, false)
+                            setSelectable(this, false)
+                            setOrder(this, 10)
+                        }
+                        addPref(cl, cat, emptyPref)
+                        dynamicZonePrefs.add(emptyPref)
+                        return
+                    }
+
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = o.optString("id")
+                        val name = o.optString("name", "Safe Zone")
+                        val radius = o.optInt("radius", 150)
+                        val wifi = o.optString("wifi", "")
+                        val summary = buildString {
+                            append("$radius m radius")
+                            if (wifi.isNotBlank()) append(" • Wi-Fi: $wifi")
+                        }
+                        val zPref = newPref(prefCls).apply {
+                            setKey(this, "lp_sp_lb_zone_$i")
+                            setTitle(this, name)
+                            setSummary(this, summary)
+                            setPersistent(this, false)
+                            setIconSpaceReserved(this, false)
+                            setOrder(this, 10 + i)
+                            setOnClick(this, cl) {
+                                val density = ctx.resources.displayMetrics.density
+                                val pad = (20 * density).toInt()
+                                val container = android.widget.LinearLayout(ctx).apply {
+                                    orientation = android.widget.LinearLayout.VERTICAL
+                                    setPadding(pad, (12 * density).toInt(), pad, 0)
+                                }
+                                var editedRadius = radius.coerceIn(50, 500)
+                                val radLbl = android.widget.TextView(ctx).apply {
+                                    text = "Radius: $editedRadius m"
+                                }
+                                val seek = android.widget.SeekBar(ctx).apply {
+                                    max = 9
+                                    progress = ((editedRadius - 50) / 50).coerceIn(0, 9)
+                                    setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                                        override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                                            editedRadius = 50 + p * 50
+                                            radLbl.text = "Radius: $editedRadius m"
+                                        }
+                                        override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                                        override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+                                    })
+                                }
+                                container.addView(radLbl)
+                                container.addView(seek)
+                                val couiBuilt = runCatching {
+                                    val couiBuilderCls = cl.loadClass("com.coui.appcompat.dialog.COUIAlertDialogBuilder")
+                                    val b = couiBuilderCls.getConstructor(Context::class.java).newInstance(ctx)
+                                    couiBuilderCls.getMethod("setTitle", CharSequence::class.java).invoke(b, name)
+                                    couiBuilderCls.getMethod("setView", View::class.java).invoke(b, container)
+                                    couiBuilderCls.getMethod(
+                                        "setNeutralButton",
+                                        CharSequence::class.java,
+                                        android.content.DialogInterface.OnClickListener::class.java
+                                    ).invoke(b, "Remove", android.content.DialogInterface.OnClickListener { _, _ ->
+                                        sendZoneBroadcast("leftbehind_delete_safe_zone", 0, zoneId = id)
+                                    })
+                                    couiBuilderCls.getMethod(
+                                        "setNegativeButton",
+                                        Int::class.javaPrimitiveType,
+                                        android.content.DialogInterface.OnClickListener::class.java
+                                    ).invoke(b, android.R.string.cancel, null)
+                                    couiBuilderCls.getMethod(
+                                        "setPositiveButton",
+                                        CharSequence::class.java,
+                                        android.content.DialogInterface.OnClickListener::class.java
+                                    ).invoke(b, "Save", android.content.DialogInterface.OnClickListener { _, _ ->
+                                        sendZoneBroadcast("leftbehind_update_safe_zone", editedRadius, zoneId = id)
+                                    })
+                                    couiBuilderCls.getMethod("show").invoke(b)
+                                }.isSuccess
+                                if (!couiBuilt) {
+                                    android.app.AlertDialog.Builder(ctx)
+                                        .setTitle(name)
+                                        .setView(container)
+                                        .setNeutralButton("Remove") { _, _ ->
+                                            sendZoneBroadcast("leftbehind_delete_safe_zone", 0, zoneId = id)
+                                        }
+                                        .setNegativeButton(android.R.string.cancel, null)
+                                        .setPositiveButton("Save") { _, _ ->
+                                            sendZoneBroadcast("leftbehind_update_safe_zone", editedRadius, zoneId = id)
+                                        }
+                                        .show()
+                                }
+                            }
+                        }
+                        addPref(cl, cat, zPref)
+                        dynamicZonePrefs.add(zPref)
+                    }
+                }
+
+                val initialZones = live?.leftBehindSafeZonesJson.orEmpty()
+                lbLastZonesJson = initialZones
+                lbZonesRefreshFn = ::populateZoneRows
+                populateZoneRows(initialZones)
             }
             "hearing_protection" -> {
                 val cat = makeCat("lp_sp_hp", 10)
@@ -2803,6 +3394,276 @@ internal object ColorOsNativeSubpages {
             }
             setter.invoke(pref, proxy)
         }.onFailure { Log.w(TAG, "setOnChange failed", it) }
+    }
+
+    private fun setVisible(pref: Any, visible: Boolean) {
+        val m = findMethod(pref.javaClass, "setVisible", java.lang.Boolean.TYPE)
+            ?: findMethod(pref.javaClass, "P0", java.lang.Boolean.TYPE)
+        m?.invoke(pref, visible)
+    }
+
+    private fun updateNearbyUi(root: org.json.JSONObject) {
+        val scanning = root.optBoolean("scanning", false)
+        val btOn = root.optBoolean("btOn", true)
+        val hasPerm = root.optBoolean("hasPerm", true)
+        val hasKeys = root.optBoolean("hasKeys", false)
+        val macCount = root.optInt("macCount", 0)
+        val err = root.optString("err", "")
+        val records = root.optString("records", "")
+        val unmatched = root.optString("unmatched", "")
+        val devName = root.optString("devName", "").ifBlank { "no device" }
+        val devConn = root.optBoolean("devConn", false)
+        val targets = root.optJSONObject("targets")
+
+        nearbyStatusPrefRef?.get()?.let { sp ->
+            val msg = when {
+                !btOn -> "Bluetooth is off. Turn on Bluetooth to search nearby."
+                !hasPerm -> "Bluetooth scan permission missing in LibrePods."
+                err.isNotBlank() -> err
+                !hasKeys -> "No BeaconStore keys imported yet · scanning fallback"
+                scanning -> "BLE scan active · $macCount target MACs"
+                else -> "Scan paused"
+            }
+            setSummary(sp, msg)
+        }
+
+        val labels = mapOf(
+            "case" to "Charging Case",
+            "left" to "Left AirPod",
+            "right" to "Right AirPod"
+        )
+        for ((keyId, baseTitle) in labels) {
+            val t = targets?.optJSONObject(keyId)
+            val pref = nearbyTargetPrefRefs[keyId]?.get() ?: continue
+            val selected = nearbySelectedKey == keyId
+            val out = t?.optBoolean("out", false) == true
+            val titlePrefix = if (selected) "● " else ""
+            val titleSuffix = if (out) "  [Out of case]" else ""
+            setTitle(pref, "$titlePrefix$baseTitle$titleSuffix")
+
+            val level = t?.optDouble("level", 0.0)?.toFloat() ?: 0f
+            val hasSmooth = t != null && t.has("smooth")
+            val smooth = if (hasSmooth) t!!.optDouble("smooth").toFloat() else null
+            val proxLabel = t?.optString("proxLabel", "No signal") ?: "No signal"
+            val hasAge = t != null && t.has("age")
+            val ageSec = if (hasAge) t!!.optLong("age") / 1000f else null
+            val hasKey = t?.optBoolean("hasKey", false) == true
+
+            val summary = if (level > 0f && smooth != null) {
+                val ageTxt = ageSec?.let { String.format(Locale.US, " · %.1fs ago", it) } ?: ""
+                String.format(Locale.US, "%.0f dBm · %s%s", smooth, proxLabel, ageTxt)
+            } else if (hasAge && ageSec != null) {
+                "$proxLabel · ${String.format(Locale.US, "%.0fs ago", ageSec)}"
+            } else {
+                if (hasKey) "$proxLabel · Key ready" else "$proxLabel · No key"
+            }
+            setSummary(pref, summary)
+        }
+
+        val focused = targets?.optJSONObject(nearbySelectedKey)
+        nearbyRadarViewRef?.get()?.updateState(
+            targetTitle = labels[nearbySelectedKey] ?: "Charging Case",
+            proximityCode = focused?.optString("prox", "NO_SIGNAL") ?: "NO_SIGNAL",
+            proximityLabel = focused?.optString("proxLabel", "No signal") ?: "No signal",
+            signalLevel = focused?.optDouble("level", 0.0)?.toFloat() ?: 0f,
+            smoothedRssi = if (focused != null && focused.has("smooth")) focused.optDouble("smooth").toFloat() else null,
+            isStale = focused?.optBoolean("stale", false) == true,
+            isOutOfCase = focused?.optBoolean("out", false) == true,
+            isScanning = scanning
+        )
+
+        nearbyDebugPrefRef?.get()?.let { dp ->
+            val src = focused?.optString("src", "None") ?: "None"
+            val mac = focused?.optString("mac", "").orEmpty().ifBlank { "–" }
+            val ratchet = focused?.optString("ratchet", "").orEmpty().ifBlank { "–" }
+            val rawStr = if (focused != null && focused.has("raw")) "${focused.optInt("raw")} dBm" else "–"
+            val smStr = if (focused != null && focused.has("smooth")) {
+                String.format(Locale.US, "%.1f dBm", focused.optDouble("smooth"))
+            } else "–"
+            val ageStr = if (focused != null && focused.has("age")) {
+                String.format(Locale.US, "%.1fs (%d pkts)", focused.optLong("age") / 1000f, focused.optInt("pkts", 0))
+            } else "none"
+            val lines = buildString {
+                append("Source: ").append(src).append('\n')
+                append("MAC: ").append(mac).append('\n')
+                append("Ratchet: ").append(ratchet).append('\n')
+                append("RSSI (Raw / Smooth): ").append(rawStr).append(" / ").append(smStr).append('\n')
+                append("Last packet: ").append(ageStr).append('\n')
+                append("Device: ").append(devName).append(if (devConn) " (connected)" else " (disconnected)")
+                if (records.isNotBlank()) append("\nRecords: ").append(records)
+                if (unmatched.isNotBlank()) append("\nUnmatched 0xFCB2: ").append(unmatched)
+            }
+            setSummary(dp, lines)
+        }
+    }
+
+    /**
+     * Native ColorOS 17 BLE Nearby Radar View embedded inside a COUI Preference card.
+     * Displays live smoothed dBm (no percentages), concentric pulse waves, arc gauge, and proximity label.
+     */
+    private class ColorOsNearbyRadarView(context: Context) : View(context) {
+        private var targetTitle = "Charging Case"
+        private var proximityCode = "NO_SIGNAL"
+        private var proximityLabel = "No signal"
+        private var targetLevel = 0f
+        private var displayLevel = 0f
+        private var smoothedRssi: Float? = null
+        private var isStale = false
+        private var isOutOfCase = false
+        private var isScanning = false
+        private var pulsePhase = 0f
+        private var lastFrameMs = 0L
+
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val bigTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+        }
+        private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+        private val animRunnable = object : Runnable {
+            override fun run() {
+                if (!isAttachedToWindow) return
+                val now = android.os.SystemClock.uptimeMillis()
+                val dt = if (lastFrameMs > 0L) ((now - lastFrameMs).coerceIn(1L, 80L) / 1000f) else 0.016f
+                lastFrameMs = now
+                val cycleSec = when (proximityCode) {
+                    "IMMEDIATE" -> 0.85f
+                    "VERY_NEAR" -> 1.2f
+                    "NEAR" -> 1.65f
+                    else -> 2.2f
+                }
+                if (isScanning) {
+                    pulsePhase = (pulsePhase + dt / cycleSec) % 1f
+                }
+                displayLevel += (targetLevel - displayLevel) * (dt * 10f).coerceIn(0.15f, 1f)
+                invalidate()
+                postOnAnimation(this)
+            }
+        }
+
+        fun updateState(
+            targetTitle: String,
+            proximityCode: String,
+            proximityLabel: String,
+            signalLevel: Float,
+            smoothedRssi: Float?,
+            isStale: Boolean,
+            isOutOfCase: Boolean,
+            isScanning: Boolean
+        ) {
+            this.targetTitle = targetTitle
+            this.proximityCode = proximityCode
+            this.proximityLabel = proximityLabel
+            this.targetLevel = signalLevel.coerceIn(0f, 1f)
+            this.smoothedRssi = smoothedRssi
+            this.isStale = isStale
+            this.isOutOfCase = isOutOfCase
+            this.isScanning = isScanning
+            invalidate()
+        }
+
+        fun stopPulse() {
+            removeCallbacks(animRunnable)
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            lastFrameMs = android.os.SystemClock.uptimeMillis()
+            removeCallbacks(animRunnable)
+            postOnAnimation(animRunnable)
+        }
+
+        override fun onDetachedFromWindow() {
+            removeCallbacks(animRunnable)
+            super.onDetachedFromWindow()
+        }
+
+        private fun isNightMode(): Boolean =
+            (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+        private fun accentColor(): Int {
+            if (isStale) return Color.parseColor("#8E8E93")
+            return when (proximityCode) {
+                "IMMEDIATE" -> Color.parseColor("#30D158")
+                "VERY_NEAR" -> Color.parseColor("#3D9EB0")
+                "NEAR" -> Color.parseColor("#0A84FF")
+                "FAR" -> Color.parseColor("#FF9F0A")
+                else -> Color.parseColor("#8E8E93")
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val d = resources.displayMetrics.density
+            val dark = isNightMode()
+            val accent = accentColor()
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val cx = w / 2f
+            val cy = h * 0.44f
+            val maxR = minOf(w, h * 0.72f) * 0.44f
+
+            // Target title + optional Out of case pill
+            subTextPaint.textSize = 13f * d
+            subTextPaint.color = if (dark) Color.parseColor("#D1D1D6") else Color.parseColor("#3A3A3C")
+            val header = if (isOutOfCase) "$targetTitle  ·  Out of case" else targetTitle
+            canvas.drawText(header, cx, 18f * d, subTextPaint)
+
+            // Reference rings
+            ringPaint.color = if (dark) Color.argb(46, 255, 255, 255) else Color.argb(32, 0, 0, 0)
+            ringPaint.strokeWidth = 1.6f * d
+            canvas.drawCircle(cx, cy, maxR, ringPaint)
+            canvas.drawCircle(cx, cy, maxR * 0.66f, ringPaint)
+
+            // Animated radar wave
+            if (isScanning) {
+                val waveR = maxR * (0.28f + 0.72f * pulsePhase)
+                val waveAlpha = ((1f - pulsePhase) * if (displayLevel > 0.02f) 115f else 55f).roundToInt().coerceIn(0, 255)
+                ringPaint.color = Color.argb(waveAlpha, Color.red(accent), Color.green(accent), Color.blue(accent))
+                ringPaint.strokeWidth = 2.6f * d
+                canvas.drawCircle(cx, cy, waveR, ringPaint)
+            }
+
+            // Filled inner core proportional to signal level
+            val coreR = maxR * (0.28f + 0.62f * displayLevel)
+            val fillAlpha = ((0.16f + 0.22f * displayLevel) * 255f).roundToInt().coerceIn(0, 255)
+            fillPaint.color = Color.argb(fillAlpha, Color.red(accent), Color.green(accent), Color.blue(accent))
+            canvas.drawCircle(cx, cy, coreR, fillPaint)
+
+            // Sweep arc gauge
+            if (displayLevel > 0.01f) {
+                arcPaint.color = accent
+                arcPaint.strokeWidth = 5.5f * d
+                val rect = RectF(cx - maxR, cy - maxR, cx + maxR, cy + maxR)
+                canvas.drawArc(rect, -90f, 360f * displayLevel, false, arcPaint)
+            }
+
+            // Large dBm readout (no percentages)
+            val hasSignal = targetLevel > 0f && smoothedRssi != null
+            bigTextPaint.textSize = 30f * d
+            bigTextPaint.color = accent
+            val dBmText = if (hasSignal) String.format(Locale.US, "%.0f", smoothedRssi) else "–"
+            canvas.drawText(dBmText, cx, cy + 8f * d, bigTextPaint)
+
+            subTextPaint.textSize = 12f * d
+            subTextPaint.color = if (dark) Color.parseColor("#AEAEB2") else Color.parseColor("#636366")
+            canvas.drawText(if (hasSignal) "dBm" else "no signal", cx, cy + 25f * d, subTextPaint)
+
+            // Bottom proximity label
+            bigTextPaint.textSize = 15f * d
+            bigTextPaint.color = accent
+            canvas.drawText(proximityLabel, cx, h - 10f * d, bigTextPaint)
+        }
     }
 
     private fun findByName(cls: Class<*>, name: String): Method? {
