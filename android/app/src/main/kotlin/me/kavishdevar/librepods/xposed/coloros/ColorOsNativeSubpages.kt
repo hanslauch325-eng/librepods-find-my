@@ -105,6 +105,7 @@ internal object ColorOsNativeSubpages {
     private val hrHistory = ArrayList<Int>()
     private var workoutRunning = false
     private var recorderActive = false
+    private var recorderL2capConnected = false
     private var recorderToggleCallback: ((Boolean) -> Unit)? = null
     private var onRecordingListUpdated: ((String) -> Unit)? = null
     private var onRecordingLongPress: ((View, Int, String) -> Unit)? = null
@@ -278,7 +279,11 @@ internal object ColorOsNativeSubpages {
             workoutZonesViewRef?.get()?.updateSamples(hrHistory.toList(), workoutRunning)
         }
         recorderActive = state.isRecording
-        recorderViewRef?.get()?.setRecording(state.isRecording)
+        recorderL2capConnected = state.isConnected
+        recorderViewRef?.get()?.let {
+            it.setL2capConnected(state.isConnected)
+            it.setRecording(state.isRecording)
+        }
         if (cyclePrefRefs.isNotEmpty() && state.cycleMask != localCycleMask) {
             localCycleMask = state.cycleMask
             for ((bit, ref) in cyclePrefRefs) {
@@ -530,6 +535,7 @@ internal object ColorOsNativeSubpages {
                 KEY_RECORDER_CTRL -> {
                     val rec = (existingCustom as? ColorOsRecorderView)
                         ?: attachWidget(140f) { ColorOsRecorderView(ctx) } as ColorOsRecorderView
+                    rec.setL2capConnected(recorderL2capConnected)
                     rec.setRecording(recorderActive)
                     rec.onToggle = { want -> recorderToggleCallback?.invoke(want) }
                     recorderViewRef = java.lang.ref.WeakReference(rec)
@@ -542,7 +548,7 @@ internal object ColorOsNativeSubpages {
                 }
                 KEY_FINDMY_NEARBY_RADAR -> {
                     val radar = (existingCustom as? ColorOsNearbyRadarView)
-                        ?: attachWidget(245f) { ColorOsNearbyRadarView(ctx) } as ColorOsNearbyRadarView
+                        ?: attachWidget(270f) { ColorOsNearbyRadarView(ctx) } as ColorOsNearbyRadarView
                     nearbyRadarViewRef = java.lang.ref.WeakReference(radar)
                     lastNearbyJson?.let { updateNearbyUi(it) }
                 }
@@ -1199,6 +1205,7 @@ internal object ColorOsNativeSubpages {
     private class ColorOsRecorderView(context: Context) : LinearLayout(context) {
         var onToggle: ((Boolean) -> Unit)? = null
         private var recording = false
+        private var l2capConnected = false
         private var elapsedSec = 0
         private val timerTv: TextView
         private val btnView: View
@@ -1212,6 +1219,10 @@ internal object ColorOsNativeSubpages {
             }
         }
 
+        private fun isNightMode(): Boolean =
+            (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+
         init {
             orientation = VERTICAL
             gravity = Gravity.CENTER
@@ -1219,7 +1230,7 @@ internal object ColorOsNativeSubpages {
             timerTv = TextView(context).apply {
                 text = "00:00"
                 textSize = 28f
-                setTextColor(Color.WHITE)
+                setTextColor(if (isNightMode()) Color.WHITE else Color.parseColor("#1C1C1E"))
                 gravity = Gravity.CENTER
             }
             addView(timerTv)
@@ -1232,7 +1243,14 @@ internal object ColorOsNativeSubpages {
                     val cx = width / 2f
                     val cy = height / 2f
                     val rad = width / 2f
-                    bgPaint.color = if (recording) Color.parseColor("#FF3B30") else Color.parseColor("#3D9EB0")
+                    val canRecord = recording || l2capConnected
+                    bgPaint.color = when {
+                        recording -> Color.parseColor("#FF3B30")
+                        l2capConnected -> Color.parseColor("#3D9EB0")
+                        isNightMode() -> Color.parseColor("#3A3A3C")
+                        else -> Color.parseColor("#D1D1D6")
+                    }
+                    iconPaint.color = if (canRecord) Color.WHITE else Color.argb(120, 255, 255, 255)
                     canvas.drawCircle(cx, cy, rad, bgPaint)
                     if (recording) {
                         val s = rad * 0.42f
@@ -1247,6 +1265,7 @@ internal object ColorOsNativeSubpages {
                 layoutParams = LayoutParams(sz, sz).apply { topMargin = (10f * d).roundToInt() }
                 isClickable = true
                 setOnClickListener {
+                    if (!recording && !l2capConnected) return@setOnClickListener
                     val next = !recording
                     setRecording(next)
                     onToggle?.invoke(next)
@@ -1263,7 +1282,25 @@ internal object ColorOsNativeSubpages {
                 }
             }
             addView(statusTv)
-            setRecording(false)
+            refreshStatusText()
+        }
+
+        private fun refreshStatusText() {
+            val canRecord = recording || l2capConnected
+            timerTv.alpha = if (canRecord) 1f else 0.42f
+            btnView.isEnabled = canRecord
+            statusTv.text = when {
+                recording -> if (isDe()) "Aufnahme läuft…" else "Recording…"
+                !l2capConnected -> if (isDe()) "AirPods verbinden, um aufzunehmen" else "Connect AirPods to record"
+                else -> if (isDe()) "Tippen zum Aufnehmen" else "Tap to record"
+            }
+            btnView.invalidate()
+        }
+
+        fun setL2capConnected(connected: Boolean) {
+            if (l2capConnected == connected) return
+            l2capConnected = connected
+            refreshStatusText()
         }
 
         fun setRecording(active: Boolean) {
@@ -1274,13 +1311,11 @@ internal object ColorOsNativeSubpages {
                 if (changed) elapsedSec = 0
                 timerTv.text = String.format(Locale.US, "%02d:%02d", elapsedSec / 60, elapsedSec % 60)
                 postDelayed(tick, 1000L)
-                statusTv.text = if (isDe()) "Aufnahme läuft…" else "Recording…"
             } else {
                 elapsedSec = 0
                 timerTv.text = "00:00"
-                statusTv.text = if (isDe()) "Tippen zum Aufnehmen" else "Tap to record"
             }
-            btnView.invalidate()
+            refreshStatusText()
         }
     }
 
@@ -2564,7 +2599,12 @@ internal object ColorOsNativeSubpages {
             "recordings" -> {
                 registerLiveSubpageReceiver(ctx)
                 recorderActive = live?.isRecording == true
-                recorderToggleCallback = { want -> onControl("record_toggle", if (want) 1 else 0) }
+                recorderL2capConnected = l2capConnected
+                recorderToggleCallback = { want ->
+                    if (!want || recorderL2capConnected) {
+                        onControl("record_toggle", if (want) 1 else 0)
+                    }
+                }
                 val recCat = makeCat("lp_sp_rec", 10, loc("Recorder", "Aufnahme"))
                 val recPref = newPref(prefCls).apply {
                     setKey(this, KEY_RECORDER_CTRL)
@@ -2572,7 +2612,6 @@ internal object ColorOsNativeSubpages {
                     setPersistent(this, false)
                     setIconSpaceReserved(this, false)
                     setSelectable(this, false)
-                    setEnabled(this, l2capConnected)
                     setOrder(this, 1)
                 }
                 addPref(cl, recCat, recPref)
@@ -3932,62 +3971,194 @@ internal object ColorOsNativeSubpages {
             val d = resources.displayMetrics.density
             val dark = isNightMode()
             val accent = accentColor()
+            val ar = Color.red(accent)
+            val ag = Color.green(accent)
+            val ab = Color.blue(accent)
             val w = width.toFloat()
             val h = height.toFloat()
             val cx = w / 2f
-            val cy = h * 0.44f
-            val maxR = minOf(w, h * 0.72f) * 0.44f
+            val cy = h * 0.48f
+            val maxR = minOf(w * 0.38f, h * 0.34f)
+            val hasSignal = targetLevel > 0f && smoothedRssi != null
 
             // Target title + optional Out of case pill
-            subTextPaint.textSize = 13f * d
-            subTextPaint.color = if (dark) Color.parseColor("#D1D1D6") else Color.parseColor("#3A3A3C")
+            subTextPaint.textSize = 13.5f * d
+            subTextPaint.color = if (dark) Color.parseColor("#E5E5EA") else Color.parseColor("#1C1C1E")
             val header = if (isOutOfCase) "$targetTitle  ·  Out of case" else targetTitle
             canvas.drawText(header, cx, 18f * d, subTextPaint)
 
-            // Reference rings
-            ringPaint.color = if (dark) Color.argb(46, 255, 255, 255) else Color.argb(32, 0, 0, 0)
-            ringPaint.strokeWidth = 1.6f * d
-            canvas.drawCircle(cx, cy, maxR, ringPaint)
-            canvas.drawCircle(cx, cy, maxR * 0.66f, ringPaint)
+            // 1. ColorOS 17 Compass outer luminous glass halo
+            val haloR = maxR * 1.24f
+            fillPaint.shader = android.graphics.RadialGradient(
+                cx, cy, haloR,
+                intArrayOf(
+                    if (dark) Color.argb(14, 255, 255, 255) else Color.argb(10, 0, 0, 0),
+                    if (dark) Color.argb(42, 235, 240, 255) else Color.argb(26, ar, ag, ab),
+                    if (dark && !isStale && hasSignal) Color.argb(38, ar, ag, ab) else if (dark) Color.argb(32, 255, 255, 255) else Color.argb(16, 0, 0, 0),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0.55f, 0.78f, 0.86f, 1.0f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, haloR, fillPaint)
 
-            // Animated radar wave
+            // 2. Deep frosted Compass dial body
+            fillPaint.shader = android.graphics.RadialGradient(
+                cx, cy, maxR,
+                if (dark) {
+                    intArrayOf(
+                        Color.parseColor("#242529"),
+                        Color.parseColor("#18191C"),
+                        Color.parseColor("#121316"),
+                        Color.parseColor("#25272C")
+                    )
+                } else {
+                    intArrayOf(
+                        Color.parseColor("#FFFFFF"),
+                        Color.parseColor("#F5F6F8"),
+                        Color.parseColor("#ECEEF2"),
+                        Color.parseColor("#E0E3EA")
+                    )
+                },
+                floatArrayOf(0f, 0.62f, 0.90f, 1.0f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, maxR, fillPaint)
+            fillPaint.shader = null
+
+            // 3. Soft center accent radial glow behind dBm readout
+            val innerGlowAlpha = if (!isStale && hasSignal) ((0.18f + 0.20f * displayLevel) * 255f).roundToInt() else 28
+            fillPaint.shader = android.graphics.RadialGradient(
+                cx, cy, maxR * 0.72f,
+                intArrayOf(
+                    Color.argb(innerGlowAlpha, ar, ag, ab),
+                    Color.argb((innerGlowAlpha * 0.35f).roundToInt(), ar, ag, ab),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, maxR * 0.72f, fillPaint)
+            fillPaint.shader = null
+
+            // 4. Compass precision tick ring (72 ticks, every 6th major)
+            val activeSweepDeg = 360f * displayLevel
+            val tickOuter = maxR * 0.87f
+            for (i in 0 until 72) {
+                val deg = i * 5f
+                val rad = Math.toRadians((deg - 90.0))
+                val isMajor = i % 6 == 0
+                val tickInner = if (isMajor) maxR * 0.76f else maxR * 0.805f
+                val inActive = hasSignal && deg <= activeSweepDeg
+                ringPaint.shader = null
+                ringPaint.strokeWidth = if (isMajor) 1.5f * d else 1.0f * d
+                ringPaint.color = when {
+                    inActive && !isStale -> Color.argb(if (isMajor) 235 else 155, ar, ag, ab)
+                    dark -> Color.argb(if (isMajor) 120 else 52, 255, 255, 255)
+                    else -> Color.argb(if (isMajor) 95 else 42, 0, 0, 0)
+                }
+                val cosA = kotlin.math.cos(rad).toFloat()
+                val sinA = kotlin.math.sin(rad).toFloat()
+                canvas.drawLine(
+                    cx + tickInner * cosA, cy + tickInner * sinA,
+                    cx + tickOuter * cosA, cy + tickOuter * sinA,
+                    ringPaint
+                )
+            }
+
+            // 5. Outer specular glass double-bezel (bright top/bottom rim like ColorOS 17 Compass)
+            ringPaint.shader = android.graphics.LinearGradient(
+                cx, cy - maxR, cx, cy + maxR,
+                if (dark) {
+                    intArrayOf(
+                        Color.argb(175, 255, 255, 255),
+                        Color.argb(48, 255, 255, 255),
+                        Color.argb(38, 255, 255, 255),
+                        Color.argb(135, 255, 255, 255)
+                    )
+                } else {
+                    intArrayOf(
+                        Color.argb(210, 255, 255, 255),
+                        Color.argb(55, 0, 0, 0),
+                        Color.argb(40, 0, 0, 0),
+                        Color.argb(180, 255, 255, 255)
+                    )
+                },
+                floatArrayOf(0f, 0.34f, 0.66f, 1f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            ringPaint.strokeWidth = 2.0f * d
+            canvas.drawCircle(cx, cy, maxR, ringPaint)
+            ringPaint.shader = null
+
+            // Inner frosted bezel + center readout ring
+            ringPaint.color = if (dark) Color.argb(40, 255, 255, 255) else Color.argb(28, 0, 0, 0)
+            ringPaint.strokeWidth = 1.1f * d
+            canvas.drawCircle(cx, cy, maxR - 4.5f * d, ringPaint)
+            canvas.drawCircle(cx, cy, maxR * 0.44f, ringPaint)
+
+            // 6. Luminous sonar pulse wave while scanning
             if (isScanning) {
-                val waveR = maxR * (0.28f + 0.72f * pulsePhase)
-                val waveAlpha = ((1f - pulsePhase) * if (displayLevel > 0.02f) 115f else 55f).roundToInt().coerceIn(0, 255)
-                ringPaint.color = Color.argb(waveAlpha, Color.red(accent), Color.green(accent), Color.blue(accent))
-                ringPaint.strokeWidth = 2.6f * d
+                val waveR = maxR * (0.42f + 0.56f * pulsePhase)
+                val waveAlpha = ((1f - pulsePhase) * if (displayLevel > 0.02f) 130f else 60f).roundToInt().coerceIn(0, 255)
+                ringPaint.color = Color.argb(waveAlpha / 3, ar, ag, ab)
+                ringPaint.strokeWidth = 6.5f * d
+                canvas.drawCircle(cx, cy, waveR, ringPaint)
+                ringPaint.color = Color.argb(waveAlpha, ar, ag, ab)
+                ringPaint.strokeWidth = 1.8f * d
                 canvas.drawCircle(cx, cy, waveR, ringPaint)
             }
 
-            // Filled inner core proportional to signal level
-            val coreR = maxR * (0.28f + 0.62f * displayLevel)
-            val fillAlpha = ((0.16f + 0.22f * displayLevel) * 255f).roundToInt().coerceIn(0, 255)
-            fillPaint.color = Color.argb(fillAlpha, Color.red(accent), Color.green(accent), Color.blue(accent))
-            canvas.drawCircle(cx, cy, coreR, fillPaint)
-
-            // Sweep arc gauge
+            // 7. Multi-pass glowing signal sweep arc + glowing tip orb
             if (displayLevel > 0.01f) {
+                val arcR = maxR - 2.2f * d
+                val rect = RectF(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
+                val sweep = 360f * displayLevel
+                arcPaint.color = Color.argb(44, ar, ag, ab)
+                arcPaint.strokeWidth = 14f * d
+                canvas.drawArc(rect, -90f, sweep, false, arcPaint)
+
+                arcPaint.color = Color.argb(95, ar, ag, ab)
+                arcPaint.strokeWidth = 8.5f * d
+                canvas.drawArc(rect, -90f, sweep, false, arcPaint)
+
                 arcPaint.color = accent
-                arcPaint.strokeWidth = 5.5f * d
-                val rect = RectF(cx - maxR, cy - maxR, cx + maxR, cy + maxR)
-                canvas.drawArc(rect, -90f, 360f * displayLevel, false, arcPaint)
+                arcPaint.strokeWidth = 4.0f * d
+                canvas.drawArc(rect, -90f, sweep, false, arcPaint)
+
+                arcPaint.color = Color.argb(120, 255, 255, 255)
+                arcPaint.strokeWidth = 1.3f * d
+                canvas.drawArc(rect, -90f, sweep, false, arcPaint)
+
+                // Glowing leading tip orb
+                val tipRad = Math.toRadians((-90.0 + sweep))
+                val tx = cx + arcR * kotlin.math.cos(tipRad).toFloat()
+                val ty = cy + arcR * kotlin.math.sin(tipRad).toFloat()
+                fillPaint.shader = android.graphics.RadialGradient(
+                    tx, ty, 10f * d,
+                    intArrayOf(Color.WHITE, accent, Color.argb(75, ar, ag, ab), Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.35f, 0.65f, 1f),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(tx, ty, 10f * d, fillPaint)
+                fillPaint.shader = null
             }
 
-            // Large dBm readout (no percentages)
-            val hasSignal = targetLevel > 0f && smoothedRssi != null
-            bigTextPaint.textSize = 30f * d
-            bigTextPaint.color = accent
+            // 8. Center dBm readout
+            bigTextPaint.textSize = 31f * d
+            bigTextPaint.color = if (hasSignal && !isStale) Color.WHITE else accent
+            if (!dark && hasSignal && !isStale) bigTextPaint.color = accent
             val dBmText = if (hasSignal) String.format(Locale.US, "%.0f", smoothedRssi) else "–"
-            canvas.drawText(dBmText, cx, cy + 8f * d, bigTextPaint)
+            canvas.drawText(dBmText, cx, cy + 7f * d, bigTextPaint)
 
             subTextPaint.textSize = 12f * d
             subTextPaint.color = if (dark) Color.parseColor("#AEAEB2") else Color.parseColor("#636366")
-            canvas.drawText(if (hasSignal) "dBm" else "no signal", cx, cy + 25f * d, subTextPaint)
+            canvas.drawText(if (hasSignal) "dBm" else "no signal", cx, cy + 24f * d, subTextPaint)
 
             // Bottom proximity label
             bigTextPaint.textSize = 15f * d
             bigTextPaint.color = accent
-            canvas.drawText(proximityLabel, cx, h - 10f * d, bigTextPaint)
+            canvas.drawText(proximityLabel, cx, h - 8f * d, bigTextPaint)
         }
     }
 

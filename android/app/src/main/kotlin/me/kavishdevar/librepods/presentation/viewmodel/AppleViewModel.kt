@@ -39,6 +39,7 @@ data class AppleUiState(
     val appSettings: AppSettingsEntity = AppSettingsEntity(),
 
     val isPremium: Boolean = false,
+    val isL2capConnected: Boolean = false,
     val vendorIdHook: Boolean = false,
     val virtualMic: Boolean = false,
     val virtualMicSpoofMode: Boolean = false,
@@ -87,12 +88,25 @@ class AppleViewModel(
         private const val HR_MAX_SAMPLES = 2000
     }
 
+    private data class DeviceSnapshot(
+        val state: AppleState,
+        val settings: AppleSettings,
+        val metadata: AppleMetadata,
+        val isL2capConnected: Boolean
+    )
+
     private val deviceDetails = combine(
         device.state,
         device.settings,
         device.metadata,
-    ) { state, settings, metadata ->
-        Triple(state, settings, metadata)
+        device.connectionState,
+    ) { state, settings, metadata, connState ->
+        DeviceSnapshot(
+            state = state,
+            settings = settings,
+            metadata = metadata,
+            isL2capConnected = connState == me.kavishdevar.librepods.core.devices.ConnectionState.CONNECTED
+        )
     }
 
     private val appData = combine(
@@ -108,13 +122,15 @@ class AppleViewModel(
         billingManager.provider.isPremium,
         _recordings,
         _heartRateSamples,
-    ) { (state, settings, metadata), (appState, appSettings), isPremium, recordings, heartRateSamples ->
+    ) { snap, (appState, appSettings), isPremium, recordings, heartRateSamples ->
+        val (state, settings, metadata, isL2capConnected) = snap
         val pref = XposedRemotePrefProvider.create()
         AppleUiState(
             state = state,
             settings = settings,
             metadata = metadata,
             isPremium = isPremium,
+            isL2capConnected = isL2capConnected,
             vendorIdHook = pref.getBoolean(
                 "vendor_id_hook",
                 false
@@ -265,7 +281,10 @@ class AppleViewModel(
         attObserveJob = null
     }
 
-    fun startRecording() = device.startRecording(recordingRepository.createRecording())
+    fun startRecording() {
+        if (device.connectionState.value != me.kavishdevar.librepods.core.devices.ConnectionState.CONNECTED) return
+        device.startRecording(recordingRepository.createRecording())
+    }
     fun stopRecording() = device.stopRecording()
 
     fun toggleListeningMode(modeBit: Int) {

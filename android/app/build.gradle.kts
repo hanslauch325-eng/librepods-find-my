@@ -65,12 +65,20 @@ kotlin {
 
 android {
     signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
         if (releaseSigningAvailable) {
             create("release") {
                 storeFile = file(props["RELEASE_STORE_FILE"] as String)
                 storePassword = props["RELEASE_STORE_PASSWORD"] as String
                 keyAlias = props["RELEASE_KEY_ALIAS"] as String
                 keyPassword = props["RELEASE_KEY_PASSWORD"] as String
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -79,7 +87,8 @@ android {
 
     defaultConfig {
         applicationId = "me.kavishdevar.librepods"
-        targetSdk = 37
+        minSdk = 33
+        targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
 
@@ -103,11 +112,12 @@ android {
                     arguments += "-DCMAKE_BUILD_TYPE=Release"
                 }
             }
-            if (releaseSigningAvailable) {
-                signingConfig = signingConfigs.getByName("release")
-            }
-            defaultConfig {
-                minSdk = 33
+            // Immer signieren (Release-Keystore falls vorhanden, sonst Debug-Keystore mit V1+V2+V3),
+            // damit erzeugte Release-APKs auf jedem Geraet direkt installierbar sind.
+            signingConfig = if (releaseSigningAvailable) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
             }
         }
         debug {
@@ -115,9 +125,6 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
             versionNameSuffix = "-debug"
-            defaultConfig {
-                minSdk = 33
-            }
         }
     }
     productFlavors {
@@ -129,7 +136,6 @@ android {
             dimension = "env"
             buildConfigField("Boolean", "PLAY_BUILD", "true")
             versionNameSuffix = "-play"
-            minSdk = 36
         }
     }
     compileOptions {

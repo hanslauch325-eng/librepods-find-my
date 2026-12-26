@@ -1341,17 +1341,43 @@ internal fun ColorOsHeadTrackingScreen(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ColorOsRecorderScreen(
-    viewModel: AppleViewModel,
+    viewModel: AppleViewModel?,
+    offlineRepository: me.kavishdevar.librepods.repository.RecordingRepository? = null,
     onBack: () -> Unit
 ) {
     val ctx = LocalContext.current
     val view = LocalView.current
-    val uiState by viewModel.uiState.collectAsState()
-    val isRecording = uiState.state.recordingState.isRecording
-    val recordings = uiState.recordings
+    val uiState = viewModel?.uiState?.collectAsState()?.value
+    val isRecording = uiState?.state?.recordingState?.isRecording == true
+    val isL2capConnected = uiState?.isL2capConnected == true
+    val canRecord = isL2capConnected || isRecording
+    var offlineRecordings by remember { mutableStateOf<List<Recording>>(emptyList()) }
+    val recordings = uiState?.recordings ?: offlineRecordings
+    val scope = rememberCoroutineScope()
     val colors = COUITheme.colorScheme
     val isDe = Locale.getDefault().language.equals("de", ignoreCase = true)
     fun loc(en: String, de: String) = if (isDe) de else en
+
+    fun refreshList() {
+        if (viewModel != null) {
+            viewModel.refreshRecordings()
+        } else if (offlineRepository != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                offlineRecordings = offlineRepository.recordings()
+            }
+        }
+    }
+
+    fun deleteItem(rec: Recording) {
+        if (viewModel != null) {
+            viewModel.deleteRecording(rec)
+        } else if (offlineRepository != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                offlineRepository.delete(rec)
+                offlineRecordings = offlineRepository.recordings()
+            }
+        }
+    }
 
     var elapsedSec by remember { mutableIntStateOf(0) }
     var playingPath by remember { mutableStateOf<String?>(null) }
@@ -1367,7 +1393,7 @@ internal fun ColorOsRecorderScreen(
         }
     }
 
-    LaunchedEffect(Unit) { viewModel.refreshRecordings() }
+    LaunchedEffect(Unit) { refreshList() }
     LaunchedEffect(isRecording) {
         if (isRecording) {
             elapsedSec = 0
@@ -1377,7 +1403,7 @@ internal fun ColorOsRecorderScreen(
             }
         } else {
             delay(1_200)
-            viewModel.refreshRecordings()
+            refreshList()
         }
     }
 
@@ -1409,7 +1435,7 @@ internal fun ColorOsRecorderScreen(
                             val dest = File(target.file.parentFile, "$clean.wav")
                             if (!dest.exists()) {
                                 runCatching { target.file.renameTo(dest) }
-                                viewModel.refreshRecordings()
+                                refreshList()
                             }
                         }
                         renameRec = null
@@ -1436,37 +1462,52 @@ internal fun ColorOsRecorderScreen(
                         text = String.format(Locale.US, "%02d:%02d", elapsedSec / 60, elapsedSec % 60),
                         fontSize = 34.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (isRecording) colors.red else colors.labelPrimary
+                        color = when {
+                            isRecording -> colors.red
+                            canRecord -> colors.labelPrimary
+                            else -> colors.labelSecondary.copy(alpha = 0.45f)
+                        }
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
                         onClick = {
-                            if (isRecording) viewModel.stopRecording() else viewModel.startRecording()
+                            if (isRecording) {
+                                viewModel?.stopRecording()
+                            } else if (isL2capConnected) {
+                                viewModel?.startRecording()
+                            }
                         },
+                        enabled = canRecord,
                         minWidth = 68.dp,
                         minHeight = 68.dp,
                         insideMargin = PaddingValues(0.dp),
-                        colors = if (isRecording) {
-                            ButtonDefaults.buttonColors(
+                        colors = when {
+                            isRecording -> ButtonDefaults.buttonColors(
                                 color = colors.red,
                                 contentColor = colors.onError
                             )
-                        } else {
-                            ButtonDefaults.buttonColorsPrimary()
+                            canRecord -> ButtonDefaults.buttonColorsPrimary()
+                            else -> ButtonDefaults.buttonColors(
+                                color = colors.container8,
+                                contentColor = colors.labelSecondary.copy(alpha = 0.45f)
+                            )
                         },
                         modifier = Modifier.size(68.dp)
                     ) {
                         Icon(
                             imageVector = if (isRecording) COUIIcons.Basic.Close else COUIIcons.Play,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = if (canRecord) Color.White else colors.labelSecondary.copy(alpha = 0.45f),
                             modifier = Modifier.size(30.dp)
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = if (isRecording) loc("Recording with AirPods…", "Aufnahme über AirPods…")
-                        else loc("Tap to record audio", "Tippen zum Aufnehmen"),
+                        text = when {
+                            isRecording -> loc("Recording with AirPods…", "Aufnahme über AirPods…")
+                            !isL2capConnected -> loc("Connect AirPods to record", "AirPods verbinden, um aufzunehmen")
+                            else -> loc("Tap to record audio", "Tippen zum Aufnehmen")
+                        },
                         style = COUITheme.textStyles.bodyS,
                         color = colors.labelSecondary
                     )
@@ -1648,7 +1689,7 @@ internal fun ColorOsRecorderScreen(
                                                                 mediaPlayer = null
                                                                 playingPath = null
                                                             }
-                                                            viewModel.deleteRecording(rec)
+                                                            deleteItem(rec)
                                                         }
                                                     }
                                                 }

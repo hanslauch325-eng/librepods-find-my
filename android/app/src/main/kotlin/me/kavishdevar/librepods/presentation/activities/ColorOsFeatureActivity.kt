@@ -198,6 +198,14 @@ private fun FeatureHost(
     }
 
     if (device == null) {
+        if (feature == ColorOsFeatureActivity.FEATURE_RECORDINGS) {
+            ColorOsRecorderScreen(
+                viewModel = null,
+                offlineRepository = app.recordingRepository,
+                onBack = onClose
+            )
+            return
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()

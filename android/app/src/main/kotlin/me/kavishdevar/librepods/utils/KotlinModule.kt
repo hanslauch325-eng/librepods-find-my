@@ -54,11 +54,9 @@ class KotlinModule: XposedModule() {
     }
 
     override fun onPackageReady(param: io.github.libxposed.api.XposedModuleInterface.PackageReadyParam) {
-        if (me.kavishdevar.librepods.BuildConfig.DEBUG) {
-            me.kavishdevar.librepods.xposed.coloros.ColorOsHooks.install(
-                this, param.packageName, param.classLoader
-            )
-        }
+        me.kavishdevar.librepods.xposed.coloros.ColorOsHooks.install(
+            this, param.packageName, param.classLoader
+        )
     }
 
     @SuppressLint("UnsafeDynamicallyLoadedCode")

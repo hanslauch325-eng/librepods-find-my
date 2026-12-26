@@ -339,8 +339,10 @@ fun RecordingScreen(
                 }
             }
 
+            val canRecord = uiState.isL2capConnected || state.recordingState.isRecording
             StyledButton(
                 modifier = Modifier.fillMaxWidth(),
+                enabled = canRecord,
                 onClick = if (state.recordingState.isRecording) {
                     stopRecording
                 } else {
@@ -348,9 +350,11 @@ fun RecordingScreen(
                 }
             ) {
                 Text(
-                    text = if (state.recordingState.isRecording) {
-                        "Stop Recording"
-                    } else "Start Recording",
+                    text = when {
+                        state.recordingState.isRecording -> "Stop Recording"
+                        !uiState.isL2capConnected -> "Connect AirPods to Record"
+                        else -> "Start Recording"
+                    },
                     style = MaterialTheme.typography.labelMedium
                 )
             }

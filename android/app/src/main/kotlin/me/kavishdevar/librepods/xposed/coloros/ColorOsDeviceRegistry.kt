@@ -853,6 +853,78 @@ internal fun registerColorOsControlReceiver(
                 }
                 return
             }
+            // Saved-recording playback/management works even without any active AirPods device/L2CAP link
+            if (kind == "play_recording" || kind == "delete_recording" || kind == "rename_recording" || kind == "share_recording") {
+                val repo = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.recordingRepository
+                val list = repo?.recordings().orEmpty()
+                when (kind) {
+                    "play_recording" -> {
+                        runCatching { activeRecPlayer?.stop(); activeRecPlayer?.release() }
+                        activeRecPlayer = null
+                        if (activeRecIndex == value) {
+                            activeRecIndex = -1
+                        } else if (value in list.indices) {
+                            activeRecIndex = value
+                            runCatching {
+                                activeRecPlayer = android.media.MediaPlayer().apply {
+                                    setDataSource(list[value].file.absolutePath)
+                                    prepare()
+                                    setOnCompletionListener {
+                                        activeRecIndex = -1
+                                        release()
+                                        activeRecPlayer = null
+                                    }
+                                    start()
+                                }
+                            }
+                        }
+                    }
+                    "delete_recording" -> {
+                        if (value in list.indices) {
+                            if (activeRecIndex == value) {
+                                runCatching { activeRecPlayer?.stop(); activeRecPlayer?.release() }
+                                activeRecPlayer = null
+                                activeRecIndex = -1
+                            }
+                            repo?.delete(list[value])
+                            broadcastRecordingsList(context)
+                        }
+                    }
+                    "rename_recording" -> {
+                        val newName = intent.getStringExtra("extra_text")?.trim()?.replace(Regex("[^a-zA-Z0-9 _-]"), "")
+                        if (!newName.isNullOrBlank() && value in list.indices) {
+                            val file = list[value].file
+                            val ext = file.extension.ifBlank { "wav" }
+                            val target = java.io.File(file.parentFile, "$newName.$ext")
+                            if (!target.exists()) file.renameTo(target)
+                            broadcastRecordingsList(context)
+                        }
+                    }
+                    "share_recording" -> {
+                        if (value in list.indices) {
+                            runCatching {
+                                val file = list[value].file
+                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                    context,
+                                    "${me.kavishdevar.librepods.BuildConfig.APPLICATION_ID}.provider",
+                                    file
+                                )
+                                val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "audio/wav"
+                                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                    clipData = android.content.ClipData.newRawUri(file.name, uri)
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(
+                                    android.content.Intent.createChooser(share, file.nameWithoutExtension)
+                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                )
+                            }.onFailure { Log.w(TAG, "Share recording failed", it) }
+                        }
+                    }
+                }
+                return
+            }
             val device = (mac?.let { devices.value[MacAddress(it)] }
                 ?: devices.value.values.firstOrNull {
                     it is AppleDevice && it.connectionState.value == ConnectionState.CONNECTED
@@ -1307,7 +1379,11 @@ internal fun registerColorOsControlReceiver(
                 "record_toggle" -> {
                     val repo = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.recordingRepository
                     if (value == 1) {
-                        if (repo != null) device.startRecording(repo.createRecording())
+                        if (device.connectionState.value == ConnectionState.CONNECTED && repo != null) {
+                            device.startRecording(repo.createRecording())
+                        } else {
+                            colorOsForceSyncFlow.value = System.nanoTime()
+                        }
                     } else {
                         device.stopRecording()
                         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {

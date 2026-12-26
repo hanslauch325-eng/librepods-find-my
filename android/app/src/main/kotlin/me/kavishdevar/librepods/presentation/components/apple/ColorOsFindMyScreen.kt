@@ -76,7 +76,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1541,8 +1544,9 @@ private fun ColorOsFindMyNearbyScreen(
             }
         }
 
-        // COUI 17 Radar Card (direct dBm, no %)
+        // COUI 17 Compass-Glow Radar Card (direct dBm, no %)
         item(key = "radar_card") {
+            val isDark = isSystemInDarkTheme()
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1552,7 +1556,7 @@ private fun ColorOsFindMyNearbyScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .alpha(if (focused.isStale) 0.65f else 1f)
+                        .alpha(if (focused.isStale) 0.78f else 1f)
                         .padding(horizontal = 20.dp, vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1578,27 +1582,182 @@ private fun ColorOsFindMyNearbyScreen(
                     }
 
                     Box(
-                        modifier = Modifier.size(185.dp),
+                        modifier = Modifier.size(228.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val center = Offset(size.width / 2f, size.height / 2f)
-                            val maxR = size.minDimension / 2f - 8.dp.toPx()
-                            drawCircle(ringBg, maxR, center, style = Stroke(width = 1.8.dp.toPx()))
-                            drawCircle(ringBg.copy(alpha = ringBg.alpha * 0.7f), maxR * 0.66f, center, style = Stroke(width = 1.4.dp.toPx()))
-                            if (state.isScanning) {
-                                val waveR = maxR * (0.28f + 0.72f * pulse)
-                                val waveAlpha = (1f - pulse) * if (animatedLevel > 0f) 0.45f else 0.2f
-                                drawCircle(activeColor.copy(alpha = waveAlpha), waveR, center, style = Stroke(width = 2.6.dp.toPx()))
+                            val maxR = size.minDimension / 2f * 0.78f
+                            val haloR = maxR * 1.24f
+                            val accentLive = !focused.isStale && hasSignal
+
+                            // 1. ColorOS 17 Compass outer luminous glass halo
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.55f to if (isDark) Color.White.copy(alpha = 0.05f) else Color.Black.copy(alpha = 0.03f),
+                                    0.78f to if (isDark) Color(0xFFEBF0FF).copy(alpha = 0.16f) else activeColor.copy(alpha = 0.11f),
+                                    0.86f to if (isDark && accentLive) activeColor.copy(alpha = 0.16f) else if (isDark) Color.White.copy(alpha = 0.13f) else Color.Black.copy(alpha = 0.06f),
+                                    1.0f to Color.Transparent,
+                                    center = center,
+                                    radius = haloR
+                                ),
+                                radius = haloR,
+                                center = center
+                            )
+
+                            // 2. Deep frosted Compass dial body
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.0f to if (isDark) Color(0xFF242529) else Color(0xFFFFFFFF),
+                                    0.62f to if (isDark) Color(0xFF18191C) else Color(0xFFF5F6F8),
+                                    0.90f to if (isDark) Color(0xFF121316) else Color(0xFFECEEF2),
+                                    1.0f to if (isDark) Color(0xFF25272C) else Color(0xFFE0E3EA),
+                                    center = center,
+                                    radius = maxR
+                                ),
+                                radius = maxR,
+                                center = center
+                            )
+
+                            // 3. Soft center accent radial glow behind dBm readout
+                            val centerGlowAlpha = if (accentLive) 0.18f + 0.20f * animatedLevel else 0.11f
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.0f to activeColor.copy(alpha = centerGlowAlpha),
+                                    0.55f to activeColor.copy(alpha = centerGlowAlpha * 0.35f),
+                                    1.0f to Color.Transparent,
+                                    center = center,
+                                    radius = maxR * 0.72f
+                                ),
+                                radius = maxR * 0.72f,
+                                center = center
+                            )
+
+                            // 4. Compass precision tick ring (72 ticks, every 6th major)
+                            val activeSweepDeg = 360f * animatedLevel
+                            val tickOuter = maxR * 0.87f
+                            for (i in 0 until 72) {
+                                val deg = i * 5f
+                                val rad = Math.toRadians((deg - 90.0))
+                                val isMajor = i % 6 == 0
+                                val tickInner = if (isMajor) maxR * 0.76f else maxR * 0.805f
+                                val inActive = hasSignal && deg <= activeSweepDeg
+                                val tickColor = when {
+                                    inActive && !focused.isStale -> activeColor.copy(alpha = if (isMajor) 0.92f else 0.62f)
+                                    isDark -> Color.White.copy(alpha = if (isMajor) 0.46f else 0.20f)
+                                    else -> Color.Black.copy(alpha = if (isMajor) 0.38f else 0.16f)
+                                }
+                                val cosA = kotlin.math.cos(rad).toFloat()
+                                val sinA = kotlin.math.sin(rad).toFloat()
+                                drawLine(
+                                    color = tickColor,
+                                    start = Offset(center.x + tickInner * cosA, center.y + tickInner * sinA),
+                                    end = Offset(center.x + tickOuter * cosA, center.y + tickOuter * sinA),
+                                    strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.0.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
                             }
-                            drawCircle(activeColor.copy(alpha = 0.16f + 0.22f * animatedLevel), maxR * (0.28f + 0.62f * animatedLevel), center)
-                            if (animatedLevel > 0f) {
+
+                            // 5. Outer specular frosted glass bezel (bright top/bottom highlights like ColorOS Compass)
+                            drawCircle(
+                                brush = Brush.verticalGradient(
+                                    0.0f to if (isDark) Color.White.copy(alpha = 0.68f) else Color.White.copy(alpha = 0.85f),
+                                    0.34f to if (isDark) Color.White.copy(alpha = 0.19f) else Color.Black.copy(alpha = 0.20f),
+                                    0.66f to if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.15f),
+                                    1.0f to if (isDark) Color.White.copy(alpha = 0.54f) else Color.White.copy(alpha = 0.72f),
+                                    startY = center.y - maxR,
+                                    endY = center.y + maxR
+                                ),
+                                radius = maxR,
+                                center = center,
+                                style = Stroke(width = 2.0.dp.toPx())
+                            )
+
+                            // Inner frosted bezel + center readout ring
+                            val innerRim = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.10f)
+                            drawCircle(innerRim, maxR - 4.5.dp.toPx(), center, style = Stroke(width = 1.1.dp.toPx()))
+                            drawCircle(innerRim, maxR * 0.44f, center, style = Stroke(width = 1.1.dp.toPx()))
+
+                            // 6. Luminous sonar pulse wave while scanning
+                            if (state.isScanning) {
+                                val waveR = maxR * (0.42f + 0.56f * pulse)
+                                val waveAlpha = (1f - pulse) * if (animatedLevel > 0f) 0.50f else 0.24f
+                                drawCircle(
+                                    color = activeColor.copy(alpha = waveAlpha * 0.34f),
+                                    radius = waveR,
+                                    center = center,
+                                    style = Stroke(width = 6.5.dp.toPx())
+                                )
+                                drawCircle(
+                                    color = activeColor.copy(alpha = waveAlpha),
+                                    radius = waveR,
+                                    center = center,
+                                    style = Stroke(width = 1.8.dp.toPx())
+                                )
+                            }
+
+                            // 7. Multi-pass glowing signal sweep arc + glowing leading orb
+                            if (animatedLevel > 0.01f) {
+                                val arcR = maxR - 2.2.dp.toPx()
+                                val arcTopLeft = Offset(center.x - arcR, center.y - arcR)
+                                val arcSize = Size(arcR * 2f, arcR * 2f)
+                                val sweep = 360f * animatedLevel
+
+                                drawArc(
+                                    color = activeColor.copy(alpha = 0.18f),
+                                    startAngle = -90f,
+                                    sweepAngle = sweep,
+                                    useCenter = false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                                drawArc(
+                                    color = activeColor.copy(alpha = 0.38f),
+                                    startAngle = -90f,
+                                    sweepAngle = sweep,
+                                    useCenter = false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = Stroke(width = 8.5.dp.toPx(), cap = StrokeCap.Round)
+                                )
                                 drawArc(
                                     color = activeColor,
                                     startAngle = -90f,
-                                    sweepAngle = 360f * animatedLevel,
+                                    sweepAngle = sweep,
                                     useCenter = false,
-                                    style = Stroke(width = 5.5.dp.toPx(), cap = StrokeCap.Round)
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = Stroke(width = 4.0.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                                drawArc(
+                                    color = Color.White.copy(alpha = 0.48f),
+                                    startAngle = -90f,
+                                    sweepAngle = sweep,
+                                    useCenter = false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round)
+                                )
+
+                                // Glowing leading tip orb
+                                val tipRad = Math.toRadians((-90.0 + sweep))
+                                val tipCenter = Offset(
+                                    center.x + arcR * kotlin.math.cos(tipRad).toFloat(),
+                                    center.y + arcR * kotlin.math.sin(tipRad).toFloat()
+                                )
+                                val orbR = 10.dp.toPx()
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        0.0f to Color.White,
+                                        0.35f to activeColor,
+                                        0.65f to activeColor.copy(alpha = 0.30f),
+                                        1.0f to Color.Transparent,
+                                        center = tipCenter,
+                                        radius = orbR
+                                    ),
+                                    radius = orbR,
+                                    center = tipCenter
                                 )
                             }
                         }
@@ -1607,7 +1766,7 @@ private fun ColorOsFindMyNearbyScreen(
                                 text = if (hasSignal) String.format(Locale.US, "%.0f", focused.smoothedRssi) else "–",
                                 fontSize = 36.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = activeColor
+                                color = if (hasSignal && !focused.isStale && isDark) Color.White else activeColor
                             )
                             Text(
                                 text = if (hasSignal) "dBm" else "no signal",

@@ -324,7 +324,11 @@ class AppleDevice(
         }
     }
 
-    fun startRecording(recording: Recording) {
+    fun startRecording(recording: Recording): Boolean {
+        if (connectionState.value != ConnectionState.CONNECTED) {
+            Log.w(TAG, "Cannot start recording without active L2CAP/AACP connection (state=${connectionState.value})")
+            return false
+        }
         requestMicrophoneStream()
         updateState {
             it.copy(
@@ -334,6 +338,7 @@ class AppleDevice(
                 )
             )
         }
+        return true
     }
     fun stopRecording() {
         endMicrophoneStream()
