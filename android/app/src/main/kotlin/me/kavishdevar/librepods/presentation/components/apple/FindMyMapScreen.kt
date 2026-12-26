@@ -96,6 +96,7 @@ import me.kavishdevar.librepods.presentation.components.primitives.styledListIte
 import me.kavishdevar.librepods.presentation.components.primitives.styledToggle
 import me.kavishdevar.librepods.presentation.design.LocalDesign
 import me.kavishdevar.librepods.presentation.icons.LocalIcons
+import me.kavishdevar.librepods.presentation.utils.LocalDebugMode
 import me.kavishdevar.librepods.utils.SettingsSavedToast
 import org.json.JSONObject
 import org.osmdroid.config.Configuration
@@ -133,6 +134,7 @@ fun FindMyMapScreen(
     var selected by remember { mutableStateOf<String?>(null) }
     var showNearby by remember { mutableStateOf(false) }
     var showLeftBehind by remember { mutableStateOf(false) }
+    var showSignOut by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var autoEnabled by remember { mutableStateOf(FindMyAutoRefresh.isEnabled(context)) }
@@ -246,7 +248,9 @@ fun FindMyMapScreen(
         }
     }
 
-    val points = mergedItems.mapNotNull { item -> item.latest?.let { item to it } }
+    val points = remember(mergedItems) {
+        mergedItems.mapNotNull { item -> item.latest?.let { item to it } }
+    }
 
     if (showNearby) {
         val initialTarget = when (selected?.lowercase(Locale.ROOT)) {
@@ -264,6 +268,17 @@ fun FindMyMapScreen(
     if (showLeftBehind) {
         FindMyLeftBehindScreen(
             onClose = { showLeftBehind = false }
+        )
+        return
+    }
+
+    if (showSignOut) {
+        FindMySignOutScreen(
+            onBack = { showSignOut = false },
+            onSignedOut = {
+                showSignOut = false
+                onNeedsLogin()
+            }
         )
         return
     }
@@ -647,6 +662,24 @@ fun FindMyMapScreen(
                     )
                 }
 
+                // iCloud Account Section
+                StyledList(
+                    title = "iCloud Account",
+                    surfaceColor = Color.Transparent
+                ) {
+                    styledListItem(
+                        contentText = "Sign Out of iCloud",
+                        supportingText = "Forget stored Find My keys and sign out",
+                        orientation = StyledListItemOrientation.Vertical,
+                        onClick = { showSignOut = true }
+                    )
+                }
+
+                // Owner Keep-Alive & BLE Case Battery diagnostics (Debug Mode only)
+                if (LocalDebugMode.current) {
+                    OwnerKeepAliveSection()
+                }
+
                 if (!account.exists()) {
                     Text(
                         text = "Sign-in required to fetch iCloud reports. Tap to sign in.",
@@ -680,8 +713,10 @@ private fun OsmMap(
             maxZoomLevel = 19.0
             controller.setZoom(if (initialFocus != null) 16.5 else 15.0)
             controller.setCenter(
-                initialFocus?.let { GeoPoint(it.latitude, it.longitude) }
-                    ?: points.firstOrNull()?.second?.let { GeoPoint(it.latitude, it.longitude) }
+                initialFocus?.takeIf { isValidMapCoordinate(it.latitude, it.longitude) }
+                    ?.let { GeoPoint(it.latitude, it.longitude) }
+                    ?: points.firstOrNull { isValidMapCoordinate(it.second.latitude, it.second.longitude) }
+                        ?.second?.let { GeoPoint(it.latitude, it.longitude) }
                     ?: GeoPoint(51.163375, 10.447683)
             )
         }
@@ -694,7 +729,7 @@ private fun OsmMap(
 
     LaunchedEffect(points, selected, initialFocus) {
         mapView.overlays.clear()
-        initialFocus?.let { focus ->
+        initialFocus?.takeIf { isValidMapCoordinate(it.latitude, it.longitude) }?.let { focus ->
             val focusMarker = Marker(mapView).apply {
                 position = GeoPoint(focus.latitude, focus.longitude)
                 title = focus.label
@@ -708,6 +743,7 @@ private fun OsmMap(
             mapView.overlays.add(focusMarker)
         }
         points.forEach { (item, point) ->
+            if (!isValidMapCoordinate(point.latitude, point.longitude)) return@forEach
             val marker = Marker(mapView).apply {
                 position = GeoPoint(point.latitude, point.longitude)
                 title = item.label
@@ -724,37 +760,61 @@ private fun OsmMap(
         if (selected != null) {
             val selectedPoint = points.firstOrNull { it.first.record == selected }?.second
             if (selectedPoint != null) {
-                mapView.controller.animateTo(GeoPoint(selectedPoint.latitude, selectedPoint.longitude))
+                moveOsmMapSafely(mapView, selectedPoint.latitude, selectedPoint.longitude)
             }
         } else if (initialFocus != null) {
-            mapView.controller.setZoom(16.5)
-            mapView.controller.animateTo(GeoPoint(initialFocus.latitude, initialFocus.longitude))
+            moveOsmMapSafely(mapView, initialFocus.latitude, initialFocus.longitude, zoom = 16.5)
         } else if (points.isNotEmpty()) {
-            runCatching {
-                var north = points.maxOf { it.second.latitude }
-                var south = points.minOf { it.second.latitude }
-                var east = points.maxOf { it.second.longitude }
-                var west = points.minOf { it.second.longitude }
-
-                val minSpan = 0.008
-                if (north - south < minSpan) {
-                    val midLat = (north + south) / 2.0
-                    north = midLat + minSpan / 2.0
-                    south = midLat - minSpan / 2.0
-                }
-                if (east - west < minSpan) {
-                    val midLon = (east + west) / 2.0
-                    east = midLon + minSpan / 2.0
-                    west = midLon - minSpan / 2.0
-                }
-
-                val bbox = org.osmdroid.util.BoundingBox(north, east, south, west)
-                mapView.zoomToBoundingBox(bbox, true, 100)
-            }
+            fitOsmMapPoints(mapView, points.map { it.second })
         }
     }
 
     AndroidView(factory = { mapView }, modifier = modifier)
+}
+
+internal fun isValidMapCoordinate(lat: Double, lon: Double): Boolean =
+    lat.isFinite() && lon.isFinite() && lat in -85.0..85.0 && lon in -180.0..180.0
+
+internal fun moveOsmMapSafely(mapView: MapView, lat: Double, lon: Double, zoom: Double? = null) {
+    if (!isValidMapCoordinate(lat, lon)) return
+    val target = GeoPoint(lat, lon)
+    if (zoom != null && zoom.isFinite()) {
+        mapView.controller.setZoom(zoom.coerceIn(4.0, 18.0))
+    }
+    if (mapView.isLaidOut && mapView.width > 0 && mapView.height > 0) {
+        mapView.controller.animateTo(target)
+    } else {
+        mapView.controller.setCenter(target)
+    }
+}
+
+/**
+ * Centers and zooms an osmdroid MapView on [points] without calling MapView.zoomToBoundingBox().
+ * osmdroid's zoomToBoundingBox() can enter an infinite main-thread loop inside
+ * Projection.getCloserPixel() when called before layout or inside a LazyColumn.
+ */
+internal fun fitOsmMapPoints(mapView: MapView, points: List<FindMyPoint>) {
+    val valid = points.filter { isValidMapCoordinate(it.latitude, it.longitude) }
+    if (valid.isEmpty()) return
+
+    val north = valid.maxOf { it.latitude }
+    val south = valid.minOf { it.latitude }
+    val east = valid.maxOf { it.longitude }
+    val west = valid.minOf { it.longitude }
+    val midLat = ((north + south) / 2.0).coerceIn(-85.0, 85.0)
+    val midLon = ((east + west) / 2.0).coerceIn(-180.0, 180.0)
+    val latSpan = (north - south).coerceAtLeast(0.0)
+    val lonSpan = (east - west).coerceAtLeast(0.0)
+    val cosLat = kotlin.math.cos(Math.toRadians(midLat)).coerceAtLeast(0.2)
+    val effectiveSpan = maxOf(latSpan / cosLat, lonSpan)
+
+    val targetZoom = if (effectiveSpan < 0.004) {
+        15.5
+    } else {
+        (kotlin.math.ln(360.0 / (effectiveSpan * 1.6)) / kotlin.math.ln(2.0)).coerceIn(4.0, 16.5)
+    }
+    mapView.controller.setZoom(targetZoom)
+    mapView.controller.setCenter(GeoPoint(midLat, midLon))
 }
 
 private fun navigate(context: android.content.Context, latitude: Double, longitude: Double) {

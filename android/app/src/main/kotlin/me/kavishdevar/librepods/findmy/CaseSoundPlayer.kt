@@ -172,6 +172,7 @@ class CaseSoundPlayer(context: Context) {
     val state: StateFlow<CaseSoundState> = _state.asStateFlow()
 
     private var activeGatt: BluetoothGatt? = null
+    private var activeGattLease: CaseGattCoordinator.Lease? = null
     private var activeCharacteristic: BluetoothGattCharacteristic? = null
     private var currentAttempt: AttemptKind = AttemptKind.DULT
     private var fallbackAllowed: Boolean = false
@@ -253,6 +254,8 @@ class CaseSoundPlayer(context: Context) {
             )
             return
         }
+        // User-initiated Case sound always preempts any background Owner Keep-Alive!
+        CaseGattCoordinator.preemptBackgroundNow("CaseSoundPlayer")
 
         // Tear down any prior session cleanly
         teardownConnection(resetState = false)
@@ -472,6 +475,15 @@ class CaseSoundPlayer(context: Context) {
                 if (token != sessionToken) return@launch
                 appendLog("Parked random_mac for unencrypted DULT attempt -> $cleared")
             }
+
+            if (activeGattLease == null) {
+                activeGattLease = CaseGattCoordinator.acquire(
+                    owner = "CaseSoundPlayer",
+                    priority = CaseGattCoordinator.Priority.USER_HIGH,
+                    waitTimeoutMs = 4_000L
+                )
+            }
+            if (token != sessionToken) return@launch
 
             appendLog("connectGatt(TRANSPORT_LE) → $mac [$label]")
             startAttemptTimeout(token, label)
@@ -1051,17 +1063,16 @@ class CaseSoundPlayer(context: Context) {
         }
         activeScanCallback = scanCallback
 
-        val filters = listOf(
-            ScanFilter.Builder()
-                .setManufacturerData(FindMyBeaconMatcher.APPLE_COMPANY_ID, byteArrayOf(0x00), byteArrayOf(0x00))
-                .build(),
-            ScanFilter.Builder()
-                .setServiceData(FindMyBeaconMatcher.DULT_PARCEL, byteArrayOf(0x00), byteArrayOf(0x00))
-                .build()
+        val knownCaseMacs = withContext(Dispatchers.Default) {
+            FindMyBeaconMatcher.buildKnownCaseMacs(appContext, table)
+        }
+        if (token != sessionToken) return null
+
+        val filters = FindMyBeaconMatcher.buildCaseAndFindMyScanFilters(
+            knownMacs = knownCaseMacs,
+            includeProximity0x07 = false
         )
-        val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build()
+        val settings = FindMyBeaconMatcher.buildLowLatencyScanSettings()
 
         runCatching { scanner.startScan(filters, settings, scanCallback) }
         val startMs = System.currentTimeMillis()
@@ -1075,6 +1086,22 @@ class CaseSoundPlayer(context: Context) {
         } finally {
             runCatching { scanner.stopScan(scanCallback) }
             if (activeScanCallback === scanCallback) activeScanCallback = null
+        }
+
+        // Crowd fallback: if BLE scan missed the Case among many nearby devices, fall back directly
+        // to the persisted/ratcheted Case MAC (HCI LE_Create_Connection bypasses scan congestion).
+        if (found == null && token == sessionToken && knownCaseMacs.isNotEmpty()) {
+            val fallbackMac = knownCaseMacs.first()
+            val randomDev = remoteLeDevice(adapter, fallbackMac, addressType = 1)
+            if (randomDev != null) {
+                appendLog("BLE scan missed Case in crowd – direct ratchet fallback to $fallbackMac")
+                return ResolvedCaseTarget(
+                    device = randomDev,
+                    mac = fallbackMac,
+                    addressTypeLabel = "Direct Ratchet LE (Random)",
+                    fmnaState = knownFmnaState ?: "UNKNOWN"
+                )
+            }
         }
         return found
     }
@@ -1146,6 +1173,9 @@ class CaseSoundPlayer(context: Context) {
             runCatching { g.disconnect() }
             runCatching { g.close() }
         }
+        val lease = activeGattLease
+        activeGattLease = null
+        CaseGattCoordinator.releaseImmediate(lease)
     }
 
     @SuppressLint("MissingPermission")
@@ -1313,29 +1343,36 @@ class CaseSoundPlayer(context: Context) {
         val caseRec = table.records.firstOrNull { it.kind == NearbyTargetKind.CASE } ?: return emptyList()
         var hit = table.byMac[macUpper]?.firstOrNull { it.kind == NearbyTargetKind.CASE }
         if (hit == null) {
-            hit = FindMyBeaconMatcher.wideSearchMac(appContext, table.records, macUpper)
-                ?.first
-                ?.takeIf { it.kind == NearbyTargetKind.CASE }
-        }
-        if (hit == null) {
-            appendLog("No ratchet step match for Case MAC $macUpper")
-            return emptyList()
+            hit = withContext(FindMyBeaconMatcher.wideSearchDispatcher) {
+                FindMyBeaconMatcher.wideSearchMac(appContext, table.records, macUpper)
+                    ?.first
+                    ?.takeIf { it.kind == NearbyTargetKind.CASE }
+            }
         }
 
         val primarySeed = caseRec.primarySecrets.firstOrNull()?.second ?: return emptyList()
         val nowMs = System.currentTimeMillis()
         val learnedStep = loadLearnedOwnerStep(nowMs)
         val wallStep = estimateWallClockPrimaryStep(caseRec, nowMs)
-        val matchedStep = hit.step
+        val matchedStep = hit?.step
+        if (matchedStep == null && learnedStep == null && wallStep == null) {
+            appendLog("No ratchet step match for Case MAC $macUpper")
+            return emptyList()
+        }
 
+        val matchedIsPrimary = matchedStep != null &&
+            (wallStep == null || kotlin.math.abs(matchedStep - wallStep) <= 48)
         val candidateSteps = linkedSetOf<Int>()
         if (learnedStep != null) {
             candidateSteps += learnedStep
             candidateSteps += learnedStep + 1
             candidateSteps += (learnedStep - 1).coerceAtLeast(0)
+            candidateSteps += learnedStep + 2
         }
-        candidateSteps += matchedStep + 1
-        candidateSteps += matchedStep
+        if (matchedIsPrimary && matchedStep != null) {
+            candidateSteps += matchedStep + 1
+            candidateSteps += matchedStep
+        }
         if (wallStep != null) {
             candidateSteps += wallStep
             candidateSteps += (wallStep - 1).coerceAtLeast(0)
@@ -1343,8 +1380,6 @@ class CaseSoundPlayer(context: Context) {
             candidateSteps += (wallStep - 2).coerceAtLeast(0)
             candidateSteps += wallStep + 2
         }
-        candidateSteps += matchedStep + 2
-        candidateSteps += (matchedStep - 1).coerceAtLeast(0)
 
         val maxCandidates = if (_state.value.mode == CaseSoundMode.AUTO) 4 else 6
         val orderedSteps = candidateSteps.take(maxCandidates)

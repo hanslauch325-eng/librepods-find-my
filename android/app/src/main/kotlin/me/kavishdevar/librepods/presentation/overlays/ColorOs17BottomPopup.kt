@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,7 +105,21 @@ internal fun ColorOs17BottomPopupContent(
         val case = batteries.find { it.component == BatteryComponent.CASE }
         val leftLvl = left?.level?.takeIf { it in 1..100 }
         val rightLvl = right?.level?.takeIf { it in 1..100 }
-        val caseLvl = case?.level?.takeIf { it in 1..100 }
+        val liveCaseLvl = case?.takeIf { it.level in 1..100 && it.status != BatteryStatus.DISCONNECTED }?.level
+        val keepAliveManager = remember(context) {
+            (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.ownerKeepAliveManager
+        }
+        val keepAliveState = keepAliveManager?.state?.collectAsState()?.value
+        val bestExactCase = keepAliveState?.let { keepAliveManager.bestExactCaseBattery() }
+        val (caseLvl, caseChg) = when {
+            liveCaseLvl != null && (bestExactCase == null || (case?.timestamp ?: 0L) >= bestExactCase.timestampMs) ->
+                liveCaseLvl to (case?.status == BatteryStatus.CHARGING || case?.status == BatteryStatus.OPTIMIZED_CHARGING)
+            bestExactCase != null && bestExactCase.isExact ->
+                bestExactCase.percent to (bestExactCase.chargingStatus == BatteryStatus.CHARGING || bestExactCase.chargingStatus == BatteryStatus.OPTIMIZED_CHARGING)
+            case != null && case.level in 1..100 ->
+                case.level to false
+            else -> null to false
+        }
 
         Box(
             modifier = Modifier
@@ -190,8 +205,7 @@ internal fun ColorOs17BottomPopupContent(
                                 if (caseLvl != null) {
                                     HorizontalBatteryColumn(
                                         level = caseLvl,
-                                        charging = case.status == BatteryStatus.CHARGING ||
-                                            case.status == BatteryStatus.OPTIMIZED_CHARGING,
+                                        charging = caseChg,
                                         fg = fg,
                                         lowColor = colors.error
                                     )

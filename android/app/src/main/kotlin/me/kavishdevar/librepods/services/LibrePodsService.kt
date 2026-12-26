@@ -156,6 +156,10 @@ class LibrePodsService: Service() {
         (application as LibrePodsApplication).leftBehindMonitor
     }
 
+    private val ownerKeepAliveManager by lazy {
+        (application as LibrePodsApplication).ownerKeepAliveManager
+    }
+
 
     private val bleManager by lazy {
         BLEManager(
@@ -200,6 +204,10 @@ class LibrePodsService: Service() {
 
     /** Wartet kurz auf gültige Akkustände, bevor das native ColorOS-Popup geöffnet wird. */
     private var popupWaitJob: Job? = null
+
+    /** Zeitstempel & MAC der letzten Bottom-Popup-Anzeige (verhindert Doppel-Popups). */
+    private var lastBottomPopupShownAtMs: Long = 0L
+    private var lastBottomPopupShownMac: String? = null
 
     /**
      * Gerät, für das Conversation Awareness die Wiedergabe pausiert hat.
@@ -385,8 +393,11 @@ class LibrePodsService: Service() {
                     pairingFlowStartedAt = 0L
                 }
 
-                // Ein bereits bekanntes Gerät hat Vorrang.
+                // Ein bereits bekanntes Gerät hat Vorrang; im Querformat kein Popup anzeigen.
                 if (proximityCardWindow.isVisible) return@collect
+                if (me.kavishdevar.librepods.xposed.coloros.isDisplayLandscape(this@LibrePodsService)) {
+                    return@collect
+                }
 
                 val model = AirPodsModel.fromProximityModelId(discovery.modelId)
                 val spec = AirPodsSpecs.getSpec(model)
@@ -833,6 +844,7 @@ class LibrePodsService: Service() {
             .filterIsInstance<AppleDevice>()
             .firstOrNull { it.connectionState.value == ConnectionState.CONNECTED }
         leftBehindMonitor.onServiceStarted(initialConnectedApple)
+        ownerKeepAliveManager.onServiceStarted()
 
         me.kavishdevar.librepods.xposed.coloros.publishAirPodsAddresses(
             this, serviceCoroutineScope, devices
@@ -944,6 +956,7 @@ class LibrePodsService: Service() {
 
     override fun onDestroy() {
         leftBehindMonitor.onServiceDestroyed()
+        ownerKeepAliveManager.onServiceDestroyed()
         colorOsControlReceiver?.let { runCatching { unregisterReceiver(it) } }
         colorOsControlReceiver = null
         virtualMic.shutdown()
@@ -1236,17 +1249,24 @@ class LibrePodsService: Service() {
             var previousConnection: ConnectionState? = null
             combine(
                 device.connectionState,
-                device.state.map { it.componentState }.distinctUntilChanged()
+                device.state.map { it.componentState to it.battery }.distinctUntilChanged()
             ) { connection, _ -> connection }
                 .collect { connection ->
                     val wasConnected = previousConnection == ConnectionState.CONNECTED
                     val nowConnected = connection == ConnectionState.CONNECTED
                     previousConnection = connection
                     when {
-                        !wasConnected && nowConnected -> leftBehindMonitor.onDeviceConnected(device)
-                        wasConnected && !nowConnected -> leftBehindMonitor.onDeviceDisconnected(device)
+                        !wasConnected && nowConnected -> {
+                            leftBehindMonitor.onDeviceConnected(device)
+                            ownerKeepAliveManager.onDeviceConnected(device)
+                        }
+                        wasConnected && !nowConnected -> {
+                            leftBehindMonitor.onDeviceDisconnected(device)
+                            ownerKeepAliveManager.onDeviceDisconnected(device)
+                        }
                         nowConnected -> leftBehindMonitor.onBudStateUpdated(device)
                     }
+                    ownerKeepAliveManager.onDeviceStateUpdated(device)
                 }
         }
     }
@@ -1688,6 +1708,14 @@ class LibrePodsService: Service() {
         state: AppleState,
         force: Boolean = false
     ) {
+        if (me.kavishdevar.librepods.xposed.coloros.isDisplayLandscape(this)) {
+            Log.i(
+                TAG,
+                "Gerät im Querformat – Bottom-Popup unterdrückt (${device.macAddress.toRedactedString()})"
+            )
+            return
+        }
+
         // Kein Popup, solange eine Verbindung steht, die älter als 3 s ist – oder eine
         // solche gerade erst geendet hat. Eine frische Verbindung blockiert nicht.
         if (!force && !proximityCardAllowed()) {
@@ -1743,6 +1771,27 @@ class LibrePodsService: Service() {
     }
 
     private fun showProximityCardWithBattery(device: AppleDevice, state: AppleState) {
+        if (me.kavishdevar.librepods.xposed.coloros.isDisplayLandscape(this)) {
+            Log.i(
+                TAG,
+                "Gerät im Querformat – Bottom-Popup unterdrückt (${device.macAddress.toRedactedString()})"
+            )
+            return
+        }
+        val mac = device.macAddress.value.uppercase()
+        val now = System.currentTimeMillis()
+        if (proximityCardWindow.isVisible && !unpairedCardShown) {
+            proximityCardWindow.updateBatteries(state.battery)
+            proximityCardWindow.updateConnectionState(device.connectionState.value == ConnectionState.CONNECTED)
+            return
+        }
+        if (now - lastBottomPopupShownAtMs in 0L..5_000L && lastBottomPopupShownMac.equals(mac, ignoreCase = true)) {
+            Log.d(TAG, "Doppeltes Bottom-Popup für ${device.macAddress.toRedactedString()} unterdrückt")
+            return
+        }
+        lastBottomPopupShownAtMs = now
+        lastBottomPopupShownMac = mac
+
         Log.i(
             TAG,
             "Deckel offen – Proximity-Karte zeigen (${device.macAddress.toRedactedString()})"
@@ -2467,8 +2516,34 @@ class LibrePodsService: Service() {
                 device?.state?.value?.battery?.find { it.component == BatteryComponent.LEFT }
             val rightBattery =
                 device?.state?.value?.battery?.find { it.component == BatteryComponent.RIGHT }
-            val caseBattery =
+            val liveCaseBattery =
                 device?.state?.value?.battery?.find { it.component == BatteryComponent.CASE }
+            val bestCaseReading = (application as? LibrePodsApplication)
+                ?.ownerKeepAliveManager?.bestExactCaseBattery()
+            val caseBattery = when {
+                liveCaseBattery != null &&
+                    liveCaseBattery.level in 1..100 &&
+                    liveCaseBattery.status != BatteryStatus.DISCONNECTED &&
+                    (bestCaseReading == null || liveCaseBattery.timestamp >= bestCaseReading.timestampMs) ->
+                    liveCaseBattery
+                bestCaseReading != null && bestCaseReading.isExact ->
+                    me.kavishdevar.librepods.core.devices.Battery(
+                        component = BatteryComponent.CASE,
+                        level = bestCaseReading.percent!!,
+                        status = if (bestCaseReading.chargingStatus == BatteryStatus.DISCONNECTED) {
+                            BatteryStatus.NOT_CHARGING
+                        } else {
+                            bestCaseReading.chargingStatus
+                        },
+                        source = if (bestCaseReading.source == me.kavishdevar.librepods.findmy.CaseBatterySource.AAP) {
+                            me.kavishdevar.librepods.core.devices.BatterySource.AACP
+                        } else {
+                            me.kavishdevar.librepods.core.devices.BatterySource.CASE_ADVERT
+                        },
+                        timestamp = bestCaseReading.timestampMs
+                    )
+                else -> liveCaseBattery
+            }
 
             it.setTextViewText(R.id.left_battery_widget, leftBattery?.let {
                 "${it.level}%"

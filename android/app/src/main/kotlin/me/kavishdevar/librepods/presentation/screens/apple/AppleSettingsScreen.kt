@@ -84,6 +84,7 @@ import me.kavishdevar.librepods.presentation.components.apple.AudioSettings
 import me.kavishdevar.librepods.presentation.components.apple.BatteryView
 import me.kavishdevar.librepods.presentation.components.apple.CallControlSettings
 import me.kavishdevar.librepods.presentation.components.apple.CaseChargingSoundsSection
+import me.kavishdevar.librepods.presentation.components.apple.OwnerKeepAliveSection
 import me.kavishdevar.librepods.presentation.components.apple.ConnectionSettings
 import me.kavishdevar.librepods.presentation.components.apple.HearingHealthSettings
 import me.kavishdevar.librepods.presentation.components.apple.NoiseControlSettings
@@ -618,6 +619,12 @@ fun AppleSettingsScreen(
                 item(key = "spacer_case_charging_sounds") { Spacer(modifier = Modifier.height(16.dp)) }
                 item(key = "case_charging_sounds") {
                     CaseChargingSoundsSection()
+                }
+                if (debugMode) {
+                    item(key = "spacer_owner_keep_alive") { Spacer(modifier = Modifier.height(16.dp)) }
+                    item(key = "owner_keep_alive") {
+                        OwnerKeepAliveSection()
+                    }
                 }
             }
 

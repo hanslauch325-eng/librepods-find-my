@@ -27,6 +27,8 @@ jobs:
       short_sha: ${{ steps.vars.outputs.short_sha }}
       app_version: ${{ steps.version.outputs.app_version }}
       version_code: ${{ steps.version.outputs.version_code }}
+      release_apk_artifact_id: ${{ steps.upload_release_apk.outputs.artifact-id }}
+      release_debug_apk_artifact_id: ${{ steps.upload_release_debug_apk.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -90,22 +92,28 @@ jobs:
       - id: vars
         run: echo "short_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
+        id: upload_release_apk
         if: github.event_name != 'pull_request'
         with:
-          name: apk-release
           path: release/*release.apk
+          archive: false
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
+        id: upload_pr_debug_apk
         if: github.event_name == 'pull_request'
         with:
-          name: apk-debug
           path: android/app/build/outputs/apk/foss/debug/app-foss-debug.apk
+          archive: false
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
+        id: upload_release_debug_apk
         if: github.event_name != 'pull_request'
         with:
-          name: apk-debug
           path: release/*debug.apk
+          archive: false
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         if: github.event_name != 'pull_request'
@@ -161,13 +169,13 @@ jobs:
       - name: Download release APK
         uses: actions/download-artifact@v8
         with:
-          name: apk-release
+          artifact-ids: ${{ needs.build.outputs.release_apk_artifact_id }}
           path: artifacts/apk-release
 
       - name: Download debug APK
         uses: actions/download-artifact@v8
         with:
-          name: apk-debug
+          artifact-ids: ${{ needs.build.outputs.release_debug_apk_artifact_id }}
           path: artifacts/apk-debug
 
       - name: Find previous release

@@ -18,19 +18,20 @@
 
 package me.kavishdevar.librepods.presentation.components.apple
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,26 +40,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import me.kavishdevar.librepods.debug.FindMyKeyVault
+import me.kavishdevar.librepods.presentation.components.primitives.StyledIconButton
+import me.kavishdevar.librepods.presentation.icons.LocalIcons
 
 /**
- * Der Einstieg in Find My - und die einzige Stelle, die entscheidet, was zu sehen ist.
- *
- * <p><b>Sind die Schluessel schon da, geht es direkt zur Karte.</b> Das ist der Normalfall:
- * die Ablage liegt verschluesselt auf dem Geraet, ein zweites Anmelden waere unnoetig und
- * wuerde Apple nur einen weiteren Geraete-Eintrag bescheren.
- *
- * <p><b>Sonst die Anmeldung</b>, in derselben Form wie bisher. Sobald der Import die Schluessel
- * abgelegt hat, springt die Ansicht von selbst auf die Karte - der Nutzer muss nicht zurueck
- * und neu tippen.
- *
- * <p><b>Zurueck zur Anmeldung</b> fuehrt nur ein Fehlerfall: die Karte bietet den Weg an, wenn
- * die Konto-Ablage fehlt (etwa nach einem abgelaufenen Token, den die Sitzung nicht selbst
- * erneuern konnte).
+ * Entry point for Find My in the normal LibrePods app.
+ * Shows the Find My map when BeaconStore keys are stored, or the iCloud Sign-In flow otherwise.
  */
 @Composable
 fun FindMyGateway(
@@ -68,50 +60,60 @@ fun FindMyGateway(
     val context = LocalContext.current
     val keys = remember(context) { FindMyKeyVault(context) }
 
-    // Bei jedem Oeffnen neu gelesen: der Nutzer kann den Import in einer frueheren Sitzung
-    // erledigt haben, und dann soll der Umweg ueber die Anmeldung entfallen.
     var hasKeys by remember { mutableStateOf(keys.exists()) }
+    var focusTarget by remember(initialFocus) { mutableStateOf(initialFocus) }
 
-    if (hasKeys || initialFocus != null) {
+    if (hasKeys || focusTarget != null) {
         FindMyMapScreen(
             onClose = onClose,
-            onNeedsLogin = { hasKeys = false },
-            initialFocus = initialFocus
+            onNeedsLogin = {
+                focusTarget = null
+                hasKeys = false
+            },
+            initialFocus = focusTarget
         )
         return
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    val backdrop = rememberLayerBackdrop()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(24.dp))
-                    .clickable(onClick = onClose)
+            StyledIconButton(
+                onClick = onClose
             ) {
-                Text(
-                    "‹",
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                Icon(
+                    imageVector = LocalIcons.current.ArrowBack,
+                    contentDescription = "Back"
                 )
             }
-            Text("Find My", style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = "Find My",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
         }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp)
         ) {
             FindMyLoginCard(
-                backdrop = rememberLayerBackdrop(),
+                backdrop = backdrop,
                 onKeysRecovered = { hasKeys = true }
             )
         }

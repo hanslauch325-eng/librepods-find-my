@@ -217,7 +217,7 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
         }.onFailure { Log.d(TAG, "AirpodsSettingViewModel hooks unavailable", it) }
 
         // Track active AirpodsDiscoveryActivity so LibrePods can dismiss it on lid-close / in-ear
-        // and suppress duplicate or unsolicited ColorOS popups racing with LibrePods.
+        // and suppress duplicate, landscape, or unsolicited ColorOS popups racing with LibrePods.
         runCatching {
             val discCls = host.loader.loadClass(
                 "com.heytap.mydevices.plugin.airpods.ui.AirpodsDiscoveryActivity"
@@ -235,21 +235,52 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
                         ?: act?.intent?.getStringExtra("address")
                         ?: act?.intent?.getStringExtra("device_mac")
                 }.getOrNull()
+                val inLandscape = act != null && isDisplayLandscape(act)
                 val suppressUnsolicited = !fromLibrePods &&
-                    host.active() != null &&
-                    (intentMac == null || host.matchesPods(intentMac))
-                val suppressDuplicate = existingAlive || (now - host.lastDiscoveryShownAt in 0L..8_000L)
+                    host.isEnabled() &&
+                    (if (intentMac != null) host.matchesPods(intentMac) else host.hasKnownPods())
+                val suppressDuplicate = existingAlive ||
+                    (now - host.lastDiscoveryShownAt in 0L..8_000L) ||
+                    (now - host.lastDiscoveryClosedAt in 0L..3_000L)
+                val shouldSuppress = inLandscape || suppressUnsolicited || suppressDuplicate
+                if (shouldSuppress && act != null) {
+                    // Finish immediately and suppress window transition so no second popup flashes.
+                    val res = chain.proceed()
+                    Log.i(
+                        TAG,
+                        "Suppressed AirpodsDiscoveryActivity (lp=$fromLibrePods, land=$inLandscape, dup=$suppressDuplicate, unsol=$suppressUnsolicited)"
+                    )
+                    runCatching {
+                        act.javaClass.getDeclaredMethod("dismissDialog").apply { isAccessible = true }.invoke(act)
+                    }
+                    act.finish()
+                    @Suppress("DEPRECATION")
+                    runCatching { act.overridePendingTransition(0, 0) }
+                    return@intercept res
+                }
                 val res = chain.proceed()
                 if (act != null) {
-                    if (suppressUnsolicited || suppressDuplicate) {
-                        Log.i(TAG, "Suppressed duplicate/unsolicited AirpodsDiscoveryActivity (lp=$fromLibrePods, dup=$suppressDuplicate, unsol=$suppressUnsolicited)")
-                        act.finish()
-                    } else {
-                        host.lastDiscoveryShownAt = now
-                        host.activeDiscoveryActivity = java.lang.ref.WeakReference(act)
-                    }
+                    host.lastDiscoveryShownAt = now
+                    host.activeDiscoveryActivity = java.lang.ref.WeakReference(act)
                 }
                 res
+            }
+            runCatching {
+                val onNewIntent = discCls.getDeclaredMethod("onNewIntent", android.content.Intent::class.java)
+                host.module.hook(onNewIntent).intercept { chain ->
+                    val act = chain.thisObject as? android.app.Activity
+                    val inLandscape = act != null && isDisplayLandscape(act)
+                    if (inLandscape && act != null) {
+                        Log.i(TAG, "Closing AirpodsDiscoveryActivity onNewIntent in landscape")
+                        act.finish()
+                        return@intercept null
+                    }
+                    if (act != null && host.activeDiscoveryActivity?.get() === act && !act.isFinishing && !act.isDestroyed) {
+                        Log.d(TAG, "Absorbing duplicate onNewIntent on already-visible AirpodsDiscoveryActivity")
+                        return@intercept null
+                    }
+                    chain.proceed()
+                }
             }
             val onDestroy = discCls.getDeclaredMethod("onDestroy")
             host.module.hook(onDestroy).intercept { chain ->

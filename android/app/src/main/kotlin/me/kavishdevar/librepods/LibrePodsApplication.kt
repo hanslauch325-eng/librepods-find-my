@@ -58,6 +58,13 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
         me.kavishdevar.librepods.findmy.LeftBehindMonitor(applicationContext)
     }
 
+    /**
+     * Periodischer + reaktiver Owner-Keep-Alive & BLE-Case-Akku-Manager (Phase 1).
+     */
+    val ownerKeepAliveManager by lazy {
+        me.kavishdevar.librepods.findmy.OwnerKeepAliveManager(applicationContext)
+    }
+
     val healthConnectClient: HealthConnectClient? by lazy {
         val status = HealthConnectClient.getSdkStatus(this)
         if (status == HealthConnectClient.SDK_AVAILABLE) {

@@ -88,6 +88,11 @@ internal object ColorOsNativeSubpages {
     private var findMySyncRequestedAt: Long = 0L
     private var findMyInfoBeforeSync: String? = null
     private var lastLiveAutoInfo: String = ""
+    @Volatile var lastFindMySignedIn: Boolean = false
+    @Volatile private var forcedSignedOutUntilMs: Long = 0L
+
+    fun effectiveFindMySignedIn(live: ColorOsPodsState?): Boolean =
+        (live?.findMySignedIn == true) && System.currentTimeMillis() > forcedSignedOutUntilMs
     private val cyclePrefRefs = mutableMapOf<Int, java.lang.ref.WeakReference<Any>>()
     private var localCycleMask: Int = 0x0E
     private var findMyPinLat = 51.163375
@@ -202,13 +207,19 @@ internal object ColorOsNativeSubpages {
                     }
                     "me.kavishdevar.librepods.COLOROS_FINDMY_UPDATED" -> {
                         val status = intent.getStringExtra("status").orEmpty()
+                        if (intent.getBooleanExtra("account_changed", false)) {
+                            val nowSignedIn = intent.getBooleanExtra("signed_in", false)
+                            if (nowSignedIn) {
+                                forcedSignedOutUntilMs = 0L
+                            } else {
+                                forcedSignedOutUntilMs = System.currentTimeMillis() + 5_000L
+                            }
+                        }
                         findMySyncRequestedAt = 0L
                         findMySyncNowPrefRef?.get()?.let { pref ->
                             setSummary(
                                 pref,
-                                status.ifBlank {
-                                    loc("Location synchronized.", "Standort synchronisiert.")
-                                }
+                                status.ifBlank { "Location synchronized." }
                             )
                         }
                     }
@@ -2016,9 +2027,10 @@ internal object ColorOsNativeSubpages {
         "workout" -> loc("Workout", "Workout")
         "recordings" -> loc("Recorder", "Aufnahme")
         "transparency" -> loc("Customize Transparency", "Transparenz anpassen")
-        "find_my" -> loc("Find My", "Wo ist?")
+        "find_my" -> "Find My"
         "find_my_nearby" -> "Find Nearby"
         "find_my_left_behind" -> "Notify When Left Behind"
+        "find_my_sign_out" -> "Sign Out of iCloud"
         "version_info" -> loc("About & Version", "Info & Version")
         else -> "AirPods"
     }
@@ -2810,13 +2822,14 @@ internal object ColorOsNativeSubpages {
             "find_my" -> {
                 registerLiveSubpageReceiver(ctx)
                 lastLiveAutoInfo = live?.findMyAutoInfo.orEmpty()
-                val signedIn = live?.findMySignedIn == true
+                val signedIn = (live?.findMySignedIn == true) && System.currentTimeMillis() > forcedSignedOutUntilMs
+                lastFindMySignedIn = signedIn
                 if (!signedIn) {
-                    val loginCat = makeCat("lp_sp_fm_login", 10, loc("Find My", "Wo ist?"))
+                    val loginCat = makeCat("lp_sp_fm_login", 10, "iCloud Find My")
                     val signInPref = newPref(prefCls).apply {
                         setKey(this, "lp_sp_fm_signin")
-                        setTitle(this, loc("Sign in with iCloud", "Mit iCloud anmelden"))
-                        setSummary(this, loc("Sign in with your Apple Account to locate your AirPods.", "Melde dich mit deinem Apple-Account an, um deine AirPods zu orten."))
+                        setTitle(this, "Sign in with iCloud")
+                        setSummary(this, "Sign in with your Apple Account to locate your AirPods and recover Find My keys.")
                         setPersistent(this, false)
                         setIconSpaceReserved(this, false)
                         setOrder(this, 1)
@@ -2852,7 +2865,7 @@ internal object ColorOsNativeSubpages {
                     val mapCat = makeCat("lp_sp_fm_map_cat", 10)
                     val mapPref = newPref(prefCls).apply {
                         setKey(this, KEY_FINDMY_MAP)
-                        setTitle(this, loc("Location", "Standort"))
+                        setTitle(this, "Location")
                         setPersistent(this, false)
                         setIconSpaceReserved(this, false)
                         setSelectable(this, false)
@@ -2861,26 +2874,26 @@ internal object ColorOsNativeSubpages {
                     addPref(cl, mapCat, mapPref)
 
                     // 2. Charging Case, Left AirPod, Right AirPod with real AirPods Pro 3 icons
-                    val devCat = makeCat("lp_sp_fm_devs", 20, loc("Devices", "Geräte"))
+                    val devCat = makeCat("lp_sp_fm_devs", 20, "Devices")
                     fun matchEntry(vararg needles: String): FmEntry? =
                         parsed.firstOrNull { e -> needles.any { e.label.lowercase(Locale.ROOT).contains(it) } }
                     val rows = listOf(
-                        Triple(loc("Charging Case", "Ladecase"), "case", matchEntry("case", "ladecase", "etui") ?: parsed.getOrNull(0)),
-                        Triple(loc("Left AirPod", "Linker AirPod"), "left", matchEntry("left", "links", "linker") ?: parsed.getOrNull(1)),
-                        Triple(loc("Right AirPod", "Rechter AirPod"), "right", matchEntry("right", "rechts", "rechter") ?: parsed.getOrNull(2))
+                        Triple("Charging Case", "case", matchEntry("case", "ladecase", "etui") ?: parsed.getOrNull(0)),
+                        Triple("Left AirPod", "left", matchEntry("left", "links", "linker") ?: parsed.getOrNull(1)),
+                        Triple("Right AirPod", "right", matchEntry("right", "rechts", "rechter") ?: parsed.getOrNull(2))
                     )
                     rows.forEachIndexed { idx, (title, iconKind, entry) ->
                         val summary = if (entry?.lat != null && entry.lon != null) {
                             val ageMin = if (entry.ts != null) ((System.currentTimeMillis() - entry.ts) / 60_000L).coerceAtLeast(0L) else 0L
                             val ageTxt = when {
-                                ageMin < 1L -> loc("Just now", "Gerade eben")
-                                ageMin < 60L -> loc("${ageMin}m ago", "vor ${ageMin} Min.")
-                                else -> loc("${ageMin / 60}h ago", "vor ${ageMin / 60} Std.")
+                                ageMin < 1L -> "Just now"
+                                ageMin < 60L -> "${ageMin}m ago"
+                                else -> "${ageMin / 60}h ago"
                             }
                             val srcTag = if (entry.src.isNotBlank()) " · ${entry.src}" else ""
                             "$ageTxt$srcTag • ${String.format(Locale.US, "%.4f, %.4f", entry.lat, entry.lon)}"
                         } else {
-                            loc("No location available yet", "Noch kein Standort verfügbar")
+                            "No location available yet"
                         }
                         val p = newPref(prefCls).apply {
                             setKey(this, "lp_sp_fm_dev_$idx")
@@ -2950,18 +2963,18 @@ internal object ColorOsNativeSubpages {
                     findMyLeftBehindPrefRef = java.lang.ref.WeakReference(leftBehindPref)
 
                     // 3. Synchronization: button for Sync Now + switch for Auto Sync every 15 min
-                    val syncCat = makeCat("lp_sp_fm_sync", 30, loc("Synchronization", "Synchronisierung"))
+                    val syncCat = makeCat("lp_sp_fm_sync", 30, "Synchronization")
                     val syncNowPref = newPref(prefCls).apply {
                         setKey(this, "lp_sp_fm_sync_now")
-                        setTitle(this, loc("Synchronize location now", "Standort jetzt synchronisieren"))
-                        setSummary(this, loc("Fetch the latest Find My sighting immediately.", "Ruft sofort die neueste Find-My-Sichtung ab."))
+                        setTitle(this, "Synchronize location now")
+                        setSummary(this, "Fetch the latest Find My sighting immediately.")
                         setPersistent(this, false)
                         setIconSpaceReserved(this, false)
                         setOrder(this, 1)
                         setOnClick(this, cl) {
                             findMySyncRequestedAt = System.currentTimeMillis()
                             findMyInfoBeforeSync = lastLiveAutoInfo
-                            setSummary(this, loc("Synchronizing…", "Synchronisiere…"))
+                            setSummary(this, "Synchronizing…")
                             onControl("findmy_sync_now", 1)
                         }
                     }
@@ -2969,14 +2982,95 @@ internal object ColorOsNativeSubpages {
                     addPref(cl, syncCat, syncNowPref)
                     val autoPref = addSwitch(
                         syncCat, "lp_sp_fm_auto", 2,
-                        loc("Synchronize automatically", "Automatisch synchronisieren"),
+                        "Synchronize automatically",
                         live?.findMyAutoInfo?.takeIf { it.isNotBlank() }?.let {
-                            loc("Updates every 15 min • $it", "Aktualisiert alle 15 Min. • $it")
-                        } ?: loc("Updates every 15 minutes in background.", "Aktualisiert alle 15 Minuten im Hintergrund."),
+                            "Updates every 15 min • $it"
+                        } ?: "Updates every 15 minutes in background.",
                         live?.findMyAutoSync == true, true, "findmy_auto_sync"
                     )
                     findMyAutoPrefRef = java.lang.ref.WeakReference(autoPref)
+
+                    // 4. iCloud Account: Sign Out & Forget Keys
+                    val accountCat = makeCat("lp_sp_fm_account", 40, "iCloud Account")
+                    val signOutPref = newPref(prefCls).apply {
+                        setKey(this, "lp_sp_fm_signout")
+                        setTitle(this, "Sign Out of iCloud")
+                        setSummary(this, "Forget stored Find My keys and sign out")
+                        setPersistent(this, false)
+                        setIconSpaceReserved(this, false)
+                        setOrder(this, 1)
+                        setOnClick(this, cl) {
+                            onOpenSubpage("find_my_sign_out")
+                        }
+                    }
+                    addPref(cl, accountCat, signOutPref)
                 }
+            }
+            "find_my_sign_out" -> {
+                registerLiveSubpageReceiver(ctx)
+                val infoCat = makeCat("lp_sp_fm_so_info_cat", 10, "iCloud Account")
+                val infoPref = newPref(prefCls).apply {
+                    setKey(this, "lp_sp_fm_so_info")
+                    setTitle(this, "What happens when you sign out?")
+                    setSummary(
+                        this,
+                        "Signing out removes your iCloud Find My session, forgets all stored BeaconStore keys and cached locations, and turns off background auto-refresh. You can sign back in anytime with your Apple Account and device passcode to recover your keys."
+                    )
+                    setPersistent(this, false)
+                    setIconSpaceReserved(this, false)
+                    setSelectable(this, false)
+                    setOrder(this, 1)
+                }
+                addPref(cl, infoCat, infoPref)
+
+                val actCat = makeCat("lp_sp_fm_so_act_cat", 20, "Actions")
+                val confirmTitle = android.text.SpannableString("Sign Out & Forget Keys").apply {
+                    setSpan(
+                        android.text.style.ForegroundColorSpan(0xFFE82A18.toInt()),
+                        0,
+                        length,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+                val confirmPref = newPref(prefCls).apply {
+                    setKey(this, "lp_sp_fm_so_confirm")
+                    runCatching {
+                        javaClass.getMethod("setTitle", CharSequence::class.java).invoke(this, confirmTitle)
+                    }.onFailure {
+                        setTitle(this, "Sign Out & Forget Keys")
+                    }
+                    setSummary(this, "Remove iCloud session and erase stored Find My keys")
+                    setPersistent(this, false)
+                    setIconSpaceReserved(this, false)
+                    setOrder(this, 1)
+                    setOnClick(this, cl) {
+                        forcedSignedOutUntilMs = System.currentTimeMillis() + 6_000L
+                        lastFindMySignedIn = false
+                        onControl("findmy_sign_out", 1)
+                        runCatching {
+                            android.widget.Toast.makeText(
+                                ctx.applicationContext,
+                                "Signed out of iCloud. Stored Find My keys forgotten.",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        onOpenSubpage("find_my")
+                    }
+                }
+                addPref(cl, actCat, confirmPref)
+
+                val cancelPref = newPref(prefCls).apply {
+                    setKey(this, "lp_sp_fm_so_cancel")
+                    setTitle(this, "Cancel")
+                    setSummary(this, "Keep your iCloud session and stored keys")
+                    setPersistent(this, false)
+                    setIconSpaceReserved(this, false)
+                    setOrder(this, 2)
+                    setOnClick(this, cl) {
+                        onOpenSubpage("find_my")
+                    }
+                }
+                addPref(cl, actCat, cancelPref)
             }
             "find_my_nearby" -> {
                 registerLiveSubpageReceiver(ctx)

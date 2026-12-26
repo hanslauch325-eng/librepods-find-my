@@ -178,6 +178,14 @@ class NearbyFinder(context: Context) {
         /** Watchdog startet den BLE-Scan sauber neu, falls ColorOS/Android > 4 s keine Pakete liefert. */
         private const val SCAN_WATCHDOG_STALL_MS = 4_000L
         private const val SCAN_RESTART_COOLDOWN_MS = 10_000L
+        /** Falls das Case > 14 s schweigt (z. B. APCF voll / dedup hängt), Scan schonend recyceln. */
+        private const val CASE_STALL_RESTART_MS = 14_000L
+        private const val CASE_STALL_COOLDOWN_MS = 20_000L
+        /** Companion-Batch-Scan-Flush: umgeht Androids le_scanning_reassembler.cc:57 Drops! */
+        private const val BATCH_SCAN_REPORT_DELAY_MS = 2_000L
+        private const val BATCH_SCAN_FLUSH_INTERVAL_MS = 650L
+        /** Doppel-Treffer von Regular- und Batch-Scan innerhalb < 180 ms nicht doppelt in EMA zählen. */
+        private const val DUPLICATE_SAMPLE_WINDOW_MS = 180L
         private const val GATT_CONNECT_TIMEOUT_MS = 4_000L
         private const val GATT_RECONNECT_COOLDOWN_MS = 30_000L
         private const val GATT_FALLBACK_AFTER_MS = 8_000L
@@ -256,6 +264,9 @@ class NearbyFinder(context: Context) {
     private var started = false
     @Volatile
     private var scanning = false
+    @Volatile
+    private var batchScanning = false
+    private var batchFlushJob: Job? = null
     @Volatile
     private var lastScanPacketElapsedMs = 0L
     @Volatile
@@ -394,6 +405,7 @@ class NearbyFinder(context: Context) {
         }
 
         // BLE-Scan SOFORT starten (0 ms Verzögerung), während Keys parallel aus Cache/Ratchet geladen werden
+        me.kavishdevar.librepods.core.bluetooth.ble.BLEManager.addCaseAdvListener(bleManagerCaseListener)
         startBleScan(adapter, unfiltered = false)
         startTicker(newScope)
         startKeyRefreshLoop(newScope)
@@ -411,17 +423,8 @@ class NearbyFinder(context: Context) {
     @SuppressLint("MissingPermission")
     fun stop() {
         started = false
-        val wasScanning = scanning
-        scanning = false
-        if (wasScanning) {
-            try {
-                if (hasScanPermission()) {
-                    bluetoothManager?.adapter?.bluetoothLeScanner?.stopScan(scanCallback)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "stopScan fehlgeschlagen", e)
-            }
-        }
+        me.kavishdevar.librepods.core.bluetooth.ble.BLEManager.removeCaseAdvListener(bleManagerCaseListener)
+        stopBleScans(bluetoothManager?.adapter)
         closeRssiGatt()
         lastScanPacketElapsedMs = 0L
         lastScanStartElapsedMs = 0L
@@ -869,32 +872,44 @@ class NearbyFinder(context: Context) {
      * 3. Erst als letzten Fallback Primary-Secrets mit ±240 Schritten.
      */
     private fun scheduleWideMatchSearch(macUpper: String, rssi: Int, isDult: Boolean) {
-        if (wideCheckedMacs.putIfAbsent(macUpper, true) != null) return
         val records = parsedRecords
-        if (records.isEmpty()) {
-            wideCheckedMacs.remove(macUpper)
-            return
-        }
+        if (records.isEmpty()) return
 
-        scope?.launch(Dispatchers.Default) {
+        // In crowded rooms with dozens of nearby iPhones/AirTags, don't waste CPU wide-searching
+        // strangers once all expected targets already have a fresh Find My match.
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val anyUnmatchedTarget = records.any { rec ->
+            val t = trackers[rec.kind]
+            t == null || t.lastFindMyElapsedMs == 0L || (nowElapsed - t.lastFindMyElapsedMs) >= LOST_AFTER_MS
+        }
+        if (!anyUnmatchedTarget) return
+
+        // Ignore weak distant strangers when crowded; prioritize strong/nearby beacons & 0xFCB2.
+        if (!isDult && rssi < -84) return
+        if (wideCheckedMacs.size >= 24 && !(isDult && rssi >= -72)) return
+        if (wideCheckedMacs.putIfAbsent(macUpper, true) != null) return
+
+        scope?.launch(FindMyBeaconMatcher.wideSearchDispatcher) {
             try {
                 val now = System.currentTimeMillis()
                 val sharedPairing = records.firstNotNullOfOrNull { it.pairingDateEpochMs }
                 var found: DerivedTarget? = null
 
                 // Noch nicht gematchte Targets (z. B. linker/rechter Bud) zuerst durchsuchen!
-                val nowElapsed = SystemClock.elapsedRealtime()
+                val nowEl = SystemClock.elapsedRealtime()
                 val prioritized = records.sortedBy { rec ->
                     val t = trackers[rec.kind]
-                    val hasFreshFindMy = t != null && t.lastFindMyElapsedMs > 0L && (nowElapsed - t.lastFindMyElapsedMs) < LOST_AFTER_MS
+                    val hasFreshFindMy = t != null && t.lastFindMyElapsedMs > 0L && (nowEl - t.lastFindMyElapsedMs) < LOST_AFTER_MS
                     if (hasFreshFindMy) 1 else 0
                 }
 
                 // Stufe 1: Secondary-Secrets aller Records zuerst (extrem schnell, ~30 ms!)
                 secLoop@ for (rec in prioritized) {
+                    if (!isActive) return@launch
                     val sCenters = candidateSecondaryDays(rec, sharedPairing, now)
                     val maxDay = sCenters.maxOrNull() ?: 0
                     for ((label, secSecret) in rec.secondarySecrets) {
+                        if (!isActive) return@launch
                         val mat = BeaconKeyMaterial(rec.privateKey, secSecret, secSecret)
                         val rawRanges = mutableListOf<IntRange>(0..maxOf(maxDay + 14, 60))
                         for (d in sCenters) {
@@ -903,6 +918,7 @@ class NearbyFinder(context: Context) {
                         val ranges = mergeRanges(rawRanges)
                         val ref = sCenters.firstOrNull() ?: 0
                         for (range in ranges) {
+                            if (!isActive) return@launch
                             val keys = runCatching {
                                 BeaconRatchet.deriveRange(mat, range.first, range.last)
                             }.getOrDefault(emptyList())
@@ -930,8 +946,10 @@ class NearbyFinder(context: Context) {
                 if (found == null) {
                     tierLoop@ for (halfWin in intArrayOf(WIDE_PRIMARY_FAST_HALF_WINDOW, WIDE_PRIMARY_HALF_WINDOW)) {
                         for (rec in prioritized) {
+                            if (!isActive) return@launch
                             val pCenters = candidatePrimarySteps(rec, sharedPairing, now)
                             for ((label, secret) in rec.primarySecrets) {
+                                if (!isActive) return@launch
                                 val mat = BeaconKeyMaterial(rec.privateKey, secret)
                                 val ranges = mergeRanges(
                                     pCenters.map { c ->
@@ -940,6 +958,7 @@ class NearbyFinder(context: Context) {
                                 )
                                 val ref = pCenters.firstOrNull() ?: 0
                                 for (range in ranges) {
+                                    if (!isActive) return@launch
                                     val keys = runCatching {
                                         BeaconRatchet.deriveRange(mat, range.first, range.last)
                                     }.getOrDefault(emptyList())
@@ -1000,23 +1019,12 @@ class NearbyFinder(context: Context) {
             return
         }
 
-        // Explizite 1-Byte-Wildcard-Masken (0x00 / 0x00), damit Qualcomm/ColorOS APCF-Hardwarefilter
-        // 0xFCB2 Service Data und 0x004C Manufacturer Data zuverlässig matchen (leere byteArrayOf()
-        // werden auf einigen HALs stillschweigend verworfen!).
+        // Kompakter 3-Slot-Hardware-Filter (0xFCB2 + 0x12 + 0x07): vermeidet APCF-Überlauf
+        // (availableSpace=0) auf Qualcomm-Chips, wenn GMS/ColorOS-Scanner parallel laufen.
         val filters: List<ScanFilter>? = if (unfiltered) {
             null
         } else {
-            listOf(
-                ScanFilter.Builder()
-                    .setManufacturerData(APPLE_COMPANY_ID, byteArrayOf(0x00), byteArrayOf(0x00))
-                    .build(),
-                ScanFilter.Builder()
-                    .setServiceData(DULT_PARCEL, byteArrayOf(0x00), byteArrayOf(0x00))
-                    .build(),
-                ScanFilter.Builder()
-                    .setServiceUuid(DULT_PARCEL)
-                    .build()
-            )
+            FindMyBeaconMatcher.buildNearbyScanFilters()
         }
 
         // Legacy 1M Channels (37/38/39) mit 100% Duty-Cycle: Alle Apple 0xFCB2 / 0x12 / 0x07
@@ -1041,7 +1049,7 @@ class NearbyFinder(context: Context) {
             scanner.startScan(filters, settings, scanCallback)
             scanning = true
             _state.value = _state.value.copy(isScanning = true, errorMessage = null)
-            Log.i(TAG, "BLE Nearby Scan started (unfiltered=$unfiltered, LOW_LATENCY, legacy=true, PHY_LE_1M)")
+            Log.i(TAG, "BLE Nearby Scan started (unfiltered=$unfiltered, LOW_LATENCY, legacy=true, PHY_LE_1M, filters=${filters?.size ?: 0})")
         } catch (e: Exception) {
             scanning = false
             Log.e(TAG, "startScan failed", e)
@@ -1049,6 +1057,63 @@ class NearbyFinder(context: Context) {
                 isScanning = false,
                 errorMessage = "Could not start BLE scan: ${e.message}"
             )
+            return
+        }
+
+        // Companion-Batch-Scan: Androids le_scanning_reassembler.cc:57 verwirft bei aktivem
+        // Regular-Scan ca. 40-50% der Case-ADV_IND-Pakete, wenn keine SCAN_RSP ankommt.
+        // Hardware-Batch-Scan + 650ms-Flush liest direkt aus dem Controller-FIFO und fängt
+        // genau diese sonst verworfenen Case-/Bud-Pakete sauber auf!
+        startCompanionBatchScan(adapter, filters)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startCompanionBatchScan(adapter: BluetoothAdapter, filters: List<ScanFilter>?) {
+        if (!started || batchScanning) return
+        if (!adapter.isOffloadedScanBatchingSupported) return
+        val scanner = adapter.bluetoothLeScanner ?: return
+        val activeScope = scope ?: return
+
+        val batchBuilder = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+            .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
+            .setReportDelay(BATCH_SCAN_REPORT_DELAY_MS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            batchBuilder.setLegacy(true)
+            batchBuilder.setPhy(BluetoothDevice.PHY_LE_1M)
+        }
+        try {
+            scanner.startScan(filters, batchBuilder.build(), batchScanCallback)
+            batchScanning = true
+            batchFlushJob?.cancel()
+            batchFlushJob = activeScope.launch {
+                while (isActive && started && batchScanning) {
+                    delay(BATCH_SCAN_FLUSH_INTERVAL_MS)
+                    if (!hasScanPermission()) break
+                    runCatching { scanner.flushPendingScanResults(batchScanCallback) }
+                }
+            }
+            Log.i(TAG, "BLE Nearby companion batch scan started (flush=${BATCH_SCAN_FLUSH_INTERVAL_MS}ms)")
+        } catch (e: Exception) {
+            batchScanning = false
+            Log.w(TAG, "Companion batch scan unavailable: ${e.message}")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopBleScans(adapter: BluetoothAdapter?) {
+        batchFlushJob?.cancel()
+        batchFlushJob = null
+        val scanner = if (hasScanPermission()) adapter?.bluetoothLeScanner else null
+        if (batchScanning) {
+            batchScanning = false
+            runCatching { scanner?.stopScan(batchScanCallback) }
+        }
+        if (scanning) {
+            scanning = false
+            runCatching { scanner?.stopScan(scanCallback) }
         }
     }
 
@@ -1061,20 +1126,34 @@ class NearbyFinder(context: Context) {
         val silentMs = nowElapsed - maxOf(lastScanPacketElapsedMs, lastScanStartElapsedMs)
         val sinceRestartMs = nowElapsed - lastScanStartElapsedMs
         val neverReceivedSinceStart = lastScanPacketElapsedMs <= lastScanStartElapsedMs
-        val cooldown = if (neverReceivedSinceStart) SCAN_WATCHDOG_STALL_MS else SCAN_RESTART_COOLDOWN_MS
-        if (silentMs < SCAN_WATCHDOG_STALL_MS || sinceRestartMs < cooldown) return
+        val globalCooldown = if (neverReceivedSinceStart) SCAN_WATCHDOG_STALL_MS else SCAN_RESTART_COOLDOWN_MS
+        val globalStalled = silentMs >= SCAN_WATCHDOG_STALL_MS && sinceRestartMs >= globalCooldown
 
-        // Falls aktueller Modus 0 Pakete geliefert hat, zwischen ungefiltert und gefiltert umschalten
-        if (neverReceivedSinceStart) {
+        // Case-spezifischer Stall-Check: Wenn Buds weiter senden, merkt der globale Check nicht,
+        // dass der Case-Filter/Reassembler festhängt. Sanfter Neustart max. alle 20 s.
+        val caseTracker = trackers[NearbyTargetKind.CASE]
+        val caseLastMs = caseTracker?.let { synchronized(it) { it.lastPacketElapsedMs } } ?: 0L
+        val caseSilentMs = nowElapsed - maxOf(caseLastMs, lastScanStartElapsedMs)
+        val caseNeverSeenSinceStart = caseLastMs <= lastScanStartElapsedMs
+        val caseStalled = NearbyTargetKind.CASE in targetsWithKeys &&
+            caseSilentMs >= CASE_STALL_RESTART_MS &&
+            sinceRestartMs >= CASE_STALL_COOLDOWN_MS
+
+        if (!globalStalled && !caseStalled) return
+
+        // Falls aktueller Modus 0 Pakete (oder 0 Case-Pakete) geliefert hat, Filtermodus umschalten
+        if (neverReceivedSinceStart || (caseStalled && caseNeverSeenSinceStart)) {
             useUnfilteredFallback = !useUnfilteredFallback
         }
-        Log.w(TAG, "BLE scan stalled for ${silentMs}ms without packets — restarting scanner (unfiltered=$useUnfilteredFallback)")
-        runCatching {
-            if (scanning) {
-                adapter.bluetoothLeScanner?.stopScan(scanCallback)
+        Log.w(
+            TAG,
+            if (globalStalled) {
+                "BLE scan stalled for ${silentMs}ms without packets — restarting scanner (unfiltered=$useUnfilteredFallback)"
+            } else {
+                "Case signal silent for ${caseSilentMs}ms — cycling scanner (unfiltered=$useUnfilteredFallback)"
             }
-        }
-        scanning = false
+        )
+        stopBleScans(adapter)
         delay(200L)
         if (started) {
             startBleScan(adapter, unfiltered = useUnfilteredFallback)
@@ -1253,6 +1332,42 @@ class NearbyFinder(context: Context) {
         }
     }
 
+    private val batchScanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            handleScanResult(result)
+        }
+
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            results.forEach(::handleScanResult)
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            if (errorCode == SCAN_FAILED_ALREADY_STARTED) {
+                batchScanning = true
+                return
+            }
+            batchScanning = false
+            batchFlushJob?.cancel()
+            batchFlushJob = null
+            Log.w(TAG, "Companion batch scan failed: errorCode=$errorCode")
+        }
+    }
+
+    private val bleManagerCaseListener =
+        me.kavishdevar.librepods.core.bluetooth.ble.BLEManager.CaseAdvListener { macUpper, rssi, _ ->
+            if (!started) return@CaseAdvListener
+            if (rssi == 127 || rssi < -115 || rssi > 20) return@CaseAdvListener
+            lastScanPacketElapsedMs = SystemClock.elapsedRealtime()
+            recordSample(
+                kind = NearbyTargetKind.CASE,
+                rssi = rssi,
+                source = NearbySignalSource.CONTINUITY_0X07_CASE,
+                mac = macUpper,
+                ratchetInfo = "BLEManager CaseAdv",
+                isFindMy = false
+            )
+        }
+
     private fun handleScanResult(result: ScanResult) {
         val rssi = result.rssi
         if (rssi == 127 || rssi < -115 || rssi > 20) return
@@ -1360,6 +1475,18 @@ class NearbyFinder(context: Context) {
                             if (hit.ratchetLabel.startsWith("primary")) {
                                 saveLearnedStep(hit.kind, hit.step)
                             }
+                            if (hit.kind == NearbyTargetKind.CASE) {
+                                (appContext as? me.kavishdevar.librepods.LibrePodsApplication)
+                                    ?.ownerKeepAliveManager
+                                    ?.onCaseFindMyObserved(
+                                        macUpper = macUpper,
+                                        device = null,
+                                        matchedStep = hit.step,
+                                        isSeparated = true,
+                                        findMyStatusByte = payload.firstOrNull()?.toInt()?.and(0xFF),
+                                        rssi = rssi
+                                    )
+                            }
                             recordSample(
                                 kind = hit.kind,
                                 rssi = rssi,
@@ -1379,6 +1506,18 @@ class NearbyFinder(context: Context) {
                             matchedFindMy = true
                             if (hit.ratchetLabel.startsWith("primary")) {
                                 saveLearnedStep(hit.kind, hit.step)
+                            }
+                            if (hit.kind == NearbyTargetKind.CASE) {
+                                (appContext as? me.kavishdevar.librepods.LibrePodsApplication)
+                                    ?.ownerKeepAliveManager
+                                    ?.onCaseFindMyObserved(
+                                        macUpper = macUpper,
+                                        device = null,
+                                        matchedStep = hit.step,
+                                        isSeparated = false,
+                                        findMyStatusByte = mfg[payloadStart].toInt() and 0xFF,
+                                        rssi = rssi
+                                    )
                             }
                             recordSample(
                                 kind = hit.kind,
@@ -1422,20 +1561,21 @@ class NearbyFinder(context: Context) {
         if (len >= 17 && mfg[payloadStart] == 0x06.toByte()) {
             val encKey = magicKeys[MagicKeyType.ENC_KEY] ?: return
             val encrypted = mfg.copyOfRange(payloadStart + 1, payloadStart + 17)
-            if (decryptsAsValidCasePacket(encrypted, encKey)) {
-                val caseTracker = trackers[NearbyTargetKind.CASE] ?: return
-                val findMyFresh = caseTracker.lastFindMyElapsedMs > 0L &&
-                    (nowElapsed - caseTracker.lastFindMyElapsedMs) < FALLBACK_GRACE_MS
-                if (!findMyFresh) {
-                    recordSample(
-                        kind = NearbyTargetKind.CASE,
-                        rssi = rssi,
-                        source = NearbySignalSource.CONTINUITY_0X07_CASE,
-                        mac = macUpper,
-                        ratchetInfo = "ENC_KEY verified",
-                        isFindMy = false
-                    )
-                }
+            val pt = FindMyBeaconMatcher.decryptBlock(encrypted, encKey)
+            if (pt != null && decryptsAsValidCasePacket(encrypted, encKey)) {
+                (appContext as? me.kavishdevar.librepods.LibrePodsApplication)
+                    ?.ownerKeepAliveManager
+                    ?.onCaseAdvDecrypted(pt, macUpper)
+                // Jedes ENC_KEY-verifizierte 0x07 0x06 Paket stammt physisch direkt vom Ladecase:
+                // immer sofort als Case-RSSI übernehmen (nie hinter FALLBACK_GRACE_MS verwerfen).
+                recordSample(
+                    kind = NearbyTargetKind.CASE,
+                    rssi = rssi,
+                    source = NearbySignalSource.CONTINUITY_0X07_CASE,
+                    mac = macUpper,
+                    ratchetInfo = "ENC_KEY verified",
+                    isFindMy = false
+                )
             }
             return
         }
@@ -1568,31 +1708,44 @@ class NearbyFinder(context: Context) {
         val nowElapsed = SystemClock.elapsedRealtime()
         val tracker = trackers[kind] ?: return
         val firstHitForSource: Boolean
+        var shouldPublish = true
         synchronized(tracker) {
             firstHitForSource = tracker.lastSource != source || tracker.lastMac != mac
-            if (tracker.lastPacketElapsedMs > 0L && (nowElapsed - tracker.lastPacketElapsedMs) > LOST_AFTER_MS) {
-                tracker.smoothedRssi = null
-            }
-
-            // Direkter, reaktionsschneller EMA ohne Median-Totzeit -> reagiert sofort auf jedes Paket.
-            val prev = tracker.smoothedRssi
-            tracker.smoothedRssi = if (prev == null) {
-                rssi.toFloat()
+            val sinceLastMs = if (tracker.lastPacketElapsedMs > 0L) nowElapsed - tracker.lastPacketElapsedMs else Long.MAX_VALUE
+            val isDuplicateDualPath = sinceLastMs in 0L until DUPLICATE_SAMPLE_WINDOW_MS &&
+                tracker.lastMac == mac &&
+                tracker.lastRawRssi == rssi
+            if (isDuplicateDualPath) {
+                tracker.lastPacketElapsedMs = nowElapsed
+                if (isFindMy) tracker.lastFindMyElapsedMs = nowElapsed
+                shouldPublish = false
             } else {
-                val delta = abs(rssi - prev)
-                val alpha = if (delta >= FAST_JUMP_THRESHOLD_DBM) EMA_ALPHA_FAST else EMA_ALPHA_STEADY
-                alpha * rssi + (1f - alpha) * prev
-            }
+                if (tracker.lastPacketElapsedMs > 0L && sinceLastMs > LOST_AFTER_MS) {
+                    tracker.smoothedRssi = null
+                }
 
-            tracker.lastRawRssi = rssi
-            tracker.lastPacketElapsedMs = nowElapsed
-            if (isFindMy) tracker.lastFindMyElapsedMs = nowElapsed
-            tracker.lastSource = source
-            tracker.lastMac = mac
-            tracker.lastRatchetInfo = ratchetInfo
-            tracker.packetCount++
-            tracker.everSeen = true
+                // Direkter, reaktionsschneller EMA ohne Median-Totzeit -> reagiert sofort auf jedes Paket.
+                val prev = tracker.smoothedRssi
+                tracker.smoothedRssi = if (prev == null) {
+                    rssi.toFloat()
+                } else {
+                    val delta = abs(rssi - prev)
+                    val alpha = if (delta >= FAST_JUMP_THRESHOLD_DBM) EMA_ALPHA_FAST else EMA_ALPHA_STEADY
+                    alpha * rssi + (1f - alpha) * prev
+                }
+
+                tracker.lastRawRssi = rssi
+                tracker.lastPacketElapsedMs = nowElapsed
+                if (isFindMy) tracker.lastFindMyElapsedMs = nowElapsed
+                tracker.lastSource = source
+                tracker.lastMac = mac
+                tracker.lastRatchetInfo = ratchetInfo
+                tracker.packetCount++
+                tracker.everSeen = true
+            }
         }
+
+        if (!shouldPublish) return
 
         if (firstHitForSource) {
             Log.i(TAG, "Match $kind via ${source.label} mac=$mac rssi=$rssi ($ratchetInfo)")

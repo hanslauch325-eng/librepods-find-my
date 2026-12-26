@@ -74,7 +74,7 @@ fun CaseChargingSoundsSection(
     val lifecycleOwner = LocalLifecycleOwner.current
     val debugMode = LocalDebugMode.current
     val design = LocalDesign.current
-    val controller = remember(context) { CaseChargingSoundsController(context) }
+    val controller = remember(context) { CaseChargingSoundsController.getInstance(context) }
     val state by controller.state.collectAsState()
     var showDebug by remember { mutableStateOf(false) }
     var didInitialSync by remember { mutableStateOf(false) }
@@ -82,13 +82,13 @@ fun CaseChargingSoundsSection(
     DisposableEffect(controller, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
-                controller.disconnectIdle()
+                controller.disconnectIfIdle()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            controller.close()
+            controller.disconnectIfIdle()
         }
     }
 
@@ -126,10 +126,10 @@ fun CaseChargingSoundsSection(
 
     Column(modifier = modifier.fillMaxWidth()) {
         StyledToggle(
-            label = "Enable Charging Case Sounds",
+            label = "Toggle Charging Case Sounds",
             description = description,
             checked = state.pendingEnabled ?: state.enabled ?: true,
-            enabled = prereqsOk && !state.isBusy,
+            enabled = prereqsOk,
             onCheckedChange = { wantEnabled ->
                 controller.setCaseChargingSoundsEnabled(wantEnabled)
             }

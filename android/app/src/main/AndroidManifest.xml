@@ -65,6 +65,7 @@
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="com.android.vending.BILLING" />
 
     <uses-permission android:name="android.permission.health.WRITE_HEART_RATE"/>
@@ -234,6 +235,14 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="me.kavishdevar.librepods.action.LEFT_BEHIND_IGNORE_LOCATION" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".findmy.OwnerKeepAliveAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="me.kavishdevar.librepods.action.OWNER_KEEP_ALIVE_PING" />
             </intent-filter>
         </receiver>
 

@@ -90,6 +90,12 @@ object FindMyAutoRefresh {
         WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
     }
 
+    /** Stops background refresh and removes saved run metadata during iCloud sign-out. */
+    fun clearForSignOut(context: Context) {
+        cancel(context)
+        prefs(context).edit().clear().apply()
+    }
+
     /** Haelt fest, was der letzte Hintergrundlauf ergeben hat - fuer die Anzeige. */
     fun recordRun(context: Context, result: String) {
         prefs(context).edit()

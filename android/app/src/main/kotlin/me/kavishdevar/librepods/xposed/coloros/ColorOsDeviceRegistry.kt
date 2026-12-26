@@ -147,6 +147,22 @@ internal fun publishAirPodsAddresses(
         }
     }.distinctUntilChanged()
 
+    // Observe BLE / persisted Case battery updates from OwnerKeepAliveManager so ColorOS
+    // immediately reflects new CaseAdv / GATT / AAP Case readings without waiting for heartbeat.
+    (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)
+        ?.ownerKeepAliveManager
+        ?.state
+        ?.let { kaFlow ->
+            scope.launch {
+                kaFlow
+                    .map { it.effectiveCaseBattery }
+                    .distinctUntilChanged()
+                    .collect {
+                        colorOsForceSyncFlow.value = System.nanoTime()
+                    }
+            }
+        }
+
     // Fast poll + explicit trigger so preference-backed toggles (High quality two-way, Flip Pitch/Roll,
     // Auto-Recenter, etc.) sync immediately in both directions between LibrePods and ColorOS settings.
     val heartbeat = flow {
@@ -205,7 +221,28 @@ internal fun publishAirPodsAddresses(
 
 @Volatile private var lastCapsuleTriggerTime: Long = 0L
 @Volatile private var lastNativePopupRequestAt: Long = 0L
+@Volatile private var lastNativePopupClosedAt: Long = 0L
 @Volatile private var lastNativePopupMac: String? = null
+
+/**
+ * Real-time landscape check that works reliably from background Services, Application contexts,
+ * Activities, and Xposed host processes without relying on potentially stale Service Configurations.
+ */
+internal fun isDisplayLandscape(context: android.content.Context): Boolean {
+    val byDisplay = runCatching {
+        val dm = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+        val display = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY) ?: return@runCatching null
+        val mode = display.mode
+        val naturallyLandscape = mode.physicalWidth > mode.physicalHeight
+        val rotation = display.rotation
+        val rotated = rotation == android.view.Surface.ROTATION_90 ||
+            rotation == android.view.Surface.ROTATION_270
+        naturallyLandscape xor rotated
+    }.getOrNull()
+    if (byDisplay != null) return byDisplay
+    return context.resources.configuration.orientation ==
+        android.content.res.Configuration.ORIENTATION_LANDSCAPE
+}
 
 /**
  * Trigger the ColorOS Connected Live Alert (Fluid Cloud capsule) ONLY when LibrePods' own
@@ -237,6 +274,21 @@ internal fun buildColorOsPodsState(
         batteries[component]?.level?.takeIf { it in 0..100 && batteries[component]?.status != BatteryStatus.DISCONNECTED } ?: -1
     fun charging(component: BatteryComponent) = batteries[component]?.status in
         setOf(BatteryStatus.CHARGING, BatteryStatus.OPTIMIZED_CHARGING)
+    val liveCaseEntry = batteries[BatteryComponent.CASE]
+    val liveCaseLevel = level(BatteryComponent.CASE)
+    val liveCaseCharging = charging(BatteryComponent.CASE)
+    val bestExactCase = (context?.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)
+        ?.ownerKeepAliveManager
+        ?.bestExactCaseBattery()
+    val (resolvedCaseBattery, resolvedCaseCharging) = when {
+        liveCaseLevel in 1..100 && (bestExactCase == null || (liveCaseEntry?.timestamp ?: 0L) >= bestExactCase.timestampMs) ->
+            liveCaseLevel to liveCaseCharging
+        bestExactCase != null && bestExactCase.isExact ->
+            bestExactCase.percent!! to (bestExactCase.chargingStatus in setOf(BatteryStatus.CHARGING, BatteryStatus.OPTIMIZED_CHARGING))
+        liveCaseEntry != null && liveCaseEntry.level in 1..100 ->
+            liveCaseEntry.level to false
+        else -> -1 to false
+    }
     fun ctrlBool(id: ControlCommandIdentifier, defaultVal: Boolean = false): Boolean {
         val raw = state.controlStates[id]?.firstOrNull()?.toInt() ?: return defaultVal
         return raw == 1
@@ -247,10 +299,10 @@ internal fun buildColorOsPodsState(
         isConnected = connection == ConnectionState.CONNECTED,
         leftBattery = level(BatteryComponent.LEFT),
         rightBattery = level(BatteryComponent.RIGHT),
-        caseBattery = level(BatteryComponent.CASE),
+        caseBattery = resolvedCaseBattery,
         leftCharging = charging(BatteryComponent.LEFT),
         rightCharging = charging(BatteryComponent.RIGHT),
-        caseCharging = charging(BatteryComponent.CASE),
+        caseCharging = resolvedCaseCharging,
         ancMode = state.controlStates[ControlCommandIdentifier.LISTENING_MODE]?.firstOrNull()?.toInt()
             ?.and(0xff)?.takeIf { it in 1..4 } ?: 1,
         inEar = state.componentState.any { it.status == ComponentStatus.IN_EAR },
@@ -451,6 +503,10 @@ internal fun tryShowColorOsNativePopup(
     device: AppleDevice
 ): Boolean = runCatching {
     if (!ColorOsIntegrationPrefs.isEnabled(context)) return@runCatching false
+    if (isDisplayLandscape(context)) {
+        Log.i(TAG, "Skipping native ColorOS popup: device is in landscape orientation")
+        return@runCatching true
+    }
     val service = XposedServiceHolder.bindings.value ?: return@runCatching false
     // Verify AirpodsDiscoveryActivity exists in the installed MyDevices APK.
     context.packageManager.getActivityInfo(
@@ -462,8 +518,12 @@ internal fun tryShowColorOsNativePopup(
     )
     val now = System.currentTimeMillis()
     val mac = device.macAddress.value.uppercase()
-    if (now - lastNativePopupRequestAt < 12_000L && lastNativePopupMac.equals(mac, ignoreCase = true)) {
+    if (now - lastNativePopupRequestAt in 0L..12_000L && lastNativePopupMac.equals(mac, ignoreCase = true)) {
         Log.d(TAG, "Suppressing duplicate native ColorOS popup request for $mac")
+        return@runCatching true
+    }
+    if (now - lastNativePopupClosedAt in 0L..3_500L && lastNativePopupMac.equals(mac, ignoreCase = true)) {
+        Log.d(TAG, "Suppressing rapid reopen of native ColorOS popup for $mac")
         return@runCatching true
     }
     val modelName = me.kavishdevar.librepods.core.devices.AirPodsSpecs
@@ -495,12 +555,17 @@ internal fun tryShowColorOsNativePopup(
 
 /** Dismiss the active native ColorOS AirPods bottom popup (e.g. on lid close or in-ear). */
 internal fun closeColorOsNativePopup() {
-    lastNativePopupRequestAt = 0L
-    lastNativePopupMac = null
+    val now = System.currentTimeMillis()
+    lastNativePopupClosedAt = now
+    // Keep duplicate guard intact if the popup was just opened (< 4s ago) so a brief BLE lid
+    // flicker (open -> close -> open) cannot launch a second popup immediately.
+    if (now - lastNativePopupRequestAt >= 4_000L) {
+        lastNativePopupRequestAt = 0L
+    }
     runCatching {
         val service = XposedServiceHolder.bindings.value ?: return
         val payload = JSONObject()
-            .put("time", System.currentTimeMillis())
+            .put("time", now)
             .put("action", "close")
             .toString()
         service.getRemotePreferences(PREFS).edit().putString(POPUP_REQUEST, payload).commit()
@@ -517,6 +582,19 @@ internal fun publishColorOsWorkoutState(state: WorkoutFluidState): Boolean = run
 }.onFailure { Log.w(TAG, "Failed to publish workout state to ColorOS Fluid Cloud", it) }.getOrDefault(false)
 
 private val colorOsForceSyncFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
+fun notifyColorOsFindMyAccountChanged(context: android.content.Context, signedIn: Boolean) {
+    colorOsForceSyncFlow.value = System.nanoTime()
+    runCatching {
+        context.applicationContext.sendBroadcast(
+            android.content.Intent("me.kavishdevar.librepods.COLOROS_FINDMY_UPDATED")
+                .setPackage(MY_DEVICES)
+                .putExtra("signed_in", signedIn)
+                .putExtra("account_changed", true)
+                .putExtra("status", if (signedIn) "Signed in with iCloud" else "Signed out of iCloud")
+        )
+    }
+}
 private var headPoseStreamJob: kotlinx.coroutines.Job? = null
 private var activeRecPlayer: android.media.MediaPlayer? = null
 private var activeRecIndex: Int = -1
@@ -531,7 +609,7 @@ private fun getOrCreateColorOsCaseSoundsController(
     context: android.content.Context
 ): me.kavishdevar.librepods.findmy.CaseChargingSoundsController {
     colorOsCaseSoundsController?.let { return it }
-    val ctrl = me.kavishdevar.librepods.findmy.CaseChargingSoundsController(context.applicationContext)
+    val ctrl = me.kavishdevar.librepods.findmy.CaseChargingSoundsController.getInstance(context.applicationContext)
     colorOsCaseSoundsController = ctrl
     colorOsCaseSoundsCollectJob?.cancel()
     colorOsCaseSoundsCollectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
@@ -792,7 +870,7 @@ internal fun registerColorOsControlReceiver(
                 "smart_routing", "disconnect_not_wearing", "ca_pause", "hrm_auto_start",
                 "flip_pitch_roll", "apple_recenter", "workout_toggle",
                 "play_recording", "delete_recording", "rename_recording", "share_recording",
-                "findmy_auto_sync", "findmy_sync_now", "nearby_start", "nearby_stop", "nearby_play_sound",
+                "findmy_auto_sync", "findmy_sync_now", "findmy_sign_out", "nearby_start", "nearby_stop", "nearby_play_sound",
                 "case_sounds", "case_sounds_refresh",
                 "leftbehind_enabled", "leftbehind_radius",
                 "leftbehind_add_safe_zone", "leftbehind_delete_safe_zone", "leftbehind_update_safe_zone"
@@ -1097,6 +1175,15 @@ internal fun registerColorOsControlReceiver(
                     me.kavishdevar.librepods.debug.FindMyAutoRefresh.setEnabled(context, value == 1)
                     colorOsForceSyncFlow.value = System.nanoTime()
                 }
+                "findmy_sign_out" -> {
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                        runCatching {
+                            me.kavishdevar.librepods.findmy.FindMyAccountManager.signOutAndForgetKeys(context)
+                        }.onFailure { err ->
+                            Log.w(TAG, "Find My sign-out failed", err)
+                        }
+                    }
+                }
                 "nearby_start" -> {
                     startColorOsNearbyStream(context)
                 }
@@ -1380,7 +1467,7 @@ internal fun registerColorOsControlReceiver(
             val nonSettingKinds = setOf(
                 "test_head_gesture", "head_tracking", "recenter_head",
                 "hr_measure", "workout_toggle",
-                "nearby_start", "nearby_stop", "nearby_play_sound", "findmy_sync_now",
+                "nearby_start", "nearby_stop", "nearby_play_sound", "findmy_sync_now", "findmy_sign_out",
                 "case_sounds", "case_sounds_refresh",
                 "record_toggle", "play_recording", "delete_recording", "rename_recording", "share_recording"
             )

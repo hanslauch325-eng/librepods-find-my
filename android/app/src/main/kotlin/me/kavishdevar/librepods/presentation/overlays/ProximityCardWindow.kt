@@ -76,6 +76,8 @@ class ProximityCardWindow(
     var cardState by mutableStateOf(ProximityCardState.CLOSED)
         private set
 
+    private var lastClosedAtMs: Long = 0L
+
     val isVisible: Boolean
         get() = composeView?.parent != null && composeView?.visibility == View.VISIBLE
 
@@ -139,12 +141,24 @@ class ProximityCardWindow(
         spec: AirPodsSpec = AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_PRO_3),
         onConnect: () -> Unit = this.onConnect,
         airPodsConnected: Boolean = this.airPodsConnected,
-        instructionText: String? = this.instructionText
+        instructionText: String? = this.instructionText,
+        allowInLandscape: Boolean = false
     ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post {
-                show(name, batteries, spec, onConnect, airPodsConnected, instructionText)
+                show(name, batteries, spec, onConnect, airPodsConnected, instructionText, allowInLandscape)
             }
+            return
+        }
+
+        if (!allowInLandscape && me.kavishdevar.librepods.xposed.coloros.isDisplayLandscape(context)) {
+            Log.i("ProximityCardWindow", "Suppressing bottom popup in landscape orientation")
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        if (!allowInLandscape && cardState == ProximityCardState.CLOSED && now - lastClosedAtMs in 0L..2_000L) {
+            Log.d("ProximityCardWindow", "Suppressing rapid bottom popup reopen")
             return
         }
 
@@ -158,9 +172,15 @@ class ProximityCardWindow(
         this.batteries = batteries
         this.spec = spec
         this.onConnect = onConnect
-        this.cardState = ProximityCardState.VISIBLE
         this.airPodsConnected = airPodsConnected
         this.instructionText = instructionText
+
+        // If already visible and open, update data in-place without re-triggering overlay animation.
+        if (isVisible && cardState == ProximityCardState.VISIBLE) {
+            return
+        }
+
+        this.cardState = ProximityCardState.VISIBLE
 
         if (composeView == null) {
             setupComposeView()
@@ -301,6 +321,9 @@ class ProximityCardWindow(
         }
 
         autoCloseRunnable?.let { autoCloseHandler?.removeCallbacks(it) }
+        if (cardState == ProximityCardState.VISIBLE || isVisible) {
+            lastClosedAtMs = System.currentTimeMillis()
+        }
         cardState = ProximityCardState.CLOSED
 
 

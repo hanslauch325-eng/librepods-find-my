@@ -901,7 +901,20 @@ class LeftBehindMonitor(context: Context) {
                                 hit.step,
                                 isSecondary = !hit.ratchetLabel.startsWith("primary")
                             )
-                            val tag = if (len == FindMyBeaconMatcher.OFFLINE_FINDING_LONG_LEN) "0x12 Separated" else "0x12 Nearby"
+                            val isSeparated = len == FindMyBeaconMatcher.OFFLINE_FINDING_LONG_LEN
+                            if (hit.kind == NearbyTargetKind.CASE) {
+                                (appContext as? me.kavishdevar.librepods.LibrePodsApplication)
+                                    ?.ownerKeepAliveManager
+                                    ?.onCaseFindMyObserved(
+                                        macUpper = macUpper,
+                                        device = null,
+                                        matchedStep = hit.step,
+                                        isSeparated = isSeparated,
+                                        findMyStatusByte = payload.firstOrNull()?.toInt()?.and(0xFF),
+                                        rssi = rssi
+                                    )
+                            }
+                            val tag = if (isSeparated) "0x12 Separated" else "0x12 Nearby"
                             onMatch(hit.kind, "$tag $macUpper ($rssi dBm)")
                         } else {
                             triggerInlineWideSearch(macUpper, rssi, isDult = false, table, matchedTargets, wideChecked, onMatch)
@@ -916,7 +929,11 @@ class LeftBehindMonitor(context: Context) {
                                 val encKey = magicKeys[MagicKeyType.ENC_KEY]
                                 if (encKey != null) {
                                     val encrypted = mfg.copyOfRange(payloadStart + 1, payloadStart + 17)
-                                    if (FindMyBeaconMatcher.decryptsAsValidCasePacket(encrypted, encKey)) {
+                                    val pt = FindMyBeaconMatcher.decryptBlock(encrypted, encKey)
+                                    if (pt != null && FindMyBeaconMatcher.decryptsAsValidCasePacket(encrypted, encKey)) {
+                                        (appContext as? me.kavishdevar.librepods.LibrePodsApplication)
+                                            ?.ownerKeepAliveManager
+                                            ?.onCaseAdvDecrypted(pt, macUpper)
                                         onMatch(NearbyTargetKind.CASE, "Continuity 0x07 Case ($rssi dBm)")
                                     }
                                 }

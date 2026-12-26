@@ -118,15 +118,24 @@ class CaseChargingSoundsController(context: Context) {
 
     companion object {
         private const val TAG = "CaseChargingSounds"
-        private const val SCAN_TIMEOUT_MS = 8_000L
+        private const val SCAN_TIMEOUT_MS = 5_000L
         private const val CONNECT_TIMEOUT_MS = 8_000L
-        private const val DIRECT_REUSE_CONNECT_TIMEOUT_MS = 2_800L
-        private const val CCCD_TIMEOUT_MS = 3_000L
-        private const val OP_TIMEOUT_MS = 10_000L
+        private const val DISCOVER_TIMEOUT_MS = 12_000L
+        private const val DIRECT_REUSE_CONNECT_TIMEOUT_MS = 3_500L
+        private const val CCCD_TIMEOUT_MS = 10_000L
+        private const val OP_TIMEOUT_MS = 12_000L
+        private const val PREP_TIMEOUT_MS = 10_000L
+        private const val WIDE_SEARCH_MIN_RSSI = -84
+        private const val WIDE_SEARCH_MAX_PER_SCAN = 8
         // Close warm link just before AirPods Case throttles BLE interval to 1584 (2.0s/pkt at ~5s idle)
         private const val IDLE_KEEPALIVE_MS = 4_500L
-        private const val DIRECT_MAC_REUSE_TTL_MS = 120_000L
-        private const val OWNER_LL_SETTLE_MS = 80L
+        private const val DIRECT_MAC_REUSE_TTL_MS = 12 * 60_000L
+        private const val SHARED_MAC_REUSE_TTL_MS = 15 * 60_000L
+        private const val TABLE_CACHE_TTL_MS = 5 * 60_000L
+        private const val GATT_CLOSE_COOLDOWN_MS = 380L
+        private const val OWNER_LL_SETTLE_MS = 120L
+        private const val MAX_SAME_CANDIDATE_RF_RETRIES = 1
+        private const val MAX_FULL_CYCLE_RETRIES = 1
 
         private const val STAGE2_FLAG_PATH = "/data/misc/bluetooth/librepods_stage2"
         private const val LTK_PREFS = "case_owner_ltk_sync"
@@ -147,6 +156,21 @@ class CaseChargingSoundsController(context: Context) {
 
         @Volatile
         private var hiddenApiUnlocked = false
+
+        @Volatile
+        private var sharedInstance: CaseChargingSoundsController? = null
+
+        /**
+         * Shared process-wide controller so LibrePods UI, ColorOS fallback, and native ColorOS
+         * IPC never fight over the Case's single BLE GATT slot or `OwnerConfigStore`.
+         */
+        fun getInstance(context: Context): CaseChargingSoundsController {
+            return sharedInstance ?: synchronized(this) {
+                sharedInstance ?: CaseChargingSoundsController(context.applicationContext).also {
+                    sharedInstance = it
+                }
+            }
+        }
     }
 
     private sealed class Operation {
@@ -170,13 +194,20 @@ class CaseChargingSoundsController(context: Context) {
     val state: StateFlow<CaseChargingSoundsState> = _state.asStateFlow()
 
     private var activeGatt: BluetoothGatt? = null
+    private var activeGattLease: CaseGattCoordinator.Lease? = null
     private var activeChar: BluetoothGattCharacteristic? = null
     private var linkEncryptedAndReady: Boolean = false
     private var activeOperation: Operation? = null
+    private var queuedUserOperation: Operation.SetEnabled? = null
     private var writeInFlight: Boolean = false
     private var queuedNextWrite: ByteArray? = null
     private var pendingAckHex: String? = null
     private var didRetryOnWarmDrop: Boolean = false
+    private var reachedConnected: Boolean = false
+    private var reachedCccdWrite: Boolean = false
+    private var sameCandidateConnectRetries: Int = 0
+    private var fullCycleRetries: Int = 0
+    private var lastGattCloseAtMs: Long = 0L
 
     private var pendingCandidates: ArrayDeque<DerivedCaseLtk> = ArrayDeque()
     private var currentCandidate: DerivedCaseLtk? = null
@@ -186,6 +217,8 @@ class CaseChargingSoundsController(context: Context) {
     // Fast-path caches so follow-up toggles skip 3-4s BLE scan and 1s key table rebuild
     @Volatile
     private var cachedTable: FindMyBeaconMatcher.BeaconTargetTable? = null
+    @Volatile
+    private var cachedTableAtMs: Long = 0L
     private var lastVerifiedDevice: BluetoothDevice? = null
     private var lastVerifiedMac: String? = null
     private var lastVerifiedStep: Int? = null
@@ -196,6 +229,9 @@ class CaseChargingSoundsController(context: Context) {
     private var timeoutJob: Job? = null
     private var idleCloseJob: Job? = null
     private var scanJob: Job? = null
+    private var wideSearchJobs = mutableListOf<Job>()
+    private var directFallbackQueue: ArrayDeque<String> = ArrayDeque()
+    private var tryingDirectFallbackMac: Boolean = false
     private var activeScanCallback: ScanCallback? = null
     @Volatile
     private var prereqsChecked: Boolean = false
@@ -226,6 +262,7 @@ class CaseChargingSoundsController(context: Context) {
                 val bridge = checkOwnerBridgeArmed()
                 val table = FindMyBeaconMatcher.loadAndDeriveTable(appContext)
                 cachedTable = table
+                cachedTableAtMs = SystemClock.elapsedRealtime()
                 val caseRec = table.records.firstOrNull { it.kind == NearbyTargetKind.CASE }
                 val seed = caseRec?.primarySecrets?.firstOrNull()?.second
                 if (caseRec != null && seed != null) {
@@ -249,17 +286,68 @@ class CaseChargingSoundsController(context: Context) {
 
     /** Connects (or reuses warm encrypted link), queries `01 02 08`, and updates state. */
     fun refreshState() {
+        // Never abort an in-flight read or user write just because a UI mounted/resumed!
+        if (activeOperation != null) {
+            appendLog("Skipping redundant refreshState (operation already in flight)")
+            return
+        }
         runOperation(Operation.ReadState, allowRetryOnDrop = true)
     }
 
     /** Writes `01 00 08 00` (ON) or `01 00 08 01` (OFF), waits for ACK, verifies via `01 02 08`. */
     fun setCaseChargingSoundsEnabled(enabled: Boolean) {
-        runOperation(Operation.SetEnabled(enabled), allowRetryOnDrop = true)
+        val op = Operation.SetEnabled(enabled)
+        // If we are currently scanning/connecting/discovering for a ReadState (or earlier SetEnabled),
+        // seamlessly upgrade activeOperation in-place instead of tearing down GATT (avoids GATT 133!).
+        if (activeOperation != null && !linkEncryptedAndReady) {
+            activeOperation = op
+            queuedUserOperation = null
+            fullCycleRetries = 0
+            appendLog("Upgraded in-flight connect op to SetEnabled($enabled)")
+            _state.value = _state.value.copy(
+                pendingEnabled = enabled,
+                isBusy = true,
+                statusMessage = if (enabled) {
+                    "Turning on Charging Case sounds…"
+                } else {
+                    "Muting Charging Case sounds…"
+                },
+                errorMessage = null
+            )
+            return
+        }
+        // If a write/read is actively executing on the encrypted link, queue the latest user intent!
+        if (activeOperation != null && linkEncryptedAndReady) {
+            queuedUserOperation = op
+            appendLog("Queued SetEnabled($enabled) behind active link operation")
+            _state.value = _state.value.copy(
+                pendingEnabled = enabled,
+                isBusy = true,
+                statusMessage = if (enabled) {
+                    "Turning on Charging Case sounds…"
+                } else {
+                    "Muting Charging Case sounds…"
+                },
+                errorMessage = null
+            )
+            return
+        }
+        fullCycleRetries = 0
+        runOperation(op, allowRetryOnDrop = true)
     }
 
-    /** Disconnects any warm idle link immediately (call on `ON_PAUSE`). */
+    /** Disconnects only when idle (safe to call from individual screens' `ON_PAUSE` / `onDispose`). */
+    fun disconnectIfIdle() {
+        if (activeOperation != null || queuedUserOperation != null) return
+        teardownGattOnly()
+        _state.value = _state.value.copy(isLinkWarm = false)
+    }
+
+    /** Disconnects any warm idle link immediately. */
     fun disconnectIdle() {
         sessionToken++
+        activeOperation = null
+        queuedUserOperation = null
         teardownAll()
         _state.value = _state.value.copy(
             isLinkWarm = false,
@@ -269,7 +357,13 @@ class CaseChargingSoundsController(context: Context) {
     }
 
     fun close() {
+        if (this === sharedInstance) {
+            disconnectIfIdle()
+            return
+        }
         sessionToken++
+        activeOperation = null
+        queuedUserOperation = null
         teardownAll()
         scope.cancel()
     }
@@ -307,7 +401,7 @@ class CaseChargingSoundsController(context: Context) {
         val actionLabel = when (op) {
             Operation.ReadState -> "Syncing with Charging Case…"
             is Operation.SetEnabled -> if (op.enabled) {
-                "Enabling Charging Case sounds…"
+                "Turning on Charging Case sounds…"
             } else {
                 "Muting Charging Case sounds…"
             }
@@ -341,13 +435,20 @@ class CaseChargingSoundsController(context: Context) {
             return
         }
 
-        // Cold path: scan fresh for Case's current rotating MAC (avoids stale rotated MACs!)
+        // Cold path: preempt any background OwnerKeepAlive ping immediately so the Case stops being
+        // held in a background GATT connection and answers our connect / scan right away!
+        CaseGattCoordinator.preemptBackgroundNow("CaseChargingSoundsController")
         teardownAll()
         val token = ++sessionToken
         activeOperation = op
         pendingAckHex = null
         queuedNextWrite = null
         writeInFlight = false
+        reachedConnected = false
+        reachedCccdWrite = false
+        sameCandidateConnectRetries = 0
+        directFallbackQueue.clear()
+        tryingDirectFallbackMac = false
 
         _state.value = _state.value.copy(
             bluetoothEnabled = true,
@@ -382,21 +483,34 @@ class CaseChargingSoundsController(context: Context) {
                 return@launch
             }
 
-            // Fast-path: if we verified this Case MAC recently (within 2 min), connect directly
-            // without a 3-4s BLE scan! If the Case rotated its MAC, a 2.8s timeout falls back to scan.
-            val now = SystemClock.elapsedRealtime()
+            // Fast-path: try direct connect FIRST using either our in-memory verified MAC (<12m)
+            // OR the shared persisted Case MAC from OwnerKeepAlive (<15m, or 24h secondary MAC)!
+            // Skips the 2-6s BLE scan completely; if the Case rotated its MAC, a crisp 3.5s
+            // timeout falls back seamlessly to a fresh BLE scan.
+            val nowEl = SystemClock.elapsedRealtime()
             val reuseDev = lastVerifiedDevice
             val reuseMac = lastVerifiedMac
             val reuseStep = lastVerifiedStep
             if (reuseDev != null && reuseMac != null &&
-                (now - lastVerifiedAtMs) <= DIRECT_MAC_REUSE_TTL_MS
+                (nowEl - lastVerifiedAtMs) <= DIRECT_MAC_REUSE_TTL_MS
             ) {
                 tryingDirectReuseMac = true
-                appendLog("Direct reconnect to verified MAC $reuseMac (${(now - lastVerifiedAtMs) / 1000}s old)")
+                appendLog("Direct reconnect to verified MAC $reuseMac (${(nowEl - lastVerifiedAtMs) / 1000}s old)")
                 beginEncryptedConnect(reuseDev, reuseMac, reuseStep, token)
             } else {
-                tryingDirectReuseMac = false
-                scanForCaseDevice(token)
+                val adapter = bluetoothManager?.adapter
+                val sharedMac = loadFreshSharedCaseMac()
+                val sharedDev = if (adapter != null && sharedMac != null) {
+                    remoteLeDevice(adapter, sharedMac, addressType = 1)
+                } else null
+                if (sharedDev != null && sharedMac != null) {
+                    tryingDirectReuseMac = true
+                    appendLog("Direct fast-connect to shared Case MAC $sharedMac")
+                    beginEncryptedConnect(sharedDev, sharedMac, -1, token)
+                } else {
+                    tryingDirectReuseMac = false
+                    scanForCaseDevice(token)
+                }
             }
         }
     }
@@ -409,17 +523,23 @@ class CaseChargingSoundsController(context: Context) {
             return
         }
 
+        // Always arm a safety timeout immediately so we can never stay stuck in SCANNING/CONNECTING.
+        armOperationTimeout(token, SCAN_TIMEOUT_MS + PREP_TIMEOUT_MS)
+
         scope.launch {
-            val table = cachedTable ?: withContext(Dispatchers.Default) {
-                FindMyBeaconMatcher.loadAndDeriveTable(appContext).also { cachedTable = it }
-            }
+            val table = getFreshBeaconTable(forceRefresh = false)
             if (token != sessionToken) return@launch
             if (!table.hasKeys) {
                 fail(token, "No BeaconStore keys found.")
                 return@launch
             }
 
-            appendLog("Scanning for Charging Case (${table.byMac.size} derived MACs)…")
+            val knownCaseMacs = withContext(Dispatchers.Default) {
+                FindMyBeaconMatcher.buildKnownCaseMacs(appContext, table)
+            }
+            if (token != sessionToken) return@launch
+
+            appendLog("Scanning for Charging Case (${table.byMac.size} derived MACs, ${knownCaseMacs.size} known MACs)…")
             var matched = false
             val checkedUnknownMacs = HashSet<String>()
             val cb = object : ScanCallback() {
@@ -429,11 +549,43 @@ class CaseChargingSoundsController(context: Context) {
                     val rec = result.scanRecord
                     val mfg = rec?.getManufacturerSpecificData(FindMyBeaconMatcher.APPLE_COMPANY_ID)
                     val dult = rec?.getServiceData(FindMyBeaconMatcher.DULT_PARCEL)
-                    val isFindMy = mfg != null && mfg.size >= 2 &&
-                        (mfg[0].toInt() and 0xFF) == FindMyBeaconMatcher.SUBTYPE_OFFLINE_FINDING
-                    if (!isFindMy && dult == null) return
+                    val hasDultUuid = rec?.serviceUuids?.contains(FindMyBeaconMatcher.DULT_PARCEL) == true
 
-                    val directHit = table.byMac[mac]?.firstOrNull { it.kind == NearbyTargetKind.CASE }
+                    var has0x12 = false
+                    var longAdvKeyHit: FindMyBeaconMatcher.DerivedTarget? = null
+                    if (mfg != null) {
+                        var offset = 0
+                        while (offset + 2 <= mfg.size) {
+                            val type = mfg[offset].toInt() and 0xFF
+                            val rawLen = mfg[offset + 1].toInt() and 0xFF
+                            val len = if (type == FindMyBeaconMatcher.SUBTYPE_PROXIMITY_PAIRING) rawLen and 0x1F else rawLen
+                            val start = offset + 2
+                            val end = start + len
+                            if (len <= 0 || end > mfg.size) break
+                            if (type == FindMyBeaconMatcher.SUBTYPE_OFFLINE_FINDING && len >= 2) {
+                                has0x12 = true
+                                if (len == FindMyBeaconMatcher.OFFLINE_FINDING_LONG_LEN) {
+                                    val macBytes = runCatching {
+                                        mac.split(':').map { it.toInt(16).toByte() }.toByteArray()
+                                    }.getOrNull()?.takeIf { it.size == 6 }
+                                    if (macBytes != null) {
+                                        val payload = mfg.copyOfRange(start, end)
+                                        val advKey = ByteArray(28)
+                                        advKey[0] = ((macBytes[0].toInt() and 0x3F) or ((payload[23].toInt() and 0x03) shl 6)).toByte()
+                                        System.arraycopy(macBytes, 1, advKey, 1, 5)
+                                        System.arraycopy(payload, 1, advKey, 6, 22)
+                                        val hex = advKey.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+                                        val byKey = table.byAdvKey[hex]?.takeIf { it.kind == NearbyTargetKind.CASE }
+                                        if (byKey != null) longAdvKeyHit = byKey
+                                    }
+                                }
+                            }
+                            offset = end
+                        }
+                    }
+
+                    val directHit = longAdvKeyHit
+                        ?: table.byMac[mac]?.firstOrNull { it.kind == NearbyTargetKind.CASE }
                     if (directHit != null) {
                         matched = true
                         stopScanOnly()
@@ -442,13 +594,32 @@ class CaseChargingSoundsController(context: Context) {
                         return
                     }
 
+                    // If we matched one of our persisted/known Case MACs directly, connect even if
+                    // its TLV wasn't in the narrow table window.
+                    if (mac in knownCaseMacs) {
+                        matched = true
+                        stopScanOnly()
+                        appendLog("Matched known Case MAC $mac (rssi=${result.rssi} dBm)")
+                        beginEncryptedConnect(result.device, mac, -1, token)
+                        return
+                    }
+
+                    if (!has0x12 && dult == null && !hasDultUuid) return
+
+                    // Bound wide P-224 searches strictly in crowded environments so strangers cannot
+                    // saturate Dispatchers.Default or starve beginEncryptedConnect()!
+                    if (result.rssi < WIDE_SEARCH_MIN_RSSI) return
+                    if (checkedUnknownMacs.size >= WIDE_SEARCH_MAX_PER_SCAN) return
                     if (checkedUnknownMacs.add(mac)) {
                         val dev = result.device
                         val rssi = result.rssi
-                        scope.launch(Dispatchers.Default) {
-                            val wide = FindMyBeaconMatcher.wideSearchMac(appContext, table.records, mac)
-                                ?.first
-                                ?.takeIf { it.kind == NearbyTargetKind.CASE }
+                        val job = scope.launch(FindMyBeaconMatcher.wideSearchDispatcher) {
+                            val wide = FindMyBeaconMatcher.wideSearchMac(
+                                context = appContext,
+                                records = table.records,
+                                macUpper = mac,
+                                shouldAbort = { matched || token != sessionToken }
+                            )?.first?.takeIf { it.kind == NearbyTargetKind.CASE }
                                 ?: return@launch
                             withContext(Dispatchers.Main.immediate) {
                                 if (matched || token != sessionToken) return@withContext
@@ -458,37 +629,31 @@ class CaseChargingSoundsController(context: Context) {
                                 beginEncryptedConnect(dev, mac, wide.step, token)
                             }
                         }
+                        wideSearchJobs += job
                     }
                 }
 
                 override fun onScanFailed(errorCode: Int) {
                     if (token != sessionToken) return
                     stopScanOnly()
-                    fail(token, "BLE scan failed (code $errorCode).")
+                    if (!tryDirectFallbackFromKnownMacs(knownCaseMacs, token)) {
+                        fail(token, "BLE scan failed (code $errorCode).")
+                    }
                 }
             }
             activeScanCallback = cb
 
-            val filters = listOf(
-                ScanFilter.Builder()
-                    .setManufacturerData(
-                        FindMyBeaconMatcher.APPLE_COMPANY_ID,
-                        byteArrayOf(FindMyBeaconMatcher.SUBTYPE_OFFLINE_FINDING.toByte()),
-                        byteArrayOf(0xFF.toByte())
-                    ).build(),
-                ScanFilter.Builder()
-                    .setServiceData(FindMyBeaconMatcher.DULT_PARCEL, byteArrayOf(), byteArrayOf())
-                    .build()
+            val filters = FindMyBeaconMatcher.buildCaseAndFindMyScanFilters(
+                knownMacs = knownCaseMacs,
+                includeProximity0x07 = false
             )
-            val settings = ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-                .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
-                .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
-                .build()
+            val settings = FindMyBeaconMatcher.buildLowLatencyScanSettings()
 
             runCatching { scanner.startScan(filters, settings, cb) }.onFailure { e ->
                 activeScanCallback = null
-                fail(token, "Could not start BLE scan: ${e.message}")
+                if (!tryDirectFallbackFromKnownMacs(knownCaseMacs, token)) {
+                    fail(token, "Could not start BLE scan: ${e.message}")
+                }
                 return@launch
             }
 
@@ -496,13 +661,33 @@ class CaseChargingSoundsController(context: Context) {
                 delay(SCAN_TIMEOUT_MS)
                 if (!matched && token == sessionToken) {
                     stopScanOnly()
-                    fail(
-                        token,
-                        "Charging Case not found via BLE. Briefly open the lid and try again."
-                    )
+                    if (!tryDirectFallbackFromKnownMacs(knownCaseMacs, token)) {
+                        fail(
+                            token,
+                            "Charging Case not found via BLE. Briefly open the lid and try again."
+                        )
+                    }
                 }
             }
         }
+    }
+
+    private fun tryDirectFallbackFromKnownMacs(knownCaseMacs: List<String>, token: Int): Boolean {
+        val adapter = bluetoothManager?.adapter ?: return false
+        if (knownCaseMacs.isEmpty() || token != sessionToken) return false
+        directFallbackQueue = ArrayDeque(knownCaseMacs.take(3))
+        return launchNextDirectFallbackMac(adapter, token)
+    }
+
+    private fun launchNextDirectFallbackMac(adapter: BluetoothAdapter, token: Int): Boolean {
+        if (token != sessionToken) return false
+        val nextMac = directFallbackQueue.removeFirstOrNull() ?: return false
+        val dev = remoteLeDevice(adapter, nextMac, addressType = 1) ?: return launchNextDirectFallbackMac(adapter, token)
+        tryingDirectReuseMac = false
+        tryingDirectFallbackMac = true
+        appendLog("BLE scan missed Case in crowd – direct ratchet connect to $nextMac")
+        beginEncryptedConnect(dev, nextMac, -1, token)
+        return true
     }
 
     private fun beginEncryptedConnect(
@@ -513,6 +698,8 @@ class CaseChargingSoundsController(context: Context) {
     ) {
         targetDevice = device
         targetMac = macUpper
+        // Arm timeout BEFORE async key derivation / lease acquire so UI can NEVER freeze on "Connecting…"
+        armOperationTimeout(token, PREP_TIMEOUT_MS)
         _state.value = _state.value.copy(
             targetMac = macUpper,
             phase = CaseChargingSoundsPhase.CONNECTING,
@@ -538,6 +725,24 @@ class CaseChargingSoundsController(context: Context) {
         if (token != sessionToken) return
         val cand = pendingCandidates.removeFirstOrNull()
         if (cand == null) {
+            val adapter = bluetoothManager?.adapter
+            if (adapter != null && directFallbackQueue.isNotEmpty() && !reachedConnected) {
+                if (launchNextDirectFallbackMac(adapter, token)) return
+            }
+            val op = activeOperation
+            if (op != null && fullCycleRetries < MAX_FULL_CYCLE_RETRIES) {
+                fullCycleRetries++
+                lastVerifiedAtMs = 0L
+                cachedTable = null
+                directFallbackQueue.clear()
+                tryingDirectReuseMac = false
+                tryingDirectFallbackMac = false
+                appendLog("Exhausted candidates; running clean fresh-scan retry #$fullCycleRetries…")
+                handler.postDelayed({
+                    if (token == sessionToken) scanForCaseDevice(token)
+                }, 420L)
+                return
+            }
             fail(
                 token,
                 "Could not reach Charging Case. Briefly open the lid and try again."
@@ -545,9 +750,34 @@ class CaseChargingSoundsController(context: Context) {
             return
         }
         currentCandidate = cand
+        sameCandidateConnectRetries = 0
+        connectWithCandidate(cand, token)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectWithCandidate(cand: DerivedCaseLtk, token: Int) {
+        if (token != sessionToken) return
         val mac = targetMac ?: return
+        reachedConnected = false
+        reachedCccdWrite = false
+
+        // Keep watchdog armed during CaseGattCoordinator.acquire() and OwnerConfigStore root IO
+        armOperationTimeout(token, PREP_TIMEOUT_MS)
 
         scope.launch {
+            if (activeGattLease == null) {
+                activeGattLease = CaseGattCoordinator.acquire(
+                    owner = "CaseChargingSoundsController",
+                    priority = CaseGattCoordinator.Priority.USER_HIGH,
+                    waitTimeoutMs = 4_000L
+                )
+            }
+            if (token != sessionToken) return@launch
+            if (activeGattLease == null) {
+                fail(token, "Bluetooth Case channel is busy. Try again in a moment.")
+                return@launch
+            }
+
             val updated = withContext(Dispatchers.IO) {
                 OwnerConfigStore.updateRandomSlot(mac = mac, ltk = cand.ltk, reverse = false)
             }
@@ -556,7 +786,10 @@ class CaseChargingSoundsController(context: Context) {
                 fail(token, "Could not stage Owner LTK slot (check root access).")
                 return@launch
             }
-            appendLog("Owner LTK staged: step=${cand.step} (${cand.label}, hash=${fnv1aHex(cand.ltk)})")
+            appendLog(
+                "Owner LTK staged: step=${cand.step} (${cand.label}, " +
+                    "try=${sameCandidateConnectRetries + 1}, hash=${fnv1aHex(cand.ltk)})"
+            )
 
             val adapter = bluetoothManager?.adapter
             val leDevice = if (adapter != null) {
@@ -569,10 +802,21 @@ class CaseChargingSoundsController(context: Context) {
                 return@launch
             }
 
-            teardownGattOnly()
+            teardownGattOnly(releaseLease = false)
+            // Enforce post-close Bluetooth stack cooldown so Fluoride never returns transient GATT 133!
+            val elapsedSinceClose = SystemClock.elapsedRealtime() - lastGattCloseAtMs
+            if (lastGattCloseAtMs > 0L && elapsedSinceClose < GATT_CLOSE_COOLDOWN_MS) {
+                delay(GATT_CLOSE_COOLDOWN_MS - elapsedSinceClose)
+                if (token != sessionToken) return@launch
+            }
+
             armOperationTimeout(
                 token,
-                if (tryingDirectReuseMac) DIRECT_REUSE_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS
+                if (tryingDirectReuseMac || tryingDirectFallbackMac) {
+                    DIRECT_REUSE_CONNECT_TIMEOUT_MS
+                } else {
+                    CONNECT_TIMEOUT_MS
+                }
             )
             _state.value = _state.value.copy(
                 phase = CaseChargingSoundsPhase.CONNECTING,
@@ -585,8 +829,13 @@ class CaseChargingSoundsController(context: Context) {
                         if (token != sessionToken || gatt !== activeGatt) return@post
                         appendLog("GATT state=$newState status=0x${status.toString(16)}")
                         if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                            reachedConnected = true
                             tryingDirectReuseMac = false
-                            armOperationTimeout(token, CONNECT_TIMEOUT_MS)
+                            tryingDirectFallbackMac = false
+                            directFallbackQueue.clear()
+                            // Immediately request fast BLE connection interval (cuts 7.5s discover + 3.7s writes -> <1s!)
+                            runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+                            armOperationTimeout(token, DISCOVER_TIMEOUT_MS)
                             _state.value = _state.value.copy(
                                 phase = CaseChargingSoundsPhase.DISCOVERING,
                                 statusMessage = "Syncing with Charging Case…"
@@ -596,6 +845,7 @@ class CaseChargingSoundsController(context: Context) {
                             val opInProgress = activeOperation
                             val wasWarm = linkEncryptedAndReady
                             val wasDirectReuse = tryingDirectReuseMac
+                            val wasConnected = reachedConnected
                             tryingDirectReuseMac = false
                             teardownGattOnly()
                             _state.value = _state.value.copy(isLinkWarm = false)
@@ -606,10 +856,12 @@ class CaseChargingSoundsController(context: Context) {
                                 return@post
                             }
                             if (wasDirectReuse) {
-                                // Case likely rotated its MAC; fall back to a fresh BLE scan immediately!
+                                // Case likely rotated its MAC or missed ad window; fall back to fresh BLE scan!
                                 lastVerifiedAtMs = 0L
                                 appendLog("Direct MAC reconnect failed (0x${status.toString(16)}); scanning fresh…")
-                                scanForCaseDevice(token)
+                                handler.postDelayed({
+                                    if (token == sessionToken) scanForCaseDevice(token)
+                                }, 350L)
                                 return@post
                             }
                             if (wasWarm && !didRetryOnWarmDrop) {
@@ -617,15 +869,26 @@ class CaseChargingSoundsController(context: Context) {
                                 runOperation(opInProgress, allowRetryOnDrop = false)
                                 return@post
                             }
+                            // Only retry the SAME LTK if disconnect happened BEFORE STATE_CONNECTED (RF/133 drop).
+                            // Once STATE_CONNECTED fired, Fluoride already attempted encryption with this LTK.
+                            val curCand = currentCandidate
+                            if (!wasConnected && curCand != null &&
+                                sameCandidateConnectRetries < MAX_SAME_CANDIDATE_RF_RETRIES
+                            ) {
+                                sameCandidateConnectRetries++
+                                appendLog(
+                                    "Transient pre-connect drop (0x${status.toString(16)}); " +
+                                        "retrying same LTK step=${curCand.step} (#$sameCandidateConnectRetries)…"
+                                )
+                                handler.postDelayed({ connectWithCandidate(curCand, token) }, 450L)
+                                return@post
+                            }
                             if (pendingCandidates.isNotEmpty()) {
                                 appendLog("Retry next Owner LTK candidate after status=0x${status.toString(16)}")
-                                handler.postDelayed({ tryNextCandidate(token) }, 220L)
+                                handler.postDelayed({ tryNextCandidate(token) }, 420L)
                             } else {
                                 lastVerifiedAtMs = 0L
-                                fail(
-                                    token,
-                                    "Connection dropped (GATT 0x${status.toString(16)}). Briefly open the lid and try again."
-                                )
+                                tryNextCandidate(token)
                             }
                         }
                     }
@@ -636,7 +899,13 @@ class CaseChargingSoundsController(context: Context) {
                         if (token != sessionToken || gatt !== activeGatt) return@post
                         if (status != BluetoothGatt.GATT_SUCCESS) {
                             teardownGattOnly()
-                            tryNextCandidate(token)
+                            val curCand = currentCandidate
+                            if (curCand != null && sameCandidateConnectRetries < MAX_SAME_CANDIDATE_RF_RETRIES) {
+                                sameCandidateConnectRetries++
+                                handler.postDelayed({ connectWithCandidate(curCand, token) }, 420L)
+                            } else {
+                                tryNextCandidate(token)
+                            }
                             return@post
                         }
                         val svc = gatt.getService(UUID_SVC_CASE_SOUND)
@@ -658,7 +927,8 @@ class CaseChargingSoundsController(context: Context) {
                         )
                         handler.postDelayed({
                             if (token != sessionToken || gatt !== activeGatt) return@postDelayed
-                            // Valid Owner LTK always completes CCCD in ~250ms; fail over fast if step rotated!
+                            // Mark that encryption via this LTK candidate is now actively being tested
+                            reachedCccdWrite = true
                             armOperationTimeout(token, CCCD_TIMEOUT_MS)
                             gatt.setCharacteristicNotification(ch, true)
                             val rc = writeDescriptorValue(
@@ -668,8 +938,15 @@ class CaseChargingSoundsController(context: Context) {
                             )
                             appendLog("TX CCCD 0x2902 = 02 00 (rc=$rc)")
                             if (rc != BluetoothStatusCodes.SUCCESS) {
+                                reachedCccdWrite = false
                                 teardownGattOnly()
-                                tryNextCandidate(token)
+                                val curCand = currentCandidate
+                                if (curCand != null && sameCandidateConnectRetries < MAX_SAME_CANDIDATE_RF_RETRIES) {
+                                    sameCandidateConnectRetries++
+                                    handler.postDelayed({ connectWithCandidate(curCand, token) }, 420L)
+                                } else {
+                                    tryNextCandidate(token)
+                                }
                             }
                         }, OWNER_LL_SETTLE_MS)
                     }
@@ -686,12 +963,9 @@ class CaseChargingSoundsController(context: Context) {
                         if (status != BluetoothGatt.GATT_SUCCESS) {
                             teardownGattOnly()
                             if (pendingCandidates.isNotEmpty()) {
-                                handler.postDelayed({ tryNextCandidate(token) }, 220L)
+                                handler.postDelayed({ tryNextCandidate(token) }, 420L)
                             } else {
-                                fail(
-                                    token,
-                                    "Encryption rejected by Charging Case (CCCD 0x${status.toString(16)})."
-                                )
+                                tryNextCandidate(token)
                             }
                             return@post
                         }
@@ -702,6 +976,14 @@ class CaseChargingSoundsController(context: Context) {
                         lastVerifiedMac = targetMac
                         lastVerifiedStep = currentCandidate?.step
                         lastVerifiedAtMs = SystemClock.elapsedRealtime()
+                        directFallbackQueue.clear()
+                        targetMac?.let { confirmedMac ->
+                            appContext.getSharedPreferences("owner_keep_alive_prefs", Context.MODE_PRIVATE)
+                                .edit()
+                                .putString("last_target_mac", confirmedMac)
+                                .putLong("last_target_mac_ts", System.currentTimeMillis())
+                                .apply()
+                        }
                         val ch = activeChar ?: return@post
                         val op = activeOperation ?: return@post
                         // Park random_mac right after CCCD encryption succeeded so pre-reboot
@@ -795,7 +1077,7 @@ class CaseChargingSoundsController(context: Context) {
                 _state.value = _state.value.copy(
                     phase = CaseChargingSoundsPhase.WRITING,
                     statusMessage = if (op.enabled) {
-                        "Enabling Charging Case sounds…"
+                        "Turning on Charging Case sounds…"
                     } else {
                         "Muting Charging Case sounds…"
                     }
@@ -856,10 +1138,21 @@ class CaseChargingSoundsController(context: Context) {
                     fail(token, "Charging Case rejected change (status 0x${errCode.toString(16)}).")
                     return@post
                 }
-                // Match iOS HeadphoneDevice.swift: immediately verify with GET 01 02 08
-                // (serialized cleanly after onCharacteristicWrite so mDeviceBusy is never hit!)
+                // Status 0x0000 confirms the Case applied SetSilentMode! Complete immediately
+                // without burning another 4-7s BLE roundtrip on a redundant GET 01 02 08.
+                val appliedTarget = (activeOperation as? Operation.SetEnabled)?.enabled
+                if (appliedTarget != null) {
+                    completeOperation(
+                        soundsEnabled = appliedTarget,
+                        rxHex = hex,
+                        wasSet = true,
+                        token = token
+                    )
+                    return@post
+                }
                 val ch = activeChar
                 if (ch != null) {
+                    armOperationTimeout(token, OP_TIMEOUT_MS)
                     _state.value = _state.value.copy(
                         phase = CaseChargingSoundsPhase.READING,
                         statusMessage = "Confirming with Charging Case…"
@@ -882,37 +1175,12 @@ class CaseChargingSoundsController(context: Context) {
                 } else {
                     hex
                 }
-                persistEnabledState(soundsEnabled)
-                timeoutJob?.cancel()
-                timeoutJob = null
-
-                val wasSet = activeOperation is Operation.SetEnabled
-                activeOperation = null
-                pendingAckHex = null
-                appendLog(
-                    "Confirmed Case Charging Sounds = ${if (soundsEnabled) "ON" else "OFF"} " +
-                        "(silentByte=0x${"%02X".format(Locale.US, silentByte)})"
+                completeOperation(
+                    soundsEnabled = soundsEnabled,
+                    rxHex = combinedRx,
+                    wasSet = activeOperation is Operation.SetEnabled,
+                    token = token
                 )
-                _state.value = _state.value.copy(
-                    enabled = soundsEnabled,
-                    pendingEnabled = null,
-                    isSyncedWithCase = true,
-                    isLinkWarm = linkEncryptedAndReady,
-                    isBusy = false,
-                    phase = CaseChargingSoundsPhase.SYNCED,
-                    lastReceivedHex = combinedRx,
-                    statusMessage = if (soundsEnabled) {
-                        "Charging Case sounds enabled"
-                    } else {
-                        "Charging Case sounds muted"
-                    },
-                    errorMessage = null
-                )
-                if (wasSet) {
-                    SettingsSavedToast.show(appContext)
-                }
-                // Keep encrypted link warm for 20s so follow-up toggles are instant (~120 ms)
-                scheduleIdleClose(token)
                 return@post
             }
 
@@ -920,11 +1188,66 @@ class CaseChargingSoundsController(context: Context) {
         }
     }
 
+    private fun completeOperation(
+        soundsEnabled: Boolean,
+        rxHex: String,
+        wasSet: Boolean,
+        token: Int
+    ) {
+        persistEnabledState(soundsEnabled)
+        timeoutJob?.cancel()
+        timeoutJob = null
+
+        activeOperation = null
+        pendingAckHex = null
+        fullCycleRetries = 0
+        appendLog(
+            "Confirmed Case Charging Sounds = ${if (soundsEnabled) "ON" else "OFF"} (rx=$rxHex)"
+        )
+        val nextQueued = queuedUserOperation
+        if (nextQueued != null && nextQueued.enabled != soundsEnabled) {
+            queuedUserOperation = null
+            appendLog("Running queued SetEnabled(${nextQueued.enabled}) on warm link")
+            _state.value = _state.value.copy(
+                enabled = soundsEnabled,
+                pendingEnabled = nextQueued.enabled,
+                isSyncedWithCase = true,
+                isLinkWarm = linkEncryptedAndReady,
+                isBusy = true,
+                lastReceivedHex = rxHex,
+                errorMessage = null
+            )
+            runOperation(nextQueued, allowRetryOnDrop = true)
+            return
+        }
+        queuedUserOperation = null
+        _state.value = _state.value.copy(
+            enabled = soundsEnabled,
+            pendingEnabled = null,
+            isSyncedWithCase = true,
+            isLinkWarm = linkEncryptedAndReady,
+            isBusy = false,
+            phase = CaseChargingSoundsPhase.SYNCED,
+            lastReceivedHex = rxHex,
+            statusMessage = if (soundsEnabled) {
+                "Charging Case sounds enabled"
+            } else {
+                "Charging Case sounds muted"
+            },
+            errorMessage = null
+        )
+        if (wasSet) {
+            SettingsSavedToast.show(appContext)
+        }
+        // Keep encrypted link warm briefly so follow-up toggles are instant
+        scheduleIdleClose(token)
+    }
+
     private fun scheduleIdleClose(token: Int) {
         idleCloseJob?.cancel()
         idleCloseJob = scope.launch {
             delay(IDLE_KEEPALIVE_MS)
-            if (token == sessionToken && activeOperation == null) {
+            if (token == sessionToken && activeOperation == null && queuedUserOperation == null) {
                 appendLog("Idle timeout (${IDLE_KEEPALIVE_MS / 1000}s) – closing warm link")
                 teardownGattOnly()
                 _state.value = _state.value.copy(isLinkWarm = false)
@@ -941,24 +1264,37 @@ class CaseChargingSoundsController(context: Context) {
                 val op = activeOperation
                 val wasWarm = linkEncryptedAndReady
                 val wasDirectReuse = tryingDirectReuseMac
+                val wasDirectFallback = tryingDirectFallbackMac
+                val wasConnected = reachedConnected
                 tryingDirectReuseMac = false
+                tryingDirectFallbackMac = false
                 teardownGattOnly()
                 _state.value = _state.value.copy(isLinkWarm = false)
                 if (wasDirectReuse) {
                     lastVerifiedAtMs = 0L
                     appendLog("Direct MAC timed out; falling back to fresh BLE scan…")
-                    scanForCaseDevice(token)
+                    handler.postDelayed({
+                        if (token == sessionToken) scanForCaseDevice(token)
+                    }, 350L)
+                } else if (wasDirectFallback && !wasConnected) {
+                    // This candidate MAC did not answer LE_Create_Connection – skip remaining LTKs for it
+                    // and immediately advance to the next predicted Case MAC (or fail cleanly).
+                    pendingCandidates.clear()
+                    currentCandidate = null
+                    tryNextCandidate(token)
                 } else if (wasWarm && !didRetryOnWarmDrop && op != null) {
                     appendLog("Warm link timed out; reconnecting fresh…")
                     runOperation(op, allowRetryOnDrop = false)
-                } else if (pendingCandidates.isNotEmpty()) {
-                    tryNextCandidate(token)
+                } else if (!wasConnected && currentCandidate != null &&
+                    sameCandidateConnectRetries < MAX_SAME_CANDIDATE_RF_RETRIES
+                ) {
+                    val curCand = currentCandidate!!
+                    sameCandidateConnectRetries++
+                    appendLog("Pre-connect timed out; retrying same LTK step=${curCand.step} (#$sameCandidateConnectRetries)…")
+                    handler.postDelayed({ connectWithCandidate(curCand, token) }, 420L)
                 } else {
                     lastVerifiedAtMs = 0L
-                    fail(
-                        token,
-                        "Connection to Charging Case timed out. Briefly open the lid and try again."
-                    )
+                    tryNextCandidate(token)
                 }
             }
         }
@@ -968,6 +1304,7 @@ class CaseChargingSoundsController(context: Context) {
         if (token != sessionToken) return
         appendLog("ERROR: $message")
         activeOperation = null
+        queuedUserOperation = null
         teardownAll()
         _state.value = _state.value.copy(
             isBusy = false,
@@ -983,6 +1320,8 @@ class CaseChargingSoundsController(context: Context) {
     private fun stopScanOnly() {
         scanJob?.cancel()
         scanJob = null
+        wideSearchJobs.forEach { it.cancel() }
+        wideSearchJobs.clear()
         activeScanCallback?.let { cb ->
             runCatching { bluetoothManager?.adapter?.bluetoothLeScanner?.stopScan(cb) }
             activeScanCallback = null
@@ -990,7 +1329,7 @@ class CaseChargingSoundsController(context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun teardownGattOnly() {
+    private fun teardownGattOnly(releaseLease: Boolean = true) {
         timeoutJob?.cancel()
         timeoutJob = null
         idleCloseJob?.cancel()
@@ -1002,8 +1341,14 @@ class CaseChargingSoundsController(context: Context) {
         val g = activeGatt
         activeGatt = null
         if (g != null) {
+            lastGattCloseAtMs = SystemClock.elapsedRealtime()
             runCatching { g.disconnect() }
             runCatching { g.close() }
+        }
+        if (releaseLease) {
+            val lease = activeGattLease
+            activeGattLease = null
+            CaseGattCoordinator.releaseImmediate(lease)
         }
     }
 
@@ -1011,6 +1356,22 @@ class CaseChargingSoundsController(context: Context) {
         stopScanOnly()
         teardownGattOnly()
         handler.removeCallbacksAndMessages(null)
+    }
+
+    private suspend fun getFreshBeaconTable(
+        forceRefresh: Boolean
+    ): FindMyBeaconMatcher.BeaconTargetTable {
+        val now = SystemClock.elapsedRealtime()
+        val existing = cachedTable
+        if (!forceRefresh && existing != null && (now - cachedTableAtMs) <= TABLE_CACHE_TTL_MS) {
+            return existing
+        }
+        return withContext(Dispatchers.Default) {
+            FindMyBeaconMatcher.loadAndDeriveTable(appContext).also {
+                cachedTable = it
+                cachedTableAtMs = SystemClock.elapsedRealtime()
+            }
+        }
     }
 
     private fun persistEnabledState(enabled: Boolean) {
@@ -1024,55 +1385,70 @@ class CaseChargingSoundsController(context: Context) {
         macUpper: String,
         knownMatchedStep: Int?
     ): List<DerivedCaseLtk> {
-        val table = cachedTable ?: FindMyBeaconMatcher.loadAndDeriveTable(appContext).also {
-            cachedTable = it
-        }
+        val table = getFreshBeaconTable(forceRefresh = false)
         if (!table.hasKeys) return emptyList()
 
         val caseRec = table.records.firstOrNull { it.kind == NearbyTargetKind.CASE } ?: return emptyList()
-        val matchedStep: Int = knownMatchedStep
+        val matchedStep: Int? = knownMatchedStep?.takeIf { it >= 0 }
             ?: table.byMac[macUpper]?.firstOrNull { it.kind == NearbyTargetKind.CASE }?.step
-            ?: FindMyBeaconMatcher.wideSearchMac(appContext, table.records, macUpper)
-                ?.first
-                ?.takeIf { it.kind == NearbyTargetKind.CASE }?.step
-            ?: run {
-                appendLog("No ratchet step match for Case MAC $macUpper")
-                return emptyList()
-            }
 
         val primarySeed = caseRec.primarySecrets.firstOrNull()?.second ?: return emptyList()
         val nowMs = System.currentTimeMillis()
         val learnedStep = loadLearnedOwnerStep(nowMs)
         val wallStep = estimateWallClockPrimaryStep(caseRec, nowMs)
 
+        // Always prioritize learnedStep FIRST when present, because the Case's advertised
+        // primary MAC often lags 1 step behind its internal LTK counter (e.g. MAC=1137 while live LTK=1138).
+        val matchedIsPrimary = matchedStep != null &&
+            (wallStep == null || kotlin.math.abs(matchedStep - wallStep) <= 48)
         val candidateSteps = linkedSetOf<Int>()
         if (learnedStep != null) {
             candidateSteps += learnedStep
+        }
+        if (matchedIsPrimary && matchedStep != null) {
+            candidateSteps += matchedStep
+        }
+        if (learnedStep != null) {
             candidateSteps += learnedStep + 1
+            candidateSteps += (learnedStep - 1).coerceAtLeast(0)
+            candidateSteps += learnedStep + 2
+            candidateSteps += (learnedStep - 2).coerceAtLeast(0)
+        }
+        if (matchedIsPrimary && matchedStep != null) {
+            candidateSteps += matchedStep + 1
+            candidateSteps += (matchedStep - 1).coerceAtLeast(0)
         }
         if (wallStep != null) {
             candidateSteps += wallStep
-            candidateSteps += (wallStep - 1).coerceAtLeast(0)
             candidateSteps += wallStep + 1
+            candidateSteps += (wallStep - 1).coerceAtLeast(0)
         }
-        if (learnedStep != null) {
-            candidateSteps += (learnedStep - 1).coerceAtLeast(0)
-        }
-        candidateSteps += matchedStep + 1
-        candidateSteps += matchedStep
-        val orderedSteps = candidateSteps.take(6)
-        appendLog("Owner LTK plan: learned=$learnedStep matched=$matchedStep wall=$wallStep queue=$orderedSteps")
+        val orderedSteps = candidateSteps.take(5)
+        appendLog("Owner LTK plan: learned=$learnedStep matched=$matchedStep(primary=$matchedIsPrimary) wall=$wallStep queue=$orderedSteps")
 
         val ltkMap = BeaconRatchet.deriveOwnerLtks(primarySeed, orderedSteps)
         return orderedSteps.mapNotNull { step ->
             val ltk = ltkMap[step] ?: return@mapNotNull null
-            val tag = when (step) {
-                learnedStep -> "learned-step"
-                matchedStep -> "mac-step"
+            val tag = when {
+                step == learnedStep -> "learned-step"
+                matchedIsPrimary && step == matchedStep -> "mac-step"
                 else -> "probe-step"
             }
             DerivedCaseLtk(step = step, label = tag, ltk = ltk)
         }
+    }
+
+    private fun loadFreshSharedCaseMac(): String? {
+        return runCatching {
+            val p = appContext.getSharedPreferences("owner_keep_alive_prefs", Context.MODE_PRIVATE)
+            val mac = p.getString("last_target_mac", null)?.uppercase(Locale.US) ?: return@runCatching null
+            val ts = p.getLong("last_target_mac_ts", 0L)
+            if (mac.length == 17 && ts > 0L && (System.currentTimeMillis() - ts) <= SHARED_MAC_REUSE_TTL_MS) {
+                mac
+            } else {
+                null
+            }
+        }.getOrNull()
     }
 
     private fun checkOwnerBridgeArmed(): Boolean {

@@ -146,6 +146,7 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
     @Volatile internal var activeDiscoveryActivity: java.lang.ref.WeakReference<android.app.Activity>? = null
     @Volatile internal var lastDiscoveryLaunchedAt: Long = 0L
     @Volatile internal var lastDiscoveryShownAt: Long = 0L
+    @Volatile internal var lastDiscoveryClosedAt: Long = 0L
 
     private fun showNativePopup(fromStart: Boolean = false) {
         val proc = android.app.Application.getProcessName() ?: return
@@ -161,8 +162,9 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
                 // AirpodsDiscoveryActivity runs in com.heytap.mydevices:ui, not the main process.
                 if (!proc.startsWith(MY_DEVICES)) return
                 lastPopupTime = time
-                lastDiscoveryLaunchedAt = 0L
-                lastDiscoveryShownAt = 0L
+                lastDiscoveryClosedAt = now
+                if (now - lastDiscoveryLaunchedAt >= 4_000L) lastDiscoveryLaunchedAt = 0L
+                if (now - lastDiscoveryShownAt >= 4_000L) lastDiscoveryShownAt = 0L
                 val act = activeDiscoveryActivity?.get() ?: return
                 if (!act.isFinishing && !act.isDestroyed) {
                     runCatching {
@@ -175,8 +177,8 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
             }
             if (proc != MY_DEVICES) return
             lastPopupTime = time
-            if (now - lastDiscoveryLaunchedAt < 12_000L) {
-                Log.d(TAG, "Skipping duplicate AirpodsDiscoveryActivity launch in $proc")
+            if (now - lastDiscoveryLaunchedAt in 0L..12_000L || now - lastDiscoveryClosedAt in 0L..3_500L) {
+                Log.d(TAG, "Skipping duplicate/rapid AirpodsDiscoveryActivity launch in $proc")
                 return
             }
             val mac = json.optString("mac").takeIf { it.isNotBlank() } ?: return
@@ -184,6 +186,10 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
             val app = Class.forName("android.app.ActivityThread")
                 .getMethod("currentApplication")
                 .invoke(null) as? android.app.Application ?: return
+            if (isDisplayLandscape(app)) {
+                Log.i(TAG, "Skipping native AirpodsDiscoveryActivity launch in landscape")
+                return
+            }
             val adapter = app.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter ?: return
             val btDevice = adapter.getRemoteDevice(mac)
             val intent = android.content.Intent("com.oplus.mydevices.AIRPODS_DISCOVERY")
@@ -395,6 +401,9 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
     fun matchesPods(address: String?): Boolean =
         isEnabled() && !address.isNullOrBlank() &&
             (active()?.state?.macAddress.equals(address, ignoreCase = true) || prefs.knowsAirPods(address))
+
+    fun hasKnownPods(): Boolean =
+        isEnabled() && (active() != null || !prefs.getString(KNOWN_AIRPODS, null).isNullOrBlank())
 
     private fun wireless() {
         ColorOsPanel(this).install()

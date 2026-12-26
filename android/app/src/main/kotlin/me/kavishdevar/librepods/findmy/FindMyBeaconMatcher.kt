@@ -28,6 +28,7 @@ import android.os.ParcelUuid
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -43,6 +44,7 @@ import me.kavishdevar.librepods.debug.FindMyKeyVault
 import org.json.JSONObject
 import java.time.Instant
 import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
@@ -325,6 +327,14 @@ object FindMyBeaconMatcher {
     }
 
     /**
+     * Single-lane dispatcher for expensive wide P-224 ratchet searches so crowded rooms with
+     * dozens of nearby Apple devices can NEVER saturate `Dispatchers.Default` or starve
+     * `loadAndDeriveTable` / `deriveRotatingCaseLtkCandidates` / GATT connect flows.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val wideSearchDispatcher = Dispatchers.Default.limitedParallelism(1)
+
+    /**
      * Gestaffelte Nachsuche für unerwartete 0xFCB2-/0x12-MACs:
      * 1) Secondary-Secrets (0..60 + ±30) — ~30 ms
      * 2) Primary-Secrets ±60 (~150 ms)
@@ -335,18 +345,21 @@ object FindMyBeaconMatcher {
         records: List<ParsedBeaconRecord>,
         macUpper: String,
         nowEpochMs: Long = System.currentTimeMillis(),
-        alreadyMatchedKinds: Set<NearbyTargetKind> = emptySet()
+        alreadyMatchedKinds: Set<NearbyTargetKind> = emptySet(),
+        shouldAbort: () -> Boolean = { false }
     ): Pair<DerivedTarget, List<DerivedTarget>>? {
-        if (records.isEmpty()) return null
+        if (records.isEmpty() || shouldAbort()) return null
         val appCtx = context.applicationContext
         val sharedPairing = records.firstNotNullOfOrNull { it.pairingDateEpochMs }
         val prioritized = records.sortedBy { if (it.kind in alreadyMatchedKinds) 1 else 0 }
 
         // Stufe 1: Secondary zuerst (extrem schnell)
         for (rec in prioritized) {
+            if (shouldAbort()) return null
             val sCenters = candidateSecondaryDays(appCtx, rec, sharedPairing, nowEpochMs)
             val maxDay = sCenters.maxOrNull() ?: 0
             for ((label, secSecret) in rec.secondarySecrets) {
+                if (shouldAbort()) return null
                 val mat = BeaconKeyMaterial(rec.privateKey, secSecret, secSecret)
                 val rawRanges = mutableListOf<IntRange>(0..maxOf(maxDay + 14, 60))
                 for (d in sCenters) {
@@ -355,6 +368,7 @@ object FindMyBeaconMatcher {
                 val ranges = mergeRanges(rawRanges)
                 val ref = sCenters.firstOrNull() ?: 0
                 for (range in ranges) {
+                    if (shouldAbort()) return null
                     val keys = runCatching {
                         BeaconRatchet.deriveRange(mat, range.first, range.last)
                     }.getOrDefault(emptyList())
@@ -378,8 +392,10 @@ object FindMyBeaconMatcher {
         // Stufe 2 & 3: Primary gestaffelt
         for (halfWin in intArrayOf(WIDE_PRIMARY_FAST_HALF_WINDOW, WIDE_PRIMARY_HALF_WINDOW)) {
             for (rec in prioritized) {
+                if (shouldAbort()) return null
                 val pCenters = candidatePrimarySteps(appCtx, rec, sharedPairing, nowEpochMs)
                 for ((label, secret) in rec.primarySecrets) {
+                    if (shouldAbort()) return null
                     val mat = BeaconKeyMaterial(rec.privateKey, secret)
                     val ranges = mergeRanges(
                         pCenters.map { c ->
@@ -388,6 +404,7 @@ object FindMyBeaconMatcher {
                     )
                     val ref = pCenters.firstOrNull() ?: 0
                     for (range in ranges) {
+                        if (shouldAbort()) return null
                         val keys = runCatching {
                             BeaconRatchet.deriveRange(mat, range.first, range.last)
                         }.getOrDefault(emptyList())
@@ -491,17 +508,152 @@ object FindMyBeaconMatcher {
     }
 
     /** Explizite 1-Byte-Wildcard-Filter (Qualcomm/APCF-kompatibel) für 0x004C & 0xFCB2. */
-    fun buildScanFilters(): List<ScanFilter> = listOf(
-        ScanFilter.Builder()
-            .setManufacturerData(APPLE_COMPANY_ID, byteArrayOf(0x00), byteArrayOf(0x00))
-            .build(),
+    fun buildScanFilters(): List<ScanFilter> = buildCaseAndFindMyScanFilters()
+
+    /**
+     * Crowd-hardened Qualcomm/APCF hardware scan filters for AirPods Find My (`0x12`),
+     * DULT (`0xFCB2`), and AirPods Continuity (`0x07`), plus optional explicit MAC filters
+     * for already-known Case/Bud addresses.
+     *
+     * Unlike a blanket `0x004C [0x00]/[0x00]` wildcard, this filters out >90% of unrelated
+     * nearby iPhone/iPad Continuity spam (`0x10` NearbyInfo, `0x0C` Handoff, `0x09` AirPlay,
+     * `0x05` AirDrop) directly inside the Bluetooth controller chip so our Case beacon is
+     * never dropped in crowded environments.
+     */
+    fun buildCaseAndFindMyScanFilters(
+        knownMacs: Collection<String> = emptyList(),
+        includeProximity0x07: Boolean = true
+    ): List<ScanFilter> = buildList {
+        // 1) Explicit known Case/Bud MACs first (always pass hardware filter regardless of TLV order!)
+        knownMacs
+            .map { it.uppercase(Locale.US) }
+            .filter { it.length == 17 }
+            .distinct()
+            .take(4)
+            .forEach { mac ->
+                runCatching {
+                    add(ScanFilter.Builder().setDeviceAddress(mac).build())
+                }
+            }
+        // 2) DULT / Near-Owner 0xFCB2 (Service Data 1-byte wildcard + Service UUID)
+        add(
+            ScanFilter.Builder()
+                .setServiceData(DULT_PARCEL, byteArrayOf(0x00), byteArrayOf(0x00))
+                .build()
+        )
+        add(
+            ScanFilter.Builder()
+                .setServiceUuid(DULT_PARCEL)
+                .build()
+        )
+        // 3) Apple Find My Offline Finding (0x004C, TLV type 0x12)
+        add(
+            ScanFilter.Builder()
+                .setManufacturerData(
+                    APPLE_COMPANY_ID,
+                    byteArrayOf(SUBTYPE_OFFLINE_FINDING.toByte()),
+                    byteArrayOf(0xFF.toByte())
+                )
+                .build()
+        )
+        // 4) Apple AirPods Proximity Pairing / encrypted CaseAdv (0x004C, TLV type 0x07)
+        if (includeProximity0x07) {
+            add(
+                ScanFilter.Builder()
+                    .setManufacturerData(
+                        APPLE_COMPANY_ID,
+                        byteArrayOf(SUBTYPE_PROXIMITY_PAIRING.toByte()),
+                        byteArrayOf(0xFF.toByte())
+                    )
+                    .build()
+            )
+        }
+    }
+
+    /**
+     * Compact 3-slot hardware filter list for live NearbyFinder scanning.
+     * Avoids redundant ServiceUuid / DeviceAddress entries so Qualcomm APCF filter tables
+     * do not overflow (`availableSpace=0`) when GMS / ColorOS scanners are also active.
+     */
+    fun buildNearbyScanFilters(): List<ScanFilter> = listOf(
         ScanFilter.Builder()
             .setServiceData(DULT_PARCEL, byteArrayOf(0x00), byteArrayOf(0x00))
             .build(),
         ScanFilter.Builder()
-            .setServiceUuid(DULT_PARCEL)
+            .setManufacturerData(
+                APPLE_COMPANY_ID,
+                byteArrayOf(SUBTYPE_OFFLINE_FINDING.toByte()),
+                byteArrayOf(0xFF.toByte())
+            )
+            .build(),
+        ScanFilter.Builder()
+            .setManufacturerData(
+                APPLE_COMPANY_ID,
+                byteArrayOf(SUBTYPE_PROXIMITY_PAIRING.toByte()),
+                byteArrayOf(0xFF.toByte())
+            )
             .build()
     )
+
+    /**
+     * Returns an ordered, deduplicated list of the Case's most likely current BLE random static
+     * MAC addresses:
+     * 1) Persisted `last_target_mac` (valid up to 24h for secondary 0xFCB2 MAC)
+     * 2) Current 24h secondary (`0xFCB2`) Case MAC
+     * 3) Current 15m primary (`0x12`) Case MAC
+     *
+     * Used both to populate hardware MAC `ScanFilter`s (crowd immunity) and as a direct
+     * `connectGatt(TRANSPORT_LE)` fallback when crowded RF drops BLE scan packets.
+     */
+    fun buildKnownCaseMacs(
+        context: Context,
+        table: BeaconTargetTable?,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<String> {
+        val out = linkedSetOf<String>()
+        val appCtx = context.applicationContext
+
+        // 1) Shared persisted last verified Case MAC (written by OwnerKeepAlive / CaseChargingSounds)
+        runCatching {
+            val p = appCtx.getSharedPreferences("owner_keep_alive_prefs", Context.MODE_PRIVATE)
+            val mac = p.getString("last_target_mac", null)?.uppercase(Locale.US)
+            val ts = p.getLong("last_target_mac_ts", 0L)
+            if (!mac.isNullOrBlank() && mac.length == 17 && ts > 0L && (nowMs - ts) <= 24 * 60 * 60_000L) {
+                out += mac
+            }
+        }
+
+        val caseRec = table?.records?.firstOrNull { it.kind == NearbyTargetKind.CASE } ?: return out.toList()
+        val sharedPairing = table.records.firstNotNullOfOrNull { it.pairingDateEpochMs }
+
+        // 2) Current secondary 24h Case MAC (0xFCB2)
+        val secCenters = candidateSecondaryDays(appCtx, caseRec, sharedPairing, nowMs)
+        val secSeed = caseRec.secondarySecrets.firstOrNull()?.second
+        if (secSeed != null && secCenters.isNotEmpty()) {
+            val secMat = BeaconKeyMaterial(caseRec.privateKey, secSeed, secSeed)
+            val secStep = secCenters.first()
+            val secDk = runCatching { BeaconRatchet.deriveRange(secMat, secStep, secStep).firstOrNull() }.getOrNull()
+            if (secDk != null) {
+                out += BeaconRatchet.formatBleMac(BeaconRatchet.expectedBleMac(secDk.advKey))
+            }
+        }
+
+        // 3) Current primary 15m Case MAC (0x12)
+        val priSeed = caseRec.primarySecrets.firstOrNull()?.second
+        if (priSeed != null) {
+            val priCenters = candidatePrimarySteps(appCtx, caseRec, sharedPairing, nowMs)
+            val priMat = BeaconKeyMaterial(caseRec.privateKey, priSeed)
+            val priStep = priCenters.firstOrNull()
+            if (priStep != null) {
+                val priDk = runCatching { BeaconRatchet.deriveRange(priMat, priStep, priStep).firstOrNull() }.getOrNull()
+                if (priDk != null) {
+                    out += BeaconRatchet.formatBleMac(BeaconRatchet.expectedBleMac(priDk.advKey))
+                }
+            }
+        }
+
+        return out.toList()
+    }
 
     /** Legacy 1M `SCAN_MODE_LOW_LATENCY` für 100 % Duty-Cycle auf Kanälen 37/38/39. */
     fun buildLowLatencyScanSettings(): ScanSettings {

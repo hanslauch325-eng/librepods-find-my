@@ -226,9 +226,23 @@ private fun ColorOsAirPodsSettingsScreen(
     val case = batteries[BatteryComponent.CASE]
     fun validLevel(b: Battery?) =
         b?.takeIf { it.level in 1..100 && it.status != BatteryStatus.DISCONNECTED }?.level
+    val keepAliveManager = remember(context) {
+        (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.ownerKeepAliveManager
+    }
+    val keepAliveState = keepAliveManager?.state?.collectAsState()?.value
+    val bestExactCase = keepAliveState?.let { keepAliveManager.bestExactCaseBattery() }
+    val liveCaseLevel = validLevel(case)
     val leftLevel = validLevel(left)
     val rightLevel = validLevel(right)
-    val caseLevel = validLevel(case)
+    val (caseLevel, caseCharging) = when {
+        liveCaseLevel != null && (bestExactCase == null || (case?.timestamp ?: 0L) >= bestExactCase.timestampMs) ->
+            liveCaseLevel to (case?.status == BatteryStatus.CHARGING || case?.status == BatteryStatus.OPTIMIZED_CHARGING)
+        bestExactCase != null && bestExactCase.isExact ->
+            bestExactCase.percent to (bestExactCase.chargingStatus == BatteryStatus.CHARGING || bestExactCase.chargingStatus == BatteryStatus.OPTIMIZED_CHARGING)
+        case != null && case.level in 1..100 ->
+            case.level to false
+        else -> null to false
+    }
     val hasAnyBattery = leftLevel != null || rightLevel != null || caseLevel != null
 
     val settings = device?.settings?.collectAsState()?.value
@@ -285,7 +299,7 @@ private fun ColorOsAirPodsSettingsScreen(
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     val caseSoundsController = remember(context) {
-        me.kavishdevar.librepods.findmy.CaseChargingSoundsController(context)
+        me.kavishdevar.librepods.findmy.CaseChargingSoundsController.getInstance(context)
     }
     val caseSoundsState by caseSoundsController.state.collectAsState()
     var didCaseSoundsInitSync by remember { mutableStateOf(false) }
@@ -309,14 +323,14 @@ private fun ColorOsAirPodsSettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> resumeTick++
-                Lifecycle.Event.ON_PAUSE -> caseSoundsController.disconnectIdle()
+                Lifecycle.Event.ON_PAUSE -> caseSoundsController.disconnectIfIdle()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            caseSoundsController.close()
+            caseSoundsController.disconnectIfIdle()
         }
     }
 
@@ -481,7 +495,7 @@ private fun ColorOsAirPodsSettingsScreen(
                     CompactBatteryItem(
                         badge = "C",
                         level = caseLevel,
-                        charging = case?.status == BatteryStatus.CHARGING || case?.status == BatteryStatus.OPTIMIZED_CHARGING
+                        charging = caseCharging
                     )
                     CompactBatteryItem(
                         badge = "L",
@@ -1012,10 +1026,10 @@ private fun ColorOsAirPodsSettingsScreen(
                         }
                         item {
                             SwitchPreference(
-                                title = loc("Enable Charging Case Sounds", "Ladecase-Töne aktivieren"),
+                                title = loc("Toggle Charging Case Sounds", "Ladecase-Töne umschalten"),
                                 summary = caseSummary,
                                 checked = caseSoundsState.pendingEnabled ?: caseSoundsState.enabled ?: true,
-                                enabled = casePrereqsOk && !caseSoundsState.isBusy,
+                                enabled = casePrereqsOk,
                                 onCheckedChange = { checked ->
                                     caseSoundsController.setCaseChargingSoundsEnabled(checked)
                                 }

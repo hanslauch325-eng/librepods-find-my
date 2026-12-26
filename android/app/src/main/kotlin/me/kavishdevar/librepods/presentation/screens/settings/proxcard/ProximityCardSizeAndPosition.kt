@@ -83,7 +83,8 @@ fun ProximityCardSizeAndPositionRoute(
                     System.currentTimeMillis()
                 )
             ),
-            spec = AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_PRO_3)
+            spec = AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_PRO_3),
+            allowInLandscape = true
         )
         onDispose {
             proximityCardWindow.close()
@@ -108,7 +109,7 @@ fun ProximityCardSizeAndPositionRoute(
             }
         },
         showProximityCard = {
-            proximityCardWindow.show()
+            proximityCardWindow.show(allowInLandscape = true)
         },
         hideProximityCard = {
             proximityCardWindow.close()

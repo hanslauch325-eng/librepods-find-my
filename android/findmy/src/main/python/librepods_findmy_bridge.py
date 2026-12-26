@@ -211,6 +211,25 @@ def _make_provider():
             """`X-Apple-I-MD-M` - die Provisionierungs-Kennung der Maschine."""
             return self.get_anisette_headers().get("X-Apple-I-MD-M", "")
 
+        @property
+        def router(self) -> str:
+            """`X-Apple-I-MD-RINFO` aus CoreADI statt statischem Fallback."""
+            return self.get_anisette_headers().get("X-Apple-I-MD-RINFO") or super().router
+
+        @property
+        def timestamp(self) -> str:
+            """Sauberes ISO-8601 UTC (`...Z` ohne doppeltes `+00:00Z`) aus dem selben Snapshot."""
+            return self.get_anisette_headers().get("X-Apple-I-Client-Time") or super().timestamp
+
+        @property
+        def timezone(self) -> str:
+            return self.get_anisette_headers().get("X-Apple-I-TimeZone") or super().timezone
+
+        @property
+        def locale(self) -> str:
+            raw = self.get_anisette_headers().get("X-Apple-Locale")
+            return raw.replace("-", "_") if raw else super().locale
+
         @classmethod
         def from_json(cls, val=None):
             """Wiederherstellung: die Header kommen aus dem Callback, nicht aus JSON."""
@@ -342,6 +361,7 @@ def _authenticated_payload(account) -> dict:
 
 @_guard
 def login(apple_id: str, password: str) -> str:
+    apple_id = (apple_id or "").strip().lower()
     if not apple_id or not password:
         raise _BridgeError(ERR_BAD_ARGUMENT, "Apple-ID und Passwort noetig")
 
@@ -368,6 +388,32 @@ def login(apple_id: str, password: str) -> str:
     )
     _session["account"] = account
     _session["provider"] = provider
+
+    # Since 2026-12-25 Apple's GrandSlam `init` returns ec=-20970 ("Your account
+    # information was entered incorrectly") before checking the password unless the
+    # request names the calling app. Attach these headers ONLY on `init` and `complete`
+    # (token/2FA requests must stay untouched).
+    import plistlib
+
+    orig_http_post = account._http.post
+
+    async def _named_gsa_post(url, *args, **kwargs):
+        if url == account._ENDPOINT_GSA:
+            raw_data = kwargs.get("data")
+            op = None
+            if isinstance(raw_data, (bytes, bytearray)):
+                try:
+                    op = plistlib.loads(raw_data).get("Request", {}).get("o")
+                except BaseException:  # noqa: BLE001
+                    op = None
+            if op in ("init", "complete"):
+                hdrs = dict(kwargs.get("headers") or {})
+                hdrs["X-Apple-I-Client-Bundle-Id"] = "me.kavishdevar.librepods"
+                hdrs["X-Apple-Client-App-Name"] = "LibrePods"
+                kwargs["headers"] = hdrs
+        return await orig_http_post(url, *args, **kwargs)
+
+    account._http.post = _named_gsa_post
 
     state = _run_async(account.login(apple_id, password))
     if _login_state(state) == "require_2fa":
@@ -482,12 +528,11 @@ def submit_2fa(method_index: int, code: str) -> str:
     state = _run_async(methods[method_index].submit(code))
     account = session["account"]
 
-    if _login_state(state) == "authenticated":
+    # `td_2fa_submit` and `sms_2fa_submit` transition REQUIRE_2FA -> AUTHENTICATED -> LOGGED_IN
+    # via `_login_mobileme()`, so both "authenticated" and "logged_in" indicate a verified 2FA.
+    if _login_state(state) in ("authenticated", "logged_in"):
         session["methods"] = []
         body = _authenticated_payload(account)
-        # Ob ein searchPartyToken zu bekommen ist und welche Felder der Account-Export
-        # anbietet - beides als Status, nie als Wert. Der PET ist das Credential fuer
-        # acsnservice/fetch; ein Verify-Schritt ohne ihn wuerde spaeter scheitern.
         body["pet"] = _pet_status(account)
         body["accountFields"] = _account_fields(account)
         return json.dumps(body, ensure_ascii=False)
@@ -518,6 +563,15 @@ def _identity_info() -> dict:
 
 def _pet_status(account) -> dict:
     """Ob der Account ein PET (searchPartyToken) liefert - Laenge, nie der Wert."""
+    try:
+        state = account.to_json()
+        data = ((state.get("login") or {}).get("data")) or {}
+        tokens = ((data.get("mobileme_data") or {}).get("tokens")) or {}
+        existing = tokens.get("searchPartyToken")
+        if existing:
+            return {"available": True, "length": len(str(existing))}
+    except BaseException:  # noqa: BLE001
+        pass
     try:
         pet = _run_async(account.request_pet(), timeout=60.0)
         return {"available": bool(pet), "length": len(pet or "")}

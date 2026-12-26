@@ -32,13 +32,22 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
     private var activeSubpage: String? = null
     private var activeRestoreAction: ((Boolean) -> Unit)? = null
     private var activeEnforceSubpageHide: (() -> Unit)? = null
+    private var activeOpenSubpage: ((String) -> Unit)? = null
     private var activeFragRef: java.lang.ref.WeakReference<Any>? = null
 
     fun onLiveStateUpdated() {
         val frag = activeFragRef?.get() ?: return
         host.main.post {
             runCatching {
-                ColorOsNativeSubpages.onLiveStateUpdated(host.active()?.state)
+                val liveState = host.active()?.state
+                ColorOsNativeSubpages.onLiveStateUpdated(liveState)
+                if (activeSubpage == "find_my" && liveState != null &&
+                    ColorOsNativeSubpages.effectiveFindMySignedIn(liveState) != ColorOsNativeSubpages.lastFindMySignedIn
+                ) {
+                    activeRestoreAction?.invoke(false)
+                    activeOpenSubpage?.invoke("find_my")
+                    return@runCatching
+                }
                 if (activeSubpage != null) {
                     activeEnforceSubpageHide?.invoke()
                 }
@@ -62,6 +71,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
                     activeSubpage = null
                     activeRestoreAction = null
                     activeEnforceSubpageHide = null
+                    activeOpenSubpage = null
                     activeFragRef = java.lang.ref.WeakReference(frag)
                     runCatching { inject(frag) }
                         .onFailure { Log.w(TAG, "Could not inject Bluetooth prefs", it) }
@@ -76,6 +86,13 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
                         runCatching {
                             if (activeSubpage != null) {
                                 activeEnforceSubpageHide?.invoke()
+                                if (activeSubpage == "find_my") {
+                                    val nowSignedIn = ColorOsNativeSubpages.effectiveFindMySignedIn(host.active()?.state)
+                                    if (nowSignedIn != ColorOsNativeSubpages.lastFindMySignedIn) {
+                                        activeRestoreAction?.invoke(false)
+                                        activeOpenSubpage?.invoke("find_my")
+                                    }
+                                }
                                 if (activeSubpage == "find_my_nearby") {
                                     val ctx = frag.javaClass.getMethod("getContext").invoke(frag) as? Context
                                     val mac = host.active()?.state?.macAddress.orEmpty()
@@ -361,6 +378,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         }
 
         fun openInPlaceSubpage(subpage: String) {
+            activeOpenSubpage = ::openInPlaceSubpage
             val act = runCatching { frag.javaClass.getMethod("getActivity").invoke(frag) as? Activity }.getOrNull()
                 ?: return
             if (activeSubpage != null) return
@@ -776,7 +794,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         )
         addSwitch(
             catChargingAccess, "lp_pref_case_sounds", 2,
-            "Enable Charging Case Sounds", "Ladecase-Töne aktivieren",
+            "Toggle Charging Case Sounds", "Ladecase-Töne umschalten",
             "Play sounds when your Charging Case starts charging or has low battery.",
             "Spielt Töne ab, wenn das Ladecase lädt oder der Akku schwach ist.",
             liveState?.caseChargingSounds != false, "case_sounds",

@@ -58,6 +58,11 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -128,6 +133,8 @@ import me.kavishdevar.librepods.findmy.BudSoundTarget
 import me.kavishdevar.librepods.findmy.CaseSoundMode
 import me.kavishdevar.librepods.findmy.CaseSoundPhase
 import me.kavishdevar.librepods.findmy.CaseSoundPlayer
+import me.kavishdevar.librepods.findmy.FindMyAccountManager
+import me.kavishdevar.librepods.findmy.FindMyAccountSummary
 import me.kavishdevar.librepods.findmy.FindMyPython
 import me.kavishdevar.librepods.findmy.NearbyFinder
 import me.kavishdevar.librepods.findmy.NearbyProximityLevel
@@ -146,7 +153,7 @@ import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import java.util.Locale
 
-/** COUI 17 styled Find My gateway used exclusively by the ColorOS fallback settings activity. */
+/** COUI 17 styled Find My gateway used by ColorOS fallback and native ColorOS iCloud sign-in. */
 @Composable
 fun ColorOsFindMyGateway(onClose: () -> Unit) {
     val context = LocalContext.current
@@ -161,22 +168,652 @@ fun ColorOsFindMyGateway(onClose: () -> Unit) {
         return
     }
 
-    CouiPage(
-        title = "Find My",
+    ColorOsFindMyLoginScreen(
         onBack = onClose,
-        topBarStyle = CouiTopBarStyle.Large,
+        onKeysRecovered = { hasKeys = true }
+    )
+}
+
+@Composable
+private fun ColorOsFindMyLoginScreen(
+    onBack: () -> Unit,
+    onKeysRecovered: () -> Unit
+) {
+    val context = LocalContext.current
+    val importer = remember(context) { PythonFindMyCloudImporter(context) }
+    val scope = rememberCoroutineScope()
+    val colors = COUITheme.colorScheme
+    val debugMode = LocalDebugMode.current
+
+    var appleId by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var passcode by remember { mutableStateOf("") }
+
+    var methods by remember { mutableStateOf<List<Triple<Int, String, String?>>>(emptyList()) }
+    var selectedMethod by remember { mutableStateOf(0) }
+    var requestedMethod by remember { mutableStateOf<Int?>(null) }
+    var authenticated by remember { mutableStateOf(false) }
+    var escrowDevices by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var selectedRecord by remember { mutableStateOf<String?>(null) }
+
+    var busy by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+    var log by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    fun addLog(line: String) {
+        log = log + line
+    }
+
+    fun setStatus(msg: String, isError: Boolean = false) {
+        statusMessage = msg
+        statusIsError = isError
+    }
+
+    fun runStep(block: suspend () -> Unit) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            try {
+                block()
+            } catch (t: Throwable) {
+                val msg = t.message ?: t.javaClass.simpleName
+                setStatus(msg, isError = true)
+                addLog("Error: $msg")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    CouiPage(
+        title = "Sign in with iCloud",
+        onBack = { if (!busy) onBack() },
+        topBarStyle = CouiTopBarStyle.Large
     ) {
-        item(key = "login_card") {
+        item(key = "intro_card") {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 14.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Locate your AirPods with Find My",
+                        style = COUITheme.textStyles.headlineXS,
+                        color = colors.labelPrimary
+                    )
+                    Text(
+                        text = "Sign in with your Apple Account, verify two-factor authentication, and enter your Apple device passcode to recover your Find My keys from iCloud Escrow.",
+                        style = COUITheme.textStyles.bodyS,
+                        color = colors.labelSecondary
+                    )
+                    statusMessage?.let { msg ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (statusIsError) Color(0xFFB3261E)
+                                    else colors.container4
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = msg,
+                                style = COUITheme.textStyles.bodyS,
+                                color = if (statusIsError) Color.White else colors.labelPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 1: Apple Account Sign-In
+        item(key = "step1_login") {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 14.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "1 · Apple Account",
+                        style = COUITheme.textStyles.bodyL.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.labelPrimary
+                    )
+                    TextField(
+                        value = appleId,
+                        onValueChange = { appleId = it },
+                        label = "Apple Account (Email)",
+                        singleLine = true,
+                        enabled = !busy,
+                        showClearButton = true,
+                        backgroundMode = TextFieldMode.Rectangle,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = "Password",
+                        singleLine = true,
+                        enabled = !busy,
+                        showPasswordToggle = true,
+                        initialPasswordVisible = false,
+                        backgroundMode = TextFieldMode.Rectangle,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            val id = appleId.trim().lowercase(Locale.ROOT)
+                            val secret = password
+                            if (id.isEmpty() || secret.isEmpty()) {
+                                setStatus("Please enter your Apple Account and password.", isError = true)
+                                return@Button
+                            }
+                            password = ""
+                            setStatus("Signing in with Apple Account…")
+                            addLog("Signing in…")
+                            runStep {
+                                val body = withContext(Dispatchers.IO) { importer.login(id, secret) }
+                                addLog("-> ${body.take(400)}")
+                                val json = runCatching { JSONObject(body) }.getOrNull()
+                                android.util.Log.w(
+                                    "FindMyLogin",
+                                    "login ok=${json?.optBoolean("ok")} status=${json?.optString("status")} code=${json?.optString("code")} msg=${json?.optString("message")}"
+                                )
+                                if (json?.optBoolean("ok") == true) {
+                                    val status = json.optString("status")
+                                    authenticated = status == "authenticated"
+                                    methods = parseMethods(json.optJSONArray("methods"))
+                                    selectedMethod = methods.firstOrNull()?.first ?: 0
+                                    if (authenticated) {
+                                        setStatus("Signed in. Load your Escrow device below to recover Find My keys.")
+                                        FindMyAccountManager.saveAccountSnapshot(context, importer)
+                                            .onSuccess { addLog("Account snapshot: $it") }
+                                            .onFailure { addLog("Account snapshot failed: ${it.message}") }
+                                    } else if (methods.isNotEmpty()) {
+                                        setStatus("Two-factor authentication required. Select a method and request a code.")
+                                    } else {
+                                        setStatus("Sign-in status: $status")
+                                    }
+                                } else {
+                                    val rawErr = json?.optString("message").orEmpty().ifBlank { "Sign-in failed." }
+                                    val formatted = if (rawErr.contains("ec=-20970") && rawErr.contains("beforePassword=True")) {
+                                        "$rawErr\n\nTip: Apple rejected the account lookup before checking your password. Make sure you entered your primary Apple Account email (try typing it manually without Autofill) and verify your account is active at account.apple.com."
+                                    } else {
+                                        rawErr
+                                    }
+                                    setStatus(formatted, isError = true)
+                                }
+                            }
+                        },
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (busy) "Working…" else "Sign In",
+                            color = colors.onPrimary
+                        )
+                    }
+                }
+            }
+        }
+
+        // Step 2: Two-Factor Authentication
+        if (methods.isNotEmpty()) {
+            item(key = "step2_2fa") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "2 · Two-Factor Authentication",
+                            style = COUITheme.textStyles.bodyL.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.labelPrimary
+                        )
+                        methods.forEach { (index, type, label) ->
+                            BasicComponent(
+                                title = "#$index $type",
+                                summary = label,
+                                selected = selectedMethod == index,
+                                enabled = !busy,
+                                onClick = { selectedMethod = index }
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                requestedMethod = selectedMethod
+                                setStatus("Requesting verification code…")
+                                addLog("Requesting 2FA code for #$selectedMethod…")
+                                runStep {
+                                    val body = withContext(Dispatchers.IO) { importer.request2fa(selectedMethod) }
+                                    addLog(body)
+                                    val json = runCatching { JSONObject(body) }.getOrNull()
+                                    if (json?.optBoolean("ok") == true) {
+                                        setStatus("Verification code sent. Enter the 6-digit code below.")
+                                    } else {
+                                        setStatus(
+                                            json?.optString("message").orEmpty().ifBlank { "Failed to request code." },
+                                            isError = true
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Request Code", color = colors.labelPrimary)
+                        }
+                        TextField(
+                            value = code,
+                            onValueChange = { code = it },
+                            label = "6-Digit Verification Code",
+                            singleLine = true,
+                            enabled = !busy,
+                            showClearButton = true,
+                            backgroundMode = TextFieldMode.Rectangle,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                val entered = code.trim()
+                                if (entered.isEmpty()) {
+                                    setStatus("Please enter the 6-digit verification code.", isError = true)
+                                    return@Button
+                                }
+                                code = ""
+                                val method = requestedMethod ?: selectedMethod
+                                setStatus("Verifying code…")
+                                addLog("Submitting 2FA code for #$method…")
+                                runStep {
+                                    val body = withContext(Dispatchers.IO) { importer.submit2fa(method, entered) }
+                                    addLog(body.take(400))
+                                    val json = runCatching { JSONObject(body) }.getOrNull()
+                                    if (json?.optBoolean("ok") == true) {
+                                        authenticated = json.optString("status") == "authenticated"
+                                        if (authenticated) {
+                                            methods = emptyList()
+                                            requestedMethod = null
+                                            setStatus("Two-factor authentication verified. Load your Escrow device below.")
+                                            FindMyAccountManager.saveAccountSnapshot(context, importer)
+                                                .onSuccess { addLog("Account snapshot: $it") }
+                                                .onFailure { addLog("Account snapshot failed: ${it.message}") }
+                                        } else if (!json.optBoolean("accepted", true)) {
+                                            methods = parseMethods(json.optJSONArray("methods"))
+                                            setStatus("Verification code was not accepted. Request a new code and try again.", isError = true)
+                                        }
+                                    } else {
+                                        setStatus(
+                                            json?.optString("message").orEmpty().ifBlank { "Code verification failed." },
+                                            isError = true
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColorsPrimary(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (busy) "Verifying…" else "Verify Code",
+                                color = colors.onPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Step 3: Escrow Device Passcode & Key Recovery
+        if (authenticated) {
+            item(key = "step3_escrow") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "3 · Recover Find My Keys (Escrow)",
+                            style = COUITheme.textStyles.bodyL.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.labelPrimary
+                        )
+                        Button(
+                            onClick = {
+                                setStatus("Loading iCloud Escrow devices…")
+                                addLog("Loading Escrow devices…")
+                                runStep {
+                                    val body = withContext(Dispatchers.IO) { importer.exportBeacons("", null) }
+                                    addLog(body.take(400))
+                                    val json = runCatching { JSONObject(body) }.getOrNull()
+                                    escrowDevices = parseArray(json?.optJSONArray("escrowDevices"))
+                                    if (escrowDevices.size == 1) {
+                                        selectedRecord = escrowDevices.first().optString("label")
+                                    }
+                                    if (escrowDevices.isNotEmpty()) {
+                                        setStatus("Found ${escrowDevices.size} Escrow device(s). Select one and enter its passcode.")
+                                    } else {
+                                        setStatus(
+                                            json?.optString("message").orEmpty().ifBlank { "No Escrow devices returned." },
+                                            isError = true
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Load Escrow Devices", color = colors.labelPrimary)
+                        }
+                        escrowDevices.forEach { device ->
+                            val label = device.optString("label")
+                            val title = buildString {
+                                append(device.optString("deviceName", "Apple Device"))
+                                append(" · ").append(device.optString("deviceModel", "?"))
+                            }
+                            val summary = buildString {
+                                device.optString("serial").takeIf { it.isNotEmpty() }
+                                    ?.let { append(it).append(" · ") }
+                                append(label.takeLast(12))
+                            }
+                            BasicComponent(
+                                title = title,
+                                summary = summary,
+                                selected = selectedRecord == label,
+                                enabled = !busy,
+                                onClick = { selectedRecord = label }
+                            )
+                        }
+                        TextField(
+                            value = passcode,
+                            onValueChange = { passcode = it },
+                            label = "Device Passcode (iPhone PIN)",
+                            singleLine = true,
+                            enabled = !busy,
+                            showPasswordToggle = true,
+                            initialPasswordVisible = false,
+                            backgroundMode = TextFieldMode.Rectangle,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                val pin = passcode.trim()
+                                if (pin.isEmpty()) {
+                                    setStatus("Please enter your device passcode.", isError = true)
+                                    return@Button
+                                }
+                                passcode = ""
+                                val record = selectedRecord
+                                    ?: escrowDevices.firstOrNull()?.optString("label")
+                                setStatus("Recovering Find My keys from iCloud…")
+                                addLog("Recovering BeaconStore for ${record?.takeLast(10) ?: "(default)"}…")
+                                runStep {
+                                    val body = withContext(Dispatchers.IO) { importer.exportBeacons(pin, record) }
+                                    val json = runCatching { JSONObject(body) }.getOrNull()
+                                    val beacons = json?.optJSONArray("beacons")
+                                    if (json?.optBoolean("ok") == true && beacons != null) {
+                                        addLog("BeaconStore: ${beacons.length()} record(s)")
+                                        val result = FindMyAccountManager.saveRecoveredBeacons(context, importer, beacons)
+                                        result.logs.forEach { addLog(it) }
+                                        if (result.savedKeys) {
+                                            setStatus("Recovered ${result.recordCount} Find My key record(s).")
+                                            onKeysRecovered()
+                                        } else {
+                                            setStatus(result.error ?: "Failed to save recovered keys.", isError = true)
+                                        }
+                                    } else {
+                                        addLog(body.take(400))
+                                        setStatus(
+                                            json?.optString("message").orEmpty().ifBlank { "Key recovery failed. Check your passcode and try again." },
+                                            isError = true
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColorsPrimary(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (busy) "Recovering Keys…" else "Recover Find My Keys",
+                                color = colors.onPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Session actions
+        item(key = "session_actions") {
+            CouiCardSection(title = "Session") {
+                item {
+                    BasicComponent(
+                        title = "Reset Session",
+                        summary = "Start the iCloud sign-in flow over",
+                        enabled = !busy,
+                        onClick = {
+                            methods = emptyList()
+                            authenticated = false
+                            escrowDevices = emptyList()
+                            selectedRecord = null
+                            requestedMethod = null
+                            password = ""
+                            code = ""
+                            passcode = ""
+                            setStatus("Session reset. You can sign in again.")
+                            addLog("Resetting session…")
+                            runStep {
+                                val body = withContext(Dispatchers.IO) { importer.resetSession() }
+                                addLog(body)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        if (debugMode) {
+            item(key = "login_debug_log") {
+                val logScroll = rememberScrollState()
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Debug Log",
+                                style = COUITheme.textStyles.bodyL.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.labelPrimary
+                            )
+                            Button(
+                                onClick = { log = emptyList() },
+                                minWidth = ButtonDefaults.MinWidthSmall,
+                                minHeight = ButtonDefaults.MinHeightSmall,
+                                insideMargin = ButtonDefaults.InsideMarginSmall,
+                                colors = ButtonDefaults.buttonColors()
+                            ) {
+                                Text("Clear", style = ButtonDefaults.textStyleSmall(), color = colors.labelPrimary)
+                            }
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = if (log.isEmpty()) "No steps run yet." else log.joinToString("\n"),
+                                style = COUITheme.textStyles.bodyXS.copy(fontFamily = FontFamily.Monospace),
+                                color = colors.labelSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(160.dp)
+                                    .verticalScroll(logScroll)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorOsFindMySignOutScreen(
+    onBack: () -> Unit,
+    onSignedOut: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val colors = COUITheme.colorScheme
+
+    var summary by remember { mutableStateOf<FindMyAccountSummary?>(null) }
+    var signingOut by remember { mutableStateOf(false) }
+
+    LaunchedEffect(context) {
+        summary = withContext(Dispatchers.IO) { FindMyAccountManager.readSummary(context) }
+    }
+
+    BackHandler(enabled = !signingOut) { onBack() }
+
+    CouiPage(
+        title = "Sign Out of iCloud",
+        onBack = { if (!signingOut) onBack() },
+        topBarStyle = CouiTopBarStyle.Large
+    ) {
+        item(key = "stored_data") {
+            val s = summary
+            CouiCardSection(title = "Stored Find My Data") {
+                item {
+                    BasicComponent(
+                        title = "BeaconStore Keys",
+                        summary = when {
+                            s == null -> "Checking…"
+                            s.recordCount == 0 -> "No keys stored"
+                            else -> "${s.recordCount} key record(s) stored (${s.recordNames.joinToString(", ")})"
+                        }
+                    )
+                }
+                item {
+                    BasicComponent(
+                        title = "iCloud Session",
+                        summary = when {
+                            s == null -> "Checking…"
+                            s.hasAccountToken -> "Signed in (encrypted token stored)"
+                            else -> "No active iCloud token"
+                        }
+                    )
+                }
+            }
+        }
+
+        item(key = "signout_details") {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 16.dp)
             ) {
-                Box(modifier = Modifier.padding(6.dp)) {
-                    FindMyLoginCard(
-                        backdrop = rememberLayerBackdrop(),
-                        onKeysRecovered = { hasKeys = true }
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "What happens when you sign out?",
+                        style = COUITheme.textStyles.bodyL.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.labelPrimary
+                    )
+                    Text(
+                        text = "• Your iCloud Find My session and encrypted account token will be removed.\n" +
+                            "• All stored Find My BeaconStore keys, cached locations, and derived BLE/LTK caches will be forgotten.\n" +
+                            "• Background Find My auto-refresh will be turned off.",
+                        style = COUITheme.textStyles.bodyS,
+                        color = colors.labelSecondary
+                    )
+                    Text(
+                        text = "You can sign back in anytime with your Apple Account and device passcode to recover your Find My keys from iCloud.",
+                        style = COUITheme.textStyles.bodyXS,
+                        color = colors.labelSecondary
+                    )
+                }
+            }
+        }
+
+        item(key = "signout_actions") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Button(
+                    onClick = {
+                        if (signingOut) return@Button
+                        signingOut = true
+                        scope.launch {
+                            FindMyAccountManager.signOutAndForgetKeys(context)
+                            signingOut = false
+                            onSignedOut()
+                        }
+                    },
+                    enabled = !signingOut,
+                    colors = ButtonDefaults.buttonColors(
+                        color = colors.error,
+                        contentColor = colors.onError
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (signingOut) "Signing Out…" else "Sign Out & Forget Keys",
+                        color = colors.onError
+                    )
+                }
+
+                Button(
+                    onClick = { if (!signingOut) onBack() },
+                    enabled = !signingOut,
+                    colors = ButtonDefaults.buttonColors(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = colors.labelPrimary
                     )
                 }
             }
@@ -202,6 +839,7 @@ private fun ColorOsFindMyMapScreen(
     var expanded by remember { mutableStateOf(false) }
     var showNearby by remember { mutableStateOf(false) }
     var showLeftBehind by remember { mutableStateOf(false) }
+    var showSignOut by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var autoEnabled by remember { mutableStateOf(FindMyAutoRefresh.isEnabled(context)) }
@@ -269,9 +907,10 @@ private fun ColorOsFindMyMapScreen(
         }
     }
 
-    val points = mergedItems.mapNotNull { item -> item.latest?.let { item to it } }
-    val isDe = Locale.getDefault().language.equals("de", ignoreCase = true)
-    fun loc(en: String, de: String) = if (isDe) de else en
+    val points = remember(mergedItems) {
+        mergedItems.mapNotNull { item -> item.latest?.let { item to it } }
+    }
+    fun loc(en: String, @Suppress("UNUSED_PARAMETER") de: String) = en
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val debugMode = LocalDebugMode.current
 
@@ -344,10 +983,11 @@ private fun ColorOsFindMyMapScreen(
         }
     }
 
-    BackHandler(enabled = showNearby || showLeftBehind || expanded) {
+    BackHandler(enabled = showNearby || showLeftBehind || showSignOut || expanded) {
         when {
             showNearby -> showNearby = false
             showLeftBehind -> showLeftBehind = false
+            showSignOut -> showSignOut = false
             else -> expanded = false
         }
     }
@@ -371,6 +1011,17 @@ private fun ColorOsFindMyMapScreen(
     if (showLeftBehind) {
         ColorOsFindMyLeftBehindScreen(
             onClose = { showLeftBehind = false }
+        )
+        return
+    }
+
+    if (showSignOut) {
+        ColorOsFindMySignOutScreen(
+            onBack = { showSignOut = false },
+            onSignedOut = {
+                showSignOut = false
+                onNeedsLogin()
+            }
         )
         return
     }
@@ -580,18 +1231,24 @@ private fun ColorOsFindMyMapScreen(
             }
         }
 
-        if (!account.exists()) {
-            item(key = "signin_prompt") {
-                CouiCardSection {
+        // iCloud Account section
+        item(key = "icloud_account_section") {
+            CouiCardSection(title = "iCloud Account") {
+                if (!account.exists()) {
                     item {
-                        BasicComponent(
-                            title = loc(
-                                "iCloud sign-in required for location sync. Tap to sign in.",
-                                "Für den Abruf fehlt die iCloud-Anmeldung. Tippen zum Anmelden."
-                            ),
+                        ArrowPreference(
+                            title = "Sign in with iCloud",
+                            summary = "iCloud session expired. Tap to sign in again.",
                             onClick = onNeedsLogin
                         )
                     }
+                }
+                item {
+                    ArrowPreference(
+                        title = "Sign Out of iCloud",
+                        summary = "Forget stored Find My keys and sign out",
+                        onClick = { showSignOut = true }
+                    )
                 }
             }
         }
@@ -614,7 +1271,8 @@ private fun ColorOsOsmMap(
             maxZoomLevel = 19.0
             controller.setZoom(15.0)
             controller.setCenter(
-                points.firstOrNull()?.second?.let { GeoPoint(it.latitude, it.longitude) }
+                points.firstOrNull { isValidMapCoordinate(it.second.latitude, it.second.longitude) }
+                    ?.second?.let { GeoPoint(it.latitude, it.longitude) }
                     ?: GeoPoint(51.163375, 10.447683)
             )
         }
@@ -638,6 +1296,7 @@ private fun ColorOsOsmMap(
             })
         )
         points.forEach { (item, point) ->
+            if (!isValidMapCoordinate(point.latitude, point.longitude)) return@forEach
             val marker = Marker(mapView).apply {
                 position = GeoPoint(point.latitude, point.longitude)
                 title = item.label
@@ -655,28 +1314,10 @@ private fun ColorOsOsmMap(
         if (selected != null) {
             val selectedPoint = points.firstOrNull { it.first.record == selected }?.second
             if (selectedPoint != null) {
-                mapView.controller.animateTo(GeoPoint(selectedPoint.latitude, selectedPoint.longitude))
+                moveOsmMapSafely(mapView, selectedPoint.latitude, selectedPoint.longitude)
             }
         } else if (points.isNotEmpty()) {
-            runCatching {
-                var north = points.maxOf { it.second.latitude }
-                var south = points.minOf { it.second.latitude }
-                var east = points.maxOf { it.second.longitude }
-                var west = points.minOf { it.second.longitude }
-                val minSpan = 0.008
-                if (north - south < minSpan) {
-                    val midLat = (north + south) / 2.0
-                    north = midLat + minSpan / 2.0
-                    south = midLat - minSpan / 2.0
-                }
-                if (east - west < minSpan) {
-                    val midLon = (east + west) / 2.0
-                    east = midLon + minSpan / 2.0
-                    west = midLon - minSpan / 2.0
-                }
-                val bbox = org.osmdroid.util.BoundingBox(north, east, south, west)
-                mapView.zoomToBoundingBox(bbox, true, 100)
-            }
+            fitOsmMapPoints(mapView, points.map { it.second })
         }
     }
 
