@@ -149,12 +149,12 @@ def _headers_from_source(with_client_info: bool, serial: str) -> dict[str, str]:
     if _header_source is None:
         raise _BridgeError(
             ERR_NO_HEADER_SOURCE,
-            "keine Anisette-Quelle registriert (:macadi noch nicht angebunden)",
+            "No Anisette source registered (:macadi not connected yet)",
         )
     raw = _header_source.headersJson(bool(with_client_info), serial or "")
     parsed = json.loads(str(raw))
     if not isinstance(parsed, dict):
-        raise _BridgeError(ERR_NO_HEADER_SOURCE, "Anisette-Quelle lieferte kein Objekt")
+        raise _BridgeError(ERR_NO_HEADER_SOURCE, "Anisette source did not return an object")
     return {str(key): str(value) for key, value in parsed.items()}
 
 
@@ -263,7 +263,7 @@ _session: dict = {}
 
 def _require_session() -> dict:
     if not _session:
-        raise _BridgeError(ERR_NO_SESSION, "keine laufende Sitzung - zuerst login()")
+        raise _BridgeError(ERR_NO_SESSION, "No active session - sign in first")
     return _session
 
 
@@ -315,7 +315,7 @@ def _identity_path():
     if not _storage_dir:
         raise _BridgeError(
             ERR_NO_STORAGE,
-            "kein Storage-Verzeichnis gesetzt (set_storage_dir fehlt)",
+            "No storage directory set (set_storage_dir missing)",
         )
     target = Path(_storage_dir)
     target.mkdir(parents=True, exist_ok=True)
@@ -363,7 +363,7 @@ def _authenticated_payload(account) -> dict:
 def login(apple_id: str, password: str) -> str:
     apple_id = (apple_id or "").strip().lower()
     if not apple_id or not password:
-        raise _BridgeError(ERR_BAD_ARGUMENT, "Apple-ID und Passwort noetig")
+        raise _BridgeError(ERR_BAD_ARGUMENT, "Apple Account and password required")
 
     # Immer bei null anfangen: eine halbe Sitzung aus einem frueheren Versuch wuerde sonst
     # denselben Account mit einer anderen Anisette-Maschine weiterbenutzen.
@@ -479,7 +479,7 @@ def refresh_tokens() -> str:
     except BaseException as exc:  # noqa: BLE001
         return _fail(
             "needs_login",
-            "Sitzung kann sich nicht selbst erneuern (%s) - einmal neu anmelden"
+            "The session cannot renew itself (%s) - sign in again"
             % type(exc).__name__,
         )
 
@@ -495,7 +495,7 @@ def refresh_tokens() -> str:
         pass
 
     if not token:
-        return _fail("needs_login", "nach der Erneuerung fehlt searchPartyToken")
+        return _fail("needs_login", "searchPartyToken is missing after renewal")
 
     return _ok(
         dsid=str(dsid) if dsid else None,
@@ -510,7 +510,7 @@ def request_2fa(method_index: int) -> str:
     session = _require_session()
     methods = session.get("methods") or []
     if not (0 <= method_index < len(methods)):
-        raise _BridgeError(ERR_BAD_ARGUMENT, "unbekannter 2FA-Index")
+        raise _BridgeError(ERR_BAD_ARGUMENT, "Unknown 2FA method index")
 
     _run_async(methods[method_index].request())
     return _ok(status="requested", type=_method_descriptor(method_index, methods[method_index])["type"])
@@ -519,11 +519,11 @@ def request_2fa(method_index: int) -> str:
 @_guard
 def submit_2fa(method_index: int, code: str) -> str:
     if not code:
-        raise _BridgeError(ERR_BAD_ARGUMENT, "Code fehlt")
+        raise _BridgeError(ERR_BAD_ARGUMENT, "Verification code missing")
     session = _require_session()
     methods = session.get("methods") or []
     if not (0 <= method_index < len(methods)):
-        raise _BridgeError(ERR_BAD_ARGUMENT, "unbekannter 2FA-Index")
+        raise _BridgeError(ERR_BAD_ARGUMENT, "Unknown 2FA method index")
 
     state = _run_async(methods[method_index].submit(code))
     account = session["account"]
@@ -834,7 +834,7 @@ def export_beacons(device_passcode: str, escrow_record_id: str | None = None) ->
                 return {
                     "ok": False,
                     "code": "unknown_record",
-                    "message": "Escrow-Record nicht in recovery_options() gefunden",
+                    "message": "Escrow record not found in recovery_options()",
                 }
 
             # **Der CloudKit-Client, nicht `keychain.recover` allein.** `unlock` legt die

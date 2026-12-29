@@ -107,7 +107,8 @@ object ShizukuHeadTracker {
     @Synchronized
     fun ensureBound(context: Context): Boolean {
         if (!hasPermission()) return false
-        if (service != null) return true
+        if (service?.asBinder()?.isBinderAlive == true) return true
+        if (connection != null) unbind(context)
         return bindBlocking(context)
     }
 
@@ -142,9 +143,11 @@ object ShizukuHeadTracker {
         val svc = service ?: return false
         val mac = macAddress.uppercase()
         return try {
-            if (initializedMetadataMacs.add(mac)) {
-                svc.setBluetoothMetadata(mac, 6, "true".toByteArray()) // METADATA_IS_UNTETHERED_HEADSET
-                svc.setBluetoothMetadata(mac, 17, "Untethered Headset".toByteArray()) // METADATA_DEVICE_TYPE
+            if (mac !in initializedMetadataMacs) {
+                val headset = svc.setBluetoothMetadata(mac, 6, "true".toByteArray())
+                val type = svc.setBluetoothMetadata(mac, 17, "Untethered Headset".toByteArray())
+                if (!headset || !type) return false
+                initializedMetadataMacs.add(mac)
             }
             val validBuds = listOf(left, right).filter { it in 0..100 }
             val mainBattery = if (validBuds.isNotEmpty()) validBuds.min() else caseLevel.takeIf { it in 0..100 } ?: -1
@@ -153,12 +156,12 @@ object ShizukuHeadTracker {
             val okL = svc.setBluetoothMetadata(mac, 10, (if (left in 0..100) left else -1).toString().toByteArray())
             val okR = svc.setBluetoothMetadata(mac, 11, (if (right in 0..100) right else -1).toString().toByteArray())
             val okC = svc.setBluetoothMetadata(mac, 12, (if (caseLevel in 0..100) caseLevel else -1).toString().toByteArray())
-            svc.setBluetoothMetadata(mac, 13, leftCharging.toString().toByteArray())
-            svc.setBluetoothMetadata(mac, 14, rightCharging.toString().toByteArray())
-            svc.setBluetoothMetadata(mac, 15, caseCharging.toString().toByteArray())
+            val chgL = svc.setBluetoothMetadata(mac, 13, (left in 0..100 && leftCharging).toString().toByteArray())
+            val chgR = svc.setBluetoothMetadata(mac, 14, (right in 0..100 && rightCharging).toString().toByteArray())
+            val chgC = svc.setBluetoothMetadata(mac, 15, (caseLevel in 0..100 && caseCharging).toString().toByteArray())
             val okMain = svc.setBluetoothMetadata(mac, 18, mainBattery.toString().toByteArray())
-            svc.setBluetoothMetadata(mac, 19, mainCharging.toString().toByteArray())
-            val ok = okL || okR || okC || okMain
+            val chgMain = svc.setBluetoothMetadata(mac, 19, mainCharging.toString().toByteArray())
+            val ok = okL && okR && okC && okMain && chgL && chgR && chgC && chgMain
             Log.i(TAG, "Shizuku BT battery metadata sync mac=$mac L=$left R=$right C=$caseLevel main=$mainBattery -> ok=$ok")
             ok
         } catch (t: Throwable) {
@@ -178,7 +181,7 @@ object ShizukuHeadTracker {
     }
 
     fun setConnectionPolicy(context: Context, macAddress: String, profile: Int, policy: Int): Boolean {
-        ensureBound(context)
+        if (!ensureBound(context)) return false
         return try {
             service?.setConnectionPolicy(macAddress, profile, policy) ?: false
         } catch (t: Throwable) {
@@ -246,23 +249,28 @@ object ShizukuHeadTracker {
         unbind(context)
     }
 
+    private val callbackLock = Any()
+
     private fun bindBlocking(context: Context, timeoutMs: Long = 5000): Boolean {
         val latch = CountDownLatch(1)
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                service = IHeadTrackerService.Stub.asInterface(binder)
-                Log.i(TAG, "UserService connected")
-                latch.countDown()
+                synchronized(callbackLock) {
+                    if (connection !== this) return
+                    if (binder?.isBinderAlive == true) service = IHeadTrackerService.Stub.asInterface(binder)
+                    latch.countDown()
+                }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                Log.w(TAG, "UserService disconnected")
-                // A late callback for a connection we already tore down must
-                // not clobber a newer one.
-                if (connection !== this) return
-                enabled = false
-                service = null
-                _connected.value = false
+                synchronized(callbackLock) {
+                    if (connection !== this) return
+                    enabled = false
+                    service = null
+                    initializedMetadataMacs.clear()
+                    _connected.value = false
+                    latch.countDown()
+                }
             }
         }
         connection = conn
@@ -276,17 +284,27 @@ object ShizukuHeadTracker {
                 .version(1)
 
             Shizuku.bindUserService(args, conn)
-            val connected = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            if (!connected) Log.e(TAG, "bindUserService timed out after ${timeoutMs}ms")
-            connected
+            val ready = latch.await(timeoutMs, TimeUnit.MILLISECONDS) &&
+                connection === conn && service?.asBinder()?.isBinderAlive == true
+            if (!ready && connection === conn) unbind(context)
+            ready
         } catch (t: Throwable) {
+            if (connection === conn) unbind(context)
+            if (t is InterruptedException) Thread.currentThread().interrupt()
             Log.e(TAG, "bindUserService failed", t)
             false
         }
     }
 
     private fun unbind(context: Context) {
-        val conn = connection ?: return
+        val conn = synchronized(callbackLock) {
+            val current = connection ?: return
+            connection = null
+            service = null
+            initializedMetadataMacs.clear()
+            _connected.value = false
+            current
+        }
         try {
             val args = Shizuku.UserServiceArgs(
                 ComponentName(context.packageName, HeadTrackerUserService::class.java.name)
@@ -295,9 +313,7 @@ object ShizukuHeadTracker {
         } catch (t: Throwable) {
             Log.w(TAG, "unbindUserService failed", t)
         }
-        connection = null
-        service = null
-        _connected.value = false
+
     }
 
     /** Asks Shizuku to kill any HeadTrackerUserService process, bound or not. */

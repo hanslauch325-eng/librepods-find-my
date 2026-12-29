@@ -9,6 +9,8 @@ internal const val SETTINGS_SAVED_TOAST_ENABLED = "settings_saved_toast_enabled"
 internal const val REQUEST = "mock_request"
 internal const val LIVE_STATE = "live_state"
 internal const val POPUP_REQUEST = "popup_request"
+/** Timestamp written by the ColorOS hook only after it actually accepted the launch. */
+internal const val POPUP_LAUNCH_ACK = "popup_launch_ack"
 internal const val COMMAND = "command"
 internal const val ACTION_COLOROS_CONTROL = "me.kavishdevar.librepods.COLOROS_CONTROL"
 internal const val TTL = 60_000L
@@ -82,7 +84,8 @@ internal data class ColorOsPodsState(
     val leftBehindRadiusMeters: Int = 135,
     val leftBehindStatus: String = "",
     val leftBehindSafeZonesJson: String = "",
-    val capsuleTriggerTime: Long = 0L
+    val capsuleTriggerTime: Long = 0L,
+    val capsuleIconUri: String = ""
 ) {
     fun batteries() = intArrayOf(
         leftBattery, rightBattery, caseBattery,
@@ -164,6 +167,7 @@ internal data class ColorOsPodsState(
         .put("lbStat", leftBehindStatus)
         .put("lbZones", leftBehindSafeZonesJson)
         .put("capsuleTrigger", capsuleTriggerTime)
+        .put("capsuleIcon", capsuleIconUri)
         .toString()
 
     companion object {
@@ -231,7 +235,8 @@ internal data class ColorOsPodsState(
                 json.optInt("lbRad", 135),
                 json.optString("lbStat", ""),
                 json.optString("lbZones", ""),
-                json.optLong("capsuleTrigger", 0L)
+                json.optLong("capsuleTrigger", 0L),
+                json.optString("capsuleIcon", "")
             )
         }
     }
@@ -265,3 +270,13 @@ internal class MockRequest(
     val state: ColorOsPodsState,
     val persistent: Boolean
 )
+
+// Android 14+ authenticates the originating UID even across hooked system processes.
+internal fun android.content.Context.sendColorOsControl(intent: android.content.Intent) {
+    if (android.os.Build.VERSION.SDK_INT >= 34) {
+        val options = android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true)
+        sendBroadcast(intent, null, options.toBundle())
+    } else if (packageName == "me.kavishdevar.librepods") {
+        sendBroadcast(intent)
+    }
+}

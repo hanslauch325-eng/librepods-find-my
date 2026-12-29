@@ -3,4 +3,5 @@
     <files-path name="logs" path="logs/"/>
     <external-files-path name="recordings" path="Recordings/"/>
     <external-files-path name="headtracking_logs" path="headtracking_logs/"/>
+    <cache-path name="pods_icons" path="pods_icons/"/>
 </paths>

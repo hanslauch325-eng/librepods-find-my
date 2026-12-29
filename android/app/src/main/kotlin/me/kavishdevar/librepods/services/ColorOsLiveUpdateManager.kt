@@ -76,8 +76,10 @@ class ColorOsLiveUpdateManager(private val context: Context) {
     fun isConnectedLiveUpdateActive(mac: String): Boolean =
         activeConnectedMac.equals(mac, ignoreCase = true)
 
-    fun canUseAndroid16LiveUpdates(): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
+    private fun canUseAndroid16LiveUpdates(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+            notificationManager.areNotificationsEnabled() && notificationManager.canPostPromotedNotifications() &&
+            notificationManager.getNotificationChannel(CONNECTED_CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
 
     private fun ensureConnectedChannel() {
         runCatching { notificationManager.deleteNotificationChannel(LEGACY_CONNECTED_CHANNEL_ID) }
@@ -125,10 +127,10 @@ class ColorOsLiveUpdateManager(private val context: Context) {
     /**
      * Posts (or refreshes) the Non-Root AirPods Connected Live Update matching ColorOS 17 Fluid Cloud.
      */
-    fun showConnected(device: AppleDevice, refreshOnly: Boolean = false) {
-        if (!canUseAndroid16LiveUpdates()) return
+    fun showConnected(device: AppleDevice, refreshOnly: Boolean = false): Boolean {
+        if (!canUseAndroid16LiveUpdates()) return false
         val mac = device.macAddress.value.uppercase(Locale.ROOT)
-        if (refreshOnly && !isConnectedLiveUpdateActive(mac)) return
+        if (refreshOnly && !isConnectedLiveUpdateActive(mac)) return false
 
         ensureConnectedChannel()
 
@@ -201,19 +203,10 @@ class ColorOsLiveUpdateManager(private val context: Context) {
             builder.setShortCriticalText(pillText)
         }
 
-        val notification = builder.build()
+        val notification = builder.setTimeoutAfter(CONNECTED_AUTO_DISMISS_MS).build()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA || !notification.hasPromotableCharacteristics()) return false
+        notificationManager.notify(CONNECTED_NOTIFICATION_ID, notification)
         activeConnectedMac = mac
-        runCatching {
-            notificationManager.notify(CONNECTED_NOTIFICATION_ID, notification)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-                Log.i(
-                    TAG,
-                    "Connected Live Update posted ($name, $subtitle): canPromote=${notificationManager.canPostPromotedNotifications()} promotable=${notification.hasPromotableCharacteristics()}"
-                )
-            }
-        }.onFailure {
-            Log.w(TAG, "Failed to post Connected Live Update", it)
-        }
 
         if (!refreshOnly) {
             dismissConnectedRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -221,15 +214,14 @@ class ColorOsLiveUpdateManager(private val context: Context) {
             dismissConnectedRunnable = r
             mainHandler.postDelayed(r, CONNECTED_AUTO_DISMISS_MS)
         }
+        return true
     }
 
     fun cancelConnected() {
         dismissConnectedRunnable?.let { mainHandler.removeCallbacks(it) }
         dismissConnectedRunnable = null
-        if (activeConnectedMac != null) {
-            activeConnectedMac = null
-            runCatching { notificationManager.cancel(CONNECTED_NOTIFICATION_ID) }
-        }
+        activeConnectedMac = null
+        runCatching { notificationManager.cancel(CONNECTED_NOTIFICATION_ID) }
     }
 
     /**

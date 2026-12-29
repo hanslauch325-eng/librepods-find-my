@@ -183,9 +183,13 @@ static bool readOwnerConfig(OwnerConfig *config) {
         else if (key == "random_rev_ltk") config->randomSlot.reverse = value == "1";
     }
 
-    if (!config->enabled || !publicMac) return false;
-    if (!publicLtk) std::memcpy(config->publicSlot.ltk, kOwnerLtk, sizeof(kOwnerLtk));
-    config->publicSlot.configured = true;
+    // A rooted owner session may only have the rotating Case slot persisted. Do not
+    // reject that configuration just because the optional public slot is absent.
+    if (!config->enabled || (!publicMac && !(randomMac && randomLtk))) return false;
+    if (publicMac) {
+        if (!publicLtk) std::memcpy(config->publicSlot.ltk, kOwnerLtk, sizeof(kOwnerLtk));
+        config->publicSlot.configured = true;
+    }
     config->randomSlot.configured = randomMac && randomLtk;
     return true;
 }

@@ -85,6 +85,9 @@ class AACPManager(private val device: AppleDevice) {
     private val TAG = "AACPManager[${macParts[0]}:${macParts[1]}:${macParts[2]}]"
 
     private var socket: BluetoothSocket? = null
+    private val micLock = Any()
+    private var micGeneration = 0L
+    private val micPackets = java.util.concurrent.atomic.AtomicLong()
 
     /** Sammelt die `0x0027`-Fragmente je Komponentenname (z. B. `H3VHPY00RSP0000UHZ`). */
     private val certificateFragments = ConcurrentHashMap<String, ByteArrayOutputStream>()
@@ -621,7 +624,11 @@ class AACPManager(private val device: AppleDevice) {
 
             MessageOpcode.MICROPHONE_STREAM -> {
                 try {
-                    MicrophoneFrame.parsePacket(packet).forEach{ frame ->
+                    val frames = MicrophoneFrame.parsePacket(packet)
+                    // Count on receipt, before dispatch. Queued decoder jobs are not
+                    // evidence that the AirPods are still transmitting.
+                    if (frames.isNotEmpty()) micPackets.incrementAndGet()
+                    frames.forEach { frame ->
                         CoroutineScope(Dispatchers.IO).launch {
                             device.emitMicrophoneFrame(frame)
                         }
@@ -1365,6 +1372,7 @@ class AACPManager(private val device: AppleDevice) {
     }
 
     fun disconnect() {
+        synchronized(micLock) { micGeneration++ }
         try {
             socket?.close()
         } catch (e: Exception) {
@@ -1406,7 +1414,8 @@ class AACPManager(private val device: AppleDevice) {
         return sendPacket(packet)
     }
 
-    fun requestMicrophoneStream(): Boolean {
+    fun requestMicrophoneStream(): Boolean = synchronized(micLock) {
+        micGeneration++
         val payload = byteArrayOf(
             0x00, 0x00,
             0x09, 0x00, // length
@@ -1422,10 +1431,40 @@ class AACPManager(private val device: AppleDevice) {
             payload = payload
         )
 
-        return sendPacket(packet)
+        sendPacket(packet)
     }
 
-    fun endMicrophoneStream(): Boolean {
+    fun endMicrophoneStream(verifyStop: Boolean = false): Boolean = synchronized(micLock) {
+        val generation = ++micGeneration
+        val link = socket
+        val sent = sendMicrophoneStop()
+        if (verifyStop && link != null) {
+            CoroutineScope(Dispatchers.IO).launch {
+                // Ignore buffered packets first, then check for sustained traffic.
+                delay(200L)
+                val baseline = micPackets.get()
+                delay(300L)
+                val late = micPackets.get() - baseline
+                synchronized(micLock) {
+                    if (generation != micGeneration || link !== socket || !link.isConnected ||
+                        device.state.value.recordingState.isRecording) return@launch
+                    val retry = !sent || late >= 2L
+                    val ok = if (retry) sendMicrophoneStop() else sent
+                    Log.i("LibrePodsVoipRoute", "Post-call stereo: lateMicPackets=$late retry=$retry sent=$ok")
+                }
+                delay(250L)
+                val after = micPackets.get()
+                delay(500L)
+                synchronized(micLock) {
+                    if (generation != micGeneration || link !== socket) return@launch
+                    Log.i("LibrePodsVoipRoute", "Post-call stereo: residualMicPackets=${micPackets.get() - after} primary=${device.state.value.primaryComponent}")
+                }
+            }
+        }
+        sent
+    }
+
+    private fun sendMicrophoneStop(): Boolean {
         val payload = byteArrayOf(
             0x00, 0x00,
             0x02, 0x00, // length

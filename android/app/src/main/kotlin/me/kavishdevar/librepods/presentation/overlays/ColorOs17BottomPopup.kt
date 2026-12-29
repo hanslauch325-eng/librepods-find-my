@@ -1,8 +1,10 @@
 package me.kavishdevar.librepods.presentation.overlays
 
 import android.content.Intent
-import androidx.annotation.DrawableRes
-import androidx.annotation.RawRes
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.widget.ImageView
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
@@ -51,7 +53,6 @@ import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import me.kavishdevar.librepods.R
-import me.kavishdevar.librepods.core.R as coreR
 import me.kavishdevar.librepods.core.devices.Battery
 import me.kavishdevar.librepods.core.devices.BatteryComponent
 import me.kavishdevar.librepods.core.devices.BatteryStatus
@@ -61,7 +62,7 @@ import java.util.Locale
 
 /**
  * Authentic COUI 17 bottom sheet popup matching the native ColorOS 17 AirPods popup:
- * docked full-width COUI surface, rotating 3D AirPods + Case video, centered horizontal battery
+ * docked full-width COUI surface, animated AirPods and case, centered horizontal battery
  * icons underneath each component, centered device name, and genuine COUI 17 capsule buttons
  * with COUITouchMotionAnimator drag-stretch, edge lighting, inner shadow & touch spotlight.
  */
@@ -69,9 +70,7 @@ import java.util.Locale
 internal fun ColorOs17BottomPopupContent(
     name: String,
     batteries: Set<Battery>,
-    @DrawableRes @Suppress("UNUSED_PARAMETER") primaryImageRes: Int,
-    @DrawableRes @Suppress("UNUSED_PARAMETER") caseImageRes: Int?,
-    @RawRes videoResId: Int = coreR.raw.airpods_pro_2_prox_loop,
+    modelName: String,
     cardState: ProximityCardState,
     airPodsConnected: Boolean,
     darkTheme: Boolean,
@@ -131,15 +130,12 @@ internal fun ColorOs17BottomPopupContent(
                 visibleState = visibilityState,
                 enter = slideInVertically(
                     initialOffsetY = { it },
-                    animationSpec = spring(
-                        dampingRatio = 0.80f,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                ) + fadeIn(tween(180)),
+                    animationSpec = tween(180)
+                ) + fadeIn(tween(100)),
                 exit = slideOutVertically(
                     targetOffsetY = { it },
-                    animationSpec = tween(220)
-                ) + fadeOut(tween(180))
+                    animationSpec = tween(160)
+                ) + fadeOut(tween(100))
             ) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -161,10 +157,7 @@ internal fun ColorOs17BottomPopupContent(
                                 .height(164.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            LoopingVideoView(
-                                videoResId = R.raw.coloros_airpods_popup_loop,
-                                modifier = Modifier.height(160.dp)
-                            )
+                            ColorOsPopupArtwork(modelName)
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -351,4 +344,18 @@ private fun HorizontalBatteryColumn(
             textAlign = TextAlign.Center
         )
     }
+}
+
+
+@Composable
+private fun ColorOsPopupArtwork(modelName: String) {
+    // Always use the bundled ColorOS-17 recreation. The OEM drawable fallback could show a
+    // different AirPods/Case model depending on the installed MyDevices version. LoopingVideoView
+    // mutes the source explicitly, so this visual animation never plays audio in the popup.
+    LoopingVideoView(
+        videoResId = R.raw.coloros_airpods_popup_loop,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(160.dp)
+    )
 }

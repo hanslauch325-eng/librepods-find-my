@@ -18,6 +18,8 @@
 
 package me.kavishdevar.librepods.debug
 
+import me.kavishdevar.librepods.core.bluetooth.ble.startBudgetedScan
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
@@ -2558,7 +2560,7 @@ class FindMyEnrollmentManager(private val context: Context) {
             .build()
         var scanStarted = false
         try {
-            scanner.startScan(null, settings, callback)
+            scanner.startBudgetedScan(null, settings, callback)
             scanStarted = true
             delay(scanDurationMs)
         } catch (e: Exception) {
@@ -2735,7 +2737,7 @@ class FindMyEnrollmentManager(private val context: Context) {
         var scanStarted = false
         for (attempt in 1..2) {
             try {
-                scanner.startScan(null, settings, scanCallback)
+                scanner.startBudgetedScan(null, settings, scanCallback)
                 scanStarted = true
                 break
             } catch (e: Exception) {

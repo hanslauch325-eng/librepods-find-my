@@ -9,7 +9,6 @@ import android.util.Log
 import android.widget.ImageView
 import androidx.core.net.toUri
 import io.github.libxposed.api.XposedModule
-import me.kavishdevar.librepods.audio.virtualmic.AudioRecordHook
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 
@@ -17,29 +16,6 @@ private const val TAG = "LibrePodsHook"
 
 /** `BluetoothGatt.AUTHENTICATION_NO_MITM` – der Stack setzt bei Writes standardmäßig 0. */
 private const val AUTHENTICATION_NO_MITM = 1
-
-/** Processes of the module's own infrastructure and phone dialers: never get the AudioRecord (virtual mic) hook. */
-private val NO_AUDIO_HOOK_PACKAGES = setOf(
-    "android",
-    "system",
-    "me.kavishdevar.librepods",
-    "com.android.bluetooth",
-    "com.google.android.bluetooth",
-    "com.android.settings",
-    "com.heytap.mydevices",
-    "com.heytap.accessory",
-    "com.android.systemui",
-    "com.android.launcher",
-    "com.oplus.wirelesssettings",
-    "com.oplus.melody",
-    "com.google.android.settings",
-    "com.android.incallui",
-    "com.android.dialer",
-    "com.google.android.dialer",
-    "com.android.phone",
-    "com.oplus.dialer",
-    "com.coloros.phonemanager"
-)
 
 @SuppressLint("DiscouragedApi", "PrivateApi")
 class KotlinModule: XposedModule() {
@@ -108,18 +84,6 @@ class KotlinModule: XposedModule() {
             }
 
             installFindMyCaseGattAuthHook(param)
-        }
-
-        if (param.packageName !in NO_AUDIO_HOOK_PACKAGES) {
-            try {
-                if (getRemotePreferences("me.kavishdevar.librepods")
-                        .getBoolean(me.kavishdevar.librepods.audio.virtualmic.VoipCapture.CENTRAL, false)) return
-                val audioHook = AudioRecordHook(this)
-                audioHook.install()
-                audioHook.installCallModeSpoof()
-            } catch (t: Throwable) {
-                log(Log.ERROR, TAG, "failed to install the virtual mic hooks in ${param.packageName}: ${t.message}")
-            }
         }
 
         if (param.packageName == "com.google.android.settings") {

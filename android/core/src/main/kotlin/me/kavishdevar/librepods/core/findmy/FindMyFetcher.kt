@@ -130,18 +130,18 @@ object FindMyFetcher {
         extraHeaders: Map<String, String> = emptyMap()
     ): FindMyFetchResult {
         if (authorizationHeader.isBlank()) {
-            return FindMyFetchResult(0, error = "Authorization fehlt")
+            return FindMyFetchResult(0, error = "Authorization missing")
         }
         val all = devices.flatMap { it.primary + it.secondary }
-        if (all.isEmpty()) return FindMyFetchResult(0, error = "keine Hashes übergeben")
+        if (all.isEmpty()) return FindMyFetchResult(0, error = "no key hashes given")
         if (all.any { it.size != BeaconRatchet.ID_HASH_BYTES }) {
             return FindMyFetchResult(
                 0,
-                error = "jede Find-My-Kennung muss ${BeaconRatchet.ID_HASH_BYTES} Byte lang sein"
+                error = "every Find My ID must be ${BeaconRatchet.ID_HASH_BYTES} bytes long"
             )
         }
         if (startDateEpochMs > endDateEpochMs) {
-            return FindMyFetchResult(0, error = "ungültiges Zeitfenster")
+            return FindMyFetchResult(0, error = "invalid time window")
         }
 
         fun encode(values: List<ByteArray>) = JSONArray().apply {
@@ -210,7 +210,7 @@ object FindMyFetcher {
                         Thread.sleep(2_000L * attempt)
                         continue
                     }
-                    return FindMyFetchResult(status, error = "200 mit leerem Body (5 Versuche)")
+                    return FindMyFetchResult(status, error = "200 with empty body (5 attempts)")
                 }
 
                 return FindMyFetchResult(
@@ -225,7 +225,7 @@ object FindMyFetcher {
                 connection?.disconnect()
             }
         }
-        return FindMyFetchResult(0, error = "nicht erreichbar")
+        return FindMyFetchResult(0, error = "unreachable")
     }
 
     /**

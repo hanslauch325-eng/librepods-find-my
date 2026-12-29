@@ -25,6 +25,24 @@ class VoipRingProvider : ContentProvider() {
         }
     }
 
+    // Only system_server can attest to the active recording UID. Never
+    // persist the signal: a missed stop or process death expires on its own.
+    override fun call(method: String, arg: String?, extras: android.os.Bundle?): android.os.Bundle? {
+        return when (method) {
+            UPDATE_MEDIA_CALL -> {
+                check(Binder.getCallingUid() == android.os.Process.SYSTEM_UID)
+                val now = android.os.SystemClock.elapsedRealtime()
+                mediaUntil = (extras?.getLong("until") ?: 0L).coerceIn(0L, now + 1500L)
+                android.os.Bundle.EMPTY
+            }
+            READ_MEDIA_CALL -> {
+                check(Binder.getCallingUid() == 1002)
+                android.os.Bundle().apply { putBoolean("active", mediaCallActive()) }
+            }
+            else -> super.call(method, arg, extras)
+        }
+    }
+
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
                        selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
     override fun getType(uri: Uri): String? = null
@@ -34,6 +52,11 @@ class VoipRingProvider : ContentProvider() {
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
 
     companion object {
+        const val UPDATE_MEDIA_CALL = "updateMediaCall"
+        const val READ_MEDIA_CALL = "readMediaCall"
+        @Volatile private var mediaUntil = 0L
+        fun mediaCallActive() = android.os.SystemClock.elapsedRealtime() < mediaUntil
+
         val URI: Uri = Uri.parse("content://${VirtualMicIpc.TARGET_PACKAGE}.voipring/active")
         private var reader: ParcelFileDescriptor? = null
 

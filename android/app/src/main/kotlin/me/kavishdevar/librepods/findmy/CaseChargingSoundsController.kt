@@ -18,6 +18,8 @@
 
 package me.kavishdevar.librepods.findmy
 
+
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
@@ -643,13 +645,7 @@ class CaseChargingSoundsController(context: Context) {
             }
             activeScanCallback = cb
 
-            val filters = FindMyBeaconMatcher.buildCaseAndFindMyScanFilters(
-                knownMacs = knownCaseMacs,
-                includeProximity0x07 = false
-            )
-            val settings = FindMyBeaconMatcher.buildLowLatencyScanSettings()
-
-            runCatching { scanner.startScan(filters, settings, cb) }.onFailure { e ->
+        runCatching { FindMyScan.attach(scanner, cb, knownCaseMacs) }.onFailure { e ->
                 activeScanCallback = null
                 if (!tryDirectFallbackFromKnownMacs(knownCaseMacs, token)) {
                     fail(token, "Could not start BLE scan: ${e.message}")
@@ -1332,7 +1328,7 @@ class CaseChargingSoundsController(context: Context) {
         wideSearchJobs.forEach { it.cancel() }
         wideSearchJobs.clear()
         activeScanCallback?.let { cb ->
-            runCatching { bluetoothManager?.adapter?.bluetoothLeScanner?.stopScan(cb) }
+            FindMyScan.detach(cb)
             activeScanCallback = null
         }
     }
@@ -1461,6 +1457,11 @@ class CaseChargingSoundsController(context: Context) {
     }
 
     private fun checkOwnerBridgeArmed(): Boolean {
+        if (OwnerConfigStore.isStage2Enabled()) {
+            android.util.Log.i("CaseChargingSounds", "Owner bridge active from stage2 flag")
+            return true
+        }
+        if (OwnerConfigStore.ensureStage2Enabled()) return true
         if (!me.kavishdevar.librepods.utils.XposedState.isVendorIdHookEnabled) return false
         val directStage2 = File(STAGE2_FLAG_PATH).exists()
         val directConf = OwnerConfigStore.read()

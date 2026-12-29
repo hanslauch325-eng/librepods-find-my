@@ -42,6 +42,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +57,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import me.kavishdevar.librepods.R
+import me.kavishdevar.librepods.presentation.utils.LocalDebugMode
 import me.kavishdevar.librepods.LibrePodsApplication
 import me.kavishdevar.librepods.core.devices.BatteryStatus
 import me.kavishdevar.librepods.data.app.DesignSystem
@@ -72,6 +77,71 @@ import me.kavishdevar.librepods.utils.SettingsSavedToast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+@Composable
+internal fun DebugCaseModeButton() {
+    if (!LocalDebugMode.current) return
+    val manager = (LocalContext.current.applicationContext as? LibrePodsApplication)
+        ?.ownerKeepAliveManager ?: return
+    val scope = rememberCoroutineScope()
+    val entries = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    val clock = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val context = LocalContext.current
+    fun record(message: String) {
+        entries.add(0, clock.format(Date()) + "  " + message)
+        if (entries.size > 12) entries.removeAt(entries.lastIndex)
+    }
+    var checking by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<CaseBeaconMode?>(null) }
+    var checkedAt by remember { mutableStateOf("") }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        StyledButton(
+            enabled = !checking,
+            onClick = {
+                checking = true
+                result = null
+                entries.clear()
+                scope.launch {
+                    try {
+                        result = manager.checkCaseMode(::record)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: SecurityException) {
+                        record(context.getString(R.string.mode_log_perm))
+                    } catch (_: Exception) {
+                        record(context.getString(R.string.mode_log_error))
+                    } finally {
+                        checkedAt = clock.format(Date())
+                        checking = false
+                    }
+                }
+            },
+            backdrop = rememberLayerBackdrop(),
+            materialButtonStyle = MaterialButtonStyle.Tonal,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(stringResource(if (checking) R.string.case_mode_checking else R.string.case_mode_check))
+        }
+        if (entries.isNotEmpty()) {
+            Text(stringResource(R.string.mode_log_title), style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = entries.joinToString("\n"),
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        result?.let { mode ->
+            val label = when (mode) {
+                CaseBeaconMode.NEARBY -> "Near Owner (Nearby)"
+                CaseBeaconMode.SEPARATED -> "Separated"
+                CaseBeaconMode.UNKNOWN -> stringResource(R.string.case_mode_unconfirmed)
+            }
+            Text("$checkedAt - $label", style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
 
 /**
  * Normal LibrePods settings & status section for **Owner Keep-Alive** and **BLE Case Battery**
@@ -116,7 +186,7 @@ fun OwnerKeepAliveSection(
         !state.bluetoothEnabled -> "Turn on Bluetooth to keep the Charging Case in Nearby mode."
         !state.hasPermissions -> "Bluetooth Scan/Connect permissions are required."
         !state.hasBeaconKeys -> "Import Find My keys to enable Owner Keep-Alive."
-        !state.ownerBridgeArmed -> "Owner BLE bridge (Stage 2) is required."
+        !state.ownerBridgeArmed -> stringResource(R.string.owner_bridge_unavailable)
         state.enabled -> buildString {
             append("Keeps the Case in Nearby mode every ${state.intervalMinutes} min")
             if (state.lastPingTimestampMs > 0L) {
@@ -246,6 +316,13 @@ fun OwnerKeepAliveSection(
                     }
                 }
 
+                if (!state.isBusy && state.lastPingTimestampMs > 0L && state.lastPingSuccess == null) {
+                    Text(
+                        text = stringResource(R.string.mode_ping_sent),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 state.lastError?.let { err ->
                     Text(
                         text = err,
@@ -304,7 +381,7 @@ fun OwnerKeepAliveSection(
                     val pingResultLabel = when (state.lastPingSuccess) {
                         true -> "OK"
                         false -> "Failed"
-                        null -> "–"
+                        null -> if (state.lastPingTimestampMs > 0L) stringResource(R.string.mode_ping_sent) else "-"
                     }
 
                     KeepAliveDebugRow("Last Owner Ping", "$pingTsLabel · $pingResultLabel")

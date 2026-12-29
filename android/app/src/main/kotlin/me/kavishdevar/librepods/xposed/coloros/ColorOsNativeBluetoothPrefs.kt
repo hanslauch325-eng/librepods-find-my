@@ -96,7 +96,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
                                 if (activeSubpage == "find_my_nearby") {
                                     val ctx = frag.javaClass.getMethod("getContext").invoke(frag) as? Context
                                     val mac = host.active()?.state?.macAddress.orEmpty()
-                                    ctx?.sendBroadcast(
+                                    ctx?.sendColorOsControl(
                                         android.content.Intent(ACTION_COLOROS_CONTROL)
                                             .setPackage("me.kavishdevar.librepods")
                                             .putExtra("mac", mac)
@@ -123,7 +123,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
                             val frag = chain.thisObject ?: return@runCatching
                             val ctx = frag.javaClass.getMethod("getContext").invoke(frag) as? Context
                             val mac = host.active()?.state?.macAddress.orEmpty()
-                            ctx?.sendBroadcast(
+                            ctx?.sendColorOsControl(
                                 android.content.Intent(ACTION_COLOROS_CONTROL)
                                     .setPackage("me.kavishdevar.librepods")
                                     .putExtra("mac", mac)
@@ -207,7 +207,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         }
         // Show inline Noise Control Off toggle directly below Noise Control modes when Off Listening Mode is enabled
         findPref.invoke(frag, "lp_cat_noise_off_inline")?.let {
-            setVisible(it, connected && (state?.allowOffMode == true || state?.ancMode == 1))
+            setVisible(it, connected && state?.allowOffMode == true)
         }
         // Live 2-way sync of all main-page switches from LibrePods state
         if (state != null) {
@@ -314,7 +314,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
 
         fun sendControl(kind: String, enabled: Boolean) {
             runCatching {
-                ctx.sendBroadcast(
+                ctx.sendColorOsControl(
                     android.content.Intent(ACTION_COLOROS_CONTROL)
                         .setPackage("me.kavishdevar.librepods")
                         .putExtra("mac", mac)
@@ -430,7 +430,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
                 },
                 onControlText = { kind, value, text ->
                     runCatching {
-                        ctx.sendBroadcast(
+                        ctx.sendColorOsControl(
                             android.content.Intent(ACTION_COLOROS_CONTROL)
                                 .setPackage("me.kavishdevar.librepods")
                                 .putExtra("mac", mac)
@@ -442,7 +442,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
                 }
             ) { kind, value ->
                 runCatching {
-                    ctx.sendBroadcast(
+                    ctx.sendColorOsControl(
                         android.content.Intent(ACTION_COLOROS_CONTROL)
                             .setPackage("me.kavishdevar.librepods")
                             .putExtra("mac", mac)
@@ -595,7 +595,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
             enabled = l2capConnected
         ) { v ->
             runCatching {
-                ctx.sendBroadcast(
+                ctx.sendColorOsControl(
                     android.content.Intent(ACTION_COLOROS_CONTROL)
                         .setPackage("me.kavishdevar.librepods")
                         .putExtra("mac", mac)
@@ -618,7 +618,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         val catNoiseOffInline = newPref(catCls).apply {
             setKey(this, "lp_cat_noise_off_inline")
             setOrder(this, 2)
-            setVisible(this, l2capConnected && (liveState?.allowOffMode == true || liveState?.ancMode == 1))
+            setVisible(this, l2capConnected && liveState?.allowOffMode == true)
         }
         addPref(screen, catNoiseOffInline)
         val noiseOffPref = newPref(switchCls).apply {
@@ -638,7 +638,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
             setOrder(this, 1)
             setOnChange(this, cl) { enabled ->
                 runCatching {
-                    ctx.sendBroadcast(
+                    ctx.sendColorOsControl(
                         android.content.Intent(ACTION_COLOROS_CONTROL)
                             .setPackage("me.kavishdevar.librepods")
                             .putExtra("mac", mac)
@@ -757,8 +757,8 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         addSwitch(
             catConnExtra, "lp_pref_hq_two_way", 4,
             "High quality two way audio", "Hochwertiges Zwei-Wege-Audio",
-            "Enables the AirPods microphone for VoIP while keeping high-quality A2DP playback.",
-            "Aktiviert das AirPods-Mikrofon für VoIP bei gleichzeitiger A2DP-Wiedergabe.",
+            "VoIP without app hooks. Select Bluetooth and System Framework in Vector and reboot.",
+            "VoIP ohne App-Hooks. In Vector Bluetooth und System Framework auswählen und neu starten.",
             liveState?.highQualityTwoWay == true, "high_quality_two_way",
             requiresL2cap = true
         )
@@ -864,7 +864,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
                             ).show()
                         }
                     } else {
-                        ctx.sendBroadcast(
+                        ctx.sendColorOsControl(
                             android.content.Intent(ACTION_COLOROS_CONTROL)
                                 .setPackage("me.kavishdevar.librepods")
                                 .putExtra("mac", mac)

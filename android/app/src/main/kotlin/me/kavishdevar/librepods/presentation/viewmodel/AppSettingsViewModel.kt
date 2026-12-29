@@ -20,8 +20,6 @@ data class AppUiState(
 
     val accessibilityServiceAvailable: Boolean = false,
     val vendorIdHook: Boolean = false,
-    val virtualMic: Boolean = false,
-    val virtualMicSpoofMode: Boolean = false,
     val isPremium: Boolean = false,
 
     val showResetDialog: Boolean = false,
@@ -67,21 +65,10 @@ class AppSettingsViewModel(
         )
     }
 
-    val uiState = combine(
-        baseUiState,
-        XposedState.virtualMicFlow,
-        XposedState.virtualMicSpoofModeFlow
-    ) { base, virtualMic, spoofMode ->
-        base.copy(
-            virtualMic = virtualMic,
-            virtualMicSpoofMode = spoofMode
-        )
-    }.stateIn(
+    val uiState = baseUiState.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
         AppUiState(
-            virtualMic = XposedState.virtualMicFlow.value,
-            virtualMicSpoofMode = XposedState.virtualMicSpoofModeFlow.value,
             state = appDataRepository.state.value,
             settings = appDataRepository.settings.value,
             isPremium = BillingManager.provider.isPremium.value,
@@ -109,16 +96,6 @@ class AppSettingsViewModel(
                 .getInstance(app)
                 .refreshPrerequisites()
         }
-        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
-    }
-
-    fun setVirtualMic(enabled: Boolean) {
-        XposedState.setVirtualMic(enabled)
-        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
-    }
-
-    fun setVirtualMicSpoofMode(enabled: Boolean) {
-        XposedState.setVirtualMicSpoofMode(enabled)
         me.kavishdevar.librepods.utils.SettingsSavedToast.show()
     }
 

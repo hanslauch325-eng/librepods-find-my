@@ -56,6 +56,11 @@ class ProximityCardWindow(
     private var autoCloseRunnable: Runnable? = null
 
     private var currentAppSettings by mutableStateOf(appSettings)
+    // Keep the rebuilt ColorOS popup tied to the live app toggle, rather than evaluating a
+    // cached preference only when the Compose view is first created.
+    private var colorOsUiEnabled by mutableStateOf(
+        me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(context)
+    )
 
     private var name by mutableStateOf("AirPods Pro2")
     private var batteries by mutableStateOf(emptySet<Battery>())
@@ -79,7 +84,7 @@ class ProximityCardWindow(
     private var lastClosedAtMs: Long = 0L
 
     val isVisible: Boolean
-        get() = composeView?.parent != null && composeView?.visibility == View.VISIBLE
+        get() = cardState == ProximityCardState.VISIBLE && composeView?.parent != null && composeView?.visibility == View.VISIBLE
 
     fun updateContext(context: Context) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -87,31 +92,23 @@ class ProximityCardWindow(
             return
         }
 
+        if (this.context === context) return
+        // Window types cannot change in place when accessibility connects or disconnects.
+        composeView?.let { view ->
+            if (view.parent != null) runCatching { windowManager.removeViewImmediate(view) }
+                .onFailure { Log.w("ProximityCardWindow", "Previous overlay detach failed", it) }
+        }
+        lifecycleOwner?.stop()
+        composeView = null
+        lifecycleOwner = null
         this.context = context
         this.usingAccessibilityService = context is LibrePodsAccessibilityService
         this.windowManager = context.getSystemService(WindowManager::class.java)
-
-        updateWindowParams()
-
-        composeView?.let { view ->
-            if (view.parent != null) {
-                windowManager.removeView(view)
-            }
-        }
-
-        setupComposeView()
-
+        this.colorOsUiEnabled =
+            me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(context)
         if (cardState == ProximityCardState.VISIBLE) {
-            if (composeView?.parent == null) {
-                val params = createLayoutParams()
-                try {
-                    lifecycleOwner?.start()
-                    windowManager.addView(composeView, params)
-                    composeView?.visibility = View.VISIBLE
-                } catch (e: Exception) {
-                    Log.e("ProximityCardWindow", "Error adding overlay view: $e")
-                }
-            }
+            setupComposeView()
+            attachPopup(allowRetry = true)
         }
     }
 
@@ -157,20 +154,24 @@ class ProximityCardWindow(
         }
 
         val now = System.currentTimeMillis()
-        if (!allowInLandscape && cardState == ProximityCardState.CLOSED && now - lastClosedAtMs in 0L..2_000L) {
+        if (!allowInLandscape &&
+            !me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(context) &&
+            cardState == ProximityCardState.CLOSED &&
+            now - lastClosedAtMs in 0L..2_000L &&
+            !confirmedLidClose
+        ) {
             Log.d("ProximityCardWindow", "Suppressing rapid bottom popup reopen")
             return
         }
 
-        val colorOsMode = me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(context)
-        if (colorOsMode && airPodsConnected) {
-            val hasBattery = batteries.any { it.level in 1..100 }
-            if (!hasBattery) return
-        }
-
+        autoCloseRunnable?.let { autoCloseHandler?.removeCallbacks(it) }
+        autoCloseRunnable = null
+        confirmedLidClose = false
         this.name = name
         this.batteries = batteries
         this.spec = spec
+        this.colorOsUiEnabled =
+            me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(context)
         this.onConnect = onConnect
         this.airPodsConnected = airPodsConnected
         this.instructionText = instructionText
@@ -186,17 +187,32 @@ class ProximityCardWindow(
             setupComposeView()
         }
 
-        if (composeView?.parent == null) {
-            val params = createLayoutParams()
-            try {
+        attachPopup(allowRetry = true)
+    }
+
+    private fun attachPopup(allowRetry: Boolean) {
+        val view = composeView ?: return
+        if (cardState != ProximityCardState.VISIBLE) return
+        try {
+            if (view.parent == null) {
                 lifecycleOwner?.start()
-                windowManager.addView(composeView, params)
-                composeView?.visibility = View.VISIBLE
-            } catch (e: Exception) {
-                Log.e("ProximityCardWindow", "Error adding overlay view: $e")
+                windowManager.addView(view, createLayoutParams())
+            } else {
+                updateWindowParams()
             }
-        } else {
-            updateWindowParams()
+            view.visibility = View.VISIBLE
+            Log.i("ProximityCardWindow", "Bottom popup attached, ColorOS=$colorOsUiEnabled")
+        } catch (e: RuntimeException) {
+            if (allowRetry && e !is SecurityException) {
+                Log.w("ProximityCardWindow", "Retrying popup after window attach failure", e)
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (composeView === view && !isVisible) attachPopup(allowRetry = false)
+                }, 180L)
+            } else {
+                Log.e("ProximityCardWindow", "Could not attach bottom popup", e)
+                cardState = ProximityCardState.CLOSED
+                cleanupAndRemoveView()
+            }
         }
     }
 
@@ -276,13 +292,11 @@ class ProximityCardWindow(
                     fontSettings = currentAppSettings.fontSettings,
                     darkTheme = darkTheme
                 ) {
-                    if (me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(context)) {
+                    if (colorOsUiEnabled) {
                         ColorOs17BottomPopupContent(
                             name = name,
                             batteries = batteries,
-                            primaryImageRes = spec.primaryImageRes,
-                            caseImageRes = spec.caseImageRes,
-                            videoResId = spec.videoResId,
+                            modelName = spec.name,
                             cardState = cardState,
                             airPodsConnected = airPodsConnected,
                             darkTheme = darkTheme,
@@ -314,9 +328,11 @@ class ProximityCardWindow(
         }
     }
 
-    fun close() {
+    private var confirmedLidClose = false
+
+    fun close(lidClosed: Boolean = false) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { close() }
+            Handler(Looper.getMainLooper()).post { close(lidClosed) }
             return
         }
 
@@ -324,12 +340,12 @@ class ProximityCardWindow(
         if (cardState == ProximityCardState.VISIBLE || isVisible) {
             lastClosedAtMs = System.currentTimeMillis()
         }
+        confirmedLidClose = lidClosed
         cardState = ProximityCardState.CLOSED
-
-
     }
 
     private fun cleanupAndRemoveView() {
+        if (cardState != ProximityCardState.CLOSED) return
         try {
             composeView?.let { view ->
                 if (view.parent != null) {
@@ -361,6 +377,7 @@ private class ProxCardLifecycleOwner: LifecycleOwner, ViewModelStoreOwner, Saved
         get() = store
 
     fun start() {
+        if (lifecycle.currentState != Lifecycle.State.INITIALIZED) return
         savedStateRegistryController.performRestore(null)
         lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
@@ -368,6 +385,10 @@ private class ProxCardLifecycleOwner: LifecycleOwner, ViewModelStoreOwner, Saved
     }
 
     fun stop() {
+        if (lifecycle.currentState == Lifecycle.State.INITIALIZED) {
+            store.clear()
+            return
+        }
         lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)

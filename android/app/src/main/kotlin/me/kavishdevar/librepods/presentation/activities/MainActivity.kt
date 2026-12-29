@@ -49,6 +49,7 @@ import com.google.android.play.core.review.ReviewManagerFactory
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.kavishdevar.librepods.BuildConfig
 import me.kavishdevar.librepods.LibrePodsApplication
+import me.kavishdevar.librepods.R
 import me.kavishdevar.librepods.data.app.Design
 import me.kavishdevar.librepods.presentation.design.LibrePodsTheme
 import me.kavishdevar.librepods.data.app.NightTheme
@@ -88,7 +89,7 @@ class MainActivity: ComponentActivity() {
                     latitude = intent.getDoubleExtra(me.kavishdevar.librepods.findmy.LeftBehindMonitor.EXTRA_FOCUS_LAT, 0.0),
                     longitude = intent.getDoubleExtra(me.kavishdevar.librepods.findmy.LeftBehindMonitor.EXTRA_FOCUS_LNG, 0.0),
                     label = intent.getStringExtra(me.kavishdevar.librepods.findmy.LeftBehindMonitor.EXTRA_FOCUS_LABEL)
-                        ?: "Zuletzt gesehen",
+                        ?: getString(R.string.find_my_last_seen),
                     triggerFetch = intent.getBooleanExtra(me.kavishdevar.librepods.findmy.LeftBehindMonitor.EXTRA_TRIGGER_FETCH, false)
                 )
             } else {

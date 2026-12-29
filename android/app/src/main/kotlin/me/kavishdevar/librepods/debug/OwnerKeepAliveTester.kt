@@ -1,6 +1,9 @@
 package me.kavishdevar.librepods.debug
 
+import me.kavishdevar.librepods.core.bluetooth.ble.startBudgetedScan
+
 import android.annotation.SuppressLint
+import me.kavishdevar.librepods.findmy.FindMyBeaconMatcher
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -161,7 +164,7 @@ class OwnerKeepAliveTester(private val context: Context) {
             log("Scan beendet; prüfe ${captured.size} eindeutige BLE-Kandidaten …")
             configExecutor.execute { matchCapturedCandidates(captured) }
         }, SCAN_MS)
-        scanner.startScan(
+        scanner.startBudgetedScan(
             null,
             ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
             scanCallback
@@ -522,7 +525,7 @@ class OwnerKeepAliveTester(private val context: Context) {
         seenAddresses.clear()
         scanCandidates.clear()
         log("Kontrollscan nach Owner-Trennung gestartet: ${HOLD_MS / 1000}s")
-        scanner.startScan(
+        scanner.startBudgetedScan(
             null,
             ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
             scanCallback
@@ -539,9 +542,9 @@ class OwnerKeepAliveTester(private val context: Context) {
     }
 
     private fun ByteArray.fmnaState(): String {
-        return when (getOrNull(1)?.toInt()?.and(0xff)) {
-            0x00 -> "NEAR_OWNER"
-            0x01 -> "SEPARATED"
+        return when (FindMyBeaconMatcher.isDultNearOwner(this)) {
+            true -> "NEAR_OWNER"
+            false -> "SEPARATED"
             else -> "UNKNOWN"
         }
     }

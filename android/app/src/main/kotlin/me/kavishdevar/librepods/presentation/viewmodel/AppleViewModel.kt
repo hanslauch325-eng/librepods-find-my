@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs
 import me.kavishdevar.librepods.billing.BillingManager
 import me.kavishdevar.librepods.core.bluetooth.aacp.types.ControlCommandIdentifier
 import me.kavishdevar.librepods.core.bluetooth.att.ATTHandle
@@ -42,8 +41,7 @@ data class AppleUiState(
     val isPremium: Boolean = false,
     val isL2capConnected: Boolean = false,
     val vendorIdHook: Boolean = false,
-    val virtualMic: Boolean = false,
-    val virtualMicSpoofMode: Boolean = false,
+    val centralTwoWay: Boolean = false,
     val recordings: List<Recording> = emptyList(),
 
     val heartRateSamples: List<HeartRateSample> = emptyList(),
@@ -57,6 +55,7 @@ class AppleViewModel(
     private val recordingRepository: RecordingRepository,
     private val heartRateRepository: HeartRateRepository
 ) : ViewModel(), DeviceViewModel {
+    val routingAddress get() = device.macAddress.value.uppercase()
     val billingManager = BillingManager
 
     val events = device.events
@@ -103,7 +102,10 @@ class AppleViewModel(
         device.connectionState,
     ) { state, settings, metadata, connState ->
         DeviceSnapshot(
-            state = state,
+            state = state.copy(controlStates = state.controlStates + mapOf(
+                ControlCommandIdentifier.LISTENING_MODE_CONFIGS to byteArrayOf(device.listeningCycle().toByte()),
+                ControlCommandIdentifier.ALLOW_OFF_OPTION to byteArrayOf(if (device.allowsOff()) 1 else 2)
+            )),
             settings = settings,
             metadata = metadata,
             isL2capConnected = connState == me.kavishdevar.librepods.core.devices.ConnectionState.CONNECTED
@@ -119,11 +121,8 @@ class AppleViewModel(
 
     private val xposedPrefs = combine(
         XposedState.vendorIdHookFlow,
-        XposedState.virtualMicFlow,
-        XposedState.virtualMicSpoofModeFlow
-    ) { vendorIdHook, virtualMic, virtualMicSpoofMode ->
-        Triple(vendorIdHook, virtualMic, virtualMicSpoofMode)
-    }
+        XposedState.centralTwoWayFlow
+    ) { vendorIdHook, central -> vendorIdHook to central }
 
     private val baseUiState = combine(
         deviceDetails,
@@ -140,8 +139,7 @@ class AppleViewModel(
             isPremium = isPremium,
             isL2capConnected = isL2capConnected,
             vendorIdHook = XposedState.isVendorIdHookEnabled,
-            virtualMic = XposedState.virtualMicFlow.value,
-            virtualMicSpoofMode = XposedState.virtualMicSpoofModeFlow.value,
+            centralTwoWay = XposedState.centralTwoWayFlow.value,
             appState = appState,
             appSettings = appSettings,
             recordings = recordings,
@@ -152,11 +150,10 @@ class AppleViewModel(
     val uiState = combine(
         baseUiState,
         xposedPrefs
-    ) { base, (vendorIdHook, virtualMic, virtualMicSpoofMode) ->
+    ) { base, (vendorIdHook, central) ->
         base.copy(
             vendorIdHook = vendorIdHook,
-            virtualMic = virtualMic,
-            virtualMicSpoofMode = virtualMicSpoofMode
+            centralTwoWay = central
         )
     }.stateIn(
         viewModelScope,
@@ -167,8 +164,7 @@ class AppleViewModel(
             metadata = device.metadata.value,
             isPremium = billingManager.provider.isPremium.value,
             vendorIdHook = XposedState.isVendorIdHookEnabled,
-            virtualMic = XposedState.virtualMicFlow.value,
-            virtualMicSpoofMode = XposedState.virtualMicSpoofModeFlow.value
+            centralTwoWay = XposedState.centralTwoWayFlow.value
         )
     )
 
@@ -215,14 +211,10 @@ class AppleViewModel(
         me.kavishdevar.librepods.utils.SettingsSavedToast.show()
     }
 
-    fun setVirtualMic(enabled: Boolean) {
-        XposedState.setVirtualMic(enabled)
-        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
-    }
-
-    fun setVirtualMicSpoofMode(enabled: Boolean) {
-        XposedState.setVirtualMicSpoofMode(enabled)
-        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    fun setCentralTwoWay(enabled: Boolean) {
+        if (XposedState.setCentralTwoWay(enabled)) {
+            me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+        }
     }
 
     fun sendRawPacket(packet: ByteArray) = device.sendRawPacket(packet)

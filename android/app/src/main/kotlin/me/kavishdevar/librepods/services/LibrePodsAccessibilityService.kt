@@ -40,17 +40,26 @@ class LibrePodsAccessibilityService: AccessibilityService() {
          */
         @Volatile
         var autoConfirmPairing = false
+        private var pairingName: String? = null
+        private var pairingDeadline = 0L
 
-        /**
-         * Beschriftungen der **Kopplungs**-Schaltfläche.
-         *
-         * Bewusst ohne „allow“/„zulassen“/„ok“/„ja“: der Dialog zeigt zusätzlich die
-         * PBAP-Abfrage („Zugriff auf Kontakte und Anrufliste“). Diese Knoten stehen im Baum
-         * **vor** „Pair“, ein generisches Stichwort bestätigt also die falsche Schaltfläche.
-         */
-        val PAIRING_BUTTON_KEYWORDS = listOf(
-            "pair", "koppeln", "verbinden", "bestätigen", "bestatigen"
-        )
+        fun beginPairing(name: String?) {
+            pairingName = name?.trim()?.takeIf { it.length >= 3 }
+            pairingDeadline = android.os.SystemClock.elapsedRealtime() + 20_000L
+            autoConfirmPairing = true
+        }
+
+        private var redirect: Triple<String, String, Long>? = null
+        private var returningMac: String? = null
+
+        fun consumeRedirect(intent: Intent): String? {
+            val expected = redirect ?: return null
+            if (intent.getStringExtra("redirect_token") != expected.first ||
+                intent.getStringExtra("address") != expected.second ||
+                android.os.SystemClock.elapsedRealtime() > expected.third) return null
+            redirect = null
+            return expected.second
+        }
 
         val cameraPackages = mutableSetOf(
             "com.google.android.GoogleCamera",
@@ -121,7 +130,8 @@ class LibrePodsAccessibilityService: AccessibilityService() {
          * Non-Root Accessibility `(i)` redirect, so returning to the underlying Bluetooth detail
          * page smoothly pops straight back to the Bluetooth device list without looping.
          */
-        fun notifyColorOsScreenClosed() {
+        fun notifyColorOsScreenClosed(mac: String) {
+            returningMac = mac
             val now = android.os.SystemClock.elapsedRealtime()
             suppressDetailUntilMs = now + 2_500L
             reenterCooldownUntilMs = now + 1_500L
@@ -173,17 +183,9 @@ class LibrePodsAccessibilityService: AccessibilityService() {
                     val isCamera = cameraPackages.contains(packageName) || packageName.contains("camera", ignoreCase = true)
                     isCameraOpen.value = isCamera
 
-                    if (autoConfirmPairing) {
-                        Log.i("AccessibilityService", "Pairing-Kandidat: pkg=$packageName cls=$className")
-
-                        // Eigene Karte schliessen: sie liegt als Accessibility-Overlay ueber dem
-                        // System-Dialog und verdeckt dessen Schaltflaechen.
-                        runCatching {
-                            (application as? me.kavishdevar.librepods.LibrePodsApplication)
-                                ?.proximityCardWindow?.close()
-                        }
-
-                        confirmPairingAttempt(0)
+                    if (autoConfirmPairing && packageName in BLUETOOTH_SETTINGS_PACKAGES &&
+                        isPairingDialog(event)) {
+                        confirmPairing(event.windowId, packageName)
                     }
 
                     if (packageName == "com.android.systemui") {
@@ -234,10 +236,22 @@ class LibrePodsAccessibilityService: AccessibilityService() {
             return
         }
 
+        val output = runCatching {
+            val audio = getSystemService(android.media.AudioManager::class.java)
+            val media = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
+            if (audio.mode == android.media.AudioManager.MODE_NORMAL)
+                audio.getAudioDevicesForAttributes(media).singleOrNull() else audio.communicationDevice
+        }.getOrNull()
         val connectedAirPods = LibrePodsService.instance?.devices?.value?.values
             ?.filterIsInstance<me.kavishdevar.librepods.core.devices.AppleDevice>()
-            ?.firstOrNull {
-                it.connectionState.value == me.kavishdevar.librepods.core.devices.ConnectionState.CONNECTED
+            ?.singleOrNull { device ->
+                output != null && output.type in setOf(android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO, android.media.AudioDeviceInfo.TYPE_BLE_HEADSET) &&
+                    device.connectionState.value == me.kavishdevar.librepods.core.devices.ConnectionState.CONNECTED &&
+                    (output.address.equals(device.macAddress.value, true) ||
+                        (output.address in listOf("", "00:00:00:00:00:00", "02:00:00:00:00:00") &&
+                            output.productName.isNotBlank() &&
+                            output.productName.toString().equals(device.metadata.value.name, true)))
             }
         if (connectedAirPods == null) {
             hideVolumeOverlay()
@@ -369,7 +383,7 @@ class LibrePodsAccessibilityService: AccessibilityService() {
             val isExpandedVolume = !hasNativeNoiseControl &&
                 visibleQsTiles.size < 2 &&
                 silentRect != null &&
-                (hasCenteredAirPodsHeader || hasTallCenteredSlider)
+                hasCenteredAirPodsHeader
             if (isExpandedVolume) {
                 Log.i(
                     "ColorOsVolumeOverlay",
@@ -521,22 +535,18 @@ class LibrePodsAccessibilityService: AccessibilityService() {
 
         val now = android.os.SystemClock.elapsedRealtime()
         if (now < suppressDetailUntilMs) {
-            // Returning from our ColorOS 17 screen: if we landed back on the underlying stock
-            // detail page (not the main Bluetooth list), pop it once so the user lands cleanly
-            // back in the Bluetooth device list.
+            val expected = returningMac ?: return
+            val root = rootInActiveWindow ?: return
+            if (root.packageName?.toString() != packageName) return
             val texts = mutableListOf<String>()
-            collectNodeTexts(rootInActiveWindow, texts, depth = 0)
-            val joinedLower = texts.joinToString("\n").lowercase(java.util.Locale.ROOT)
-            val isMainList = LIST_SCREEN_EXCLUDE_KEYWORDS.any { joinedLower.contains(it) }
-            suppressDetailUntilMs = 0L
-            reenterCooldownUntilMs = now + 1_200L
+            collectNodeTexts(root, texts, depth = 0)
+            val content = texts.joinToString("\n").lowercase(java.util.Locale.ROOT)
+            if (texts.isEmpty() || LIST_SCREEN_EXCLUDE_KEYWORDS.any { content.contains(it) } ||
+                !matchKnownAirPods(texts).equals(expected, ignoreCase = true) ||
+                DETAIL_SCREEN_KEYWORDS.none { content.contains(it) }) return
+            returningMac = null
             pendingClickedAirPodsMac = null
-            if (!isMainList) {
-                Log.i("AccessibilityService", "Returning from ColorOS 17 screen ($className) -> popping underlying Bluetooth detail")
-                pairingHandler.post {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                }
-            }
+            performGlobalAction(GLOBAL_ACTION_BACK)
             return
         }
         if (now < reenterCooldownUntilMs || now - lastRedirectedAtMs < 1_200L) return
@@ -635,10 +645,9 @@ class LibrePodsAccessibilityService: AccessibilityService() {
             me.kavishdevar.librepods.presentation.activities.ColorOsAirPodsSettingsActivity::class.java
         ).apply {
             putExtra("address", normalized)
-            putExtra(
-                me.kavishdevar.librepods.presentation.activities.ColorOsAirPodsSettingsActivity.EXTRA_FROM_A11Y_REDIRECT,
-                true
-            )
+                val token = java.util.UUID.randomUUID().toString()
+                redirect = Triple(token, normalized, android.os.SystemClock.elapsedRealtime() + 5_000L)
+                putExtra("redirect_token", token)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         runCatching { startActivity(intent) }
@@ -673,68 +682,26 @@ class LibrePodsAccessibilityService: AccessibilityService() {
      * Es wird bewusst nicht auf den Klassennamen geprüft: ColorOS und andere OEMs
      * benennen ihren Pairing-Dialog anders als AOSP.
      */
-    private fun confirmPairingAttempt(attempt: Int) {
-        if (attempt > 6 || !autoConfirmPairing) return
-        val root = rootInActiveWindow
-
-        // 1) Bevorzugt die Standard-ID – sprachunabhängig.
-        if (root != null && clickPositiveButton(root)) {
-            Log.i("AccessibilityService", "Pairing-Dialog bestätigt via button1 (Versuch $attempt)")
+    private fun confirmPairing(window: Int, pkg: String) {
+        val expected = pairingName ?: return
+        if (android.os.SystemClock.elapsedRealtime() > pairingDeadline) return
+        val root = rootInActiveWindow ?: return
+        if (root.windowId != window || root.packageName?.toString() != pkg) return
+        val labels = mutableListOf<String>()
+        collectNodeTexts(root, labels, 0)
+        if (labels.none { it.contains(expected, ignoreCase = true) }) return
+        val button = root.findAccessibilityNodeInfosByViewId("android:id/button1").singleOrNull() ?: return
+        if (button.windowId != window || !button.isVisibleToUser || !button.isEnabled ||
+            !button.isClickable || button.text?.toString()?.trim()?.lowercase() !in setOf("pair", "koppeln")) return
+        if (autoConfirmPairing && button.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
             autoConfirmPairing = false
-            return
         }
-
-        // 2) OEM-Dialoge (ColorOS: com.oplus.wirelesssettings) nutzen eigene IDs.
-        //    Deshalb zusätzlich über den Beschriftungstext suchen.
-        if (root != null && clickNotificationAction(PAIRING_BUTTON_KEYWORDS)) {
-            Log.i("AccessibilityService", "Pairing-Dialog bestätigt via Text (Versuch $attempt)")
-            autoConfirmPairing = false
-            return
-        }
-
-        pairingHandler.postDelayed({ confirmPairingAttempt(attempt + 1) }, 300)
-
-        // Beim letzten Versuch die klickbaren Knoten protokollieren, damit wir sehen,
-        // wie die Schaltfläche auf diesem Gerät wirklich heisst.
-        if (attempt == 6) dumpClickableNodes(root, 0)
     }
 
-    private fun dumpClickableNodes(node: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
-        if (node == null || depth > 12) return
-        if (node.isClickable) {
-            Log.i(
-                "AccessibilityService",
-                "  klickbar: id=${node.viewIdResourceName} text='${node.text}' " +
-                    "desc='${node.contentDescription}'"
-            )
-        }
-        for (i in 0 until node.childCount) dumpClickableNodes(node.getChild(i), depth + 1)
-    }
-
-    /** Erkennt den Bluetooth-Kopplungsdialog (Klasse enthält „BluetoothPairing“). */
     private fun isPairingDialog(event: AccessibilityEvent): Boolean {
         val cls = event.className?.toString() ?: return false
         return cls.contains("BluetoothPairing", ignoreCase = true) ||
             cls.contains("bluetooth", ignoreCase = true) && cls.contains("pair", ignoreCase = true)
-    }
-
-    /**
-     * Klickt die positive Schaltfläche des Dialogs.
-     *
-     * Bewusst über die **Ressourcen-ID** `android:id/button1` statt über den Text: der
-     * Dialog ist lokalisiert („Koppeln“, „Pair“, „Verbinden“ …), die ID ist es nicht.
-     */
-    private fun clickPositiveButton(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
-        if (node.viewIdResourceName == "android:id/button1" && node.isClickable) {
-            if (node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
-                return true
-            }
-        }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            if (clickPositiveButton(child)) return true
-        }
-        return false
     }
 
     override fun onInterrupt() {}

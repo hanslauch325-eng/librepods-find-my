@@ -15,11 +15,8 @@ object XposedState {
     private val _vendorIdHook = MutableStateFlow(false)
     val vendorIdHookFlow: StateFlow<Boolean> = _vendorIdHook.asStateFlow()
 
-    private val _virtualMic = MutableStateFlow(false)
-    val virtualMicFlow: StateFlow<Boolean> = _virtualMic.asStateFlow()
-
-    private val _virtualMicSpoofMode = MutableStateFlow(false)
-    val virtualMicSpoofModeFlow: StateFlow<Boolean> = _virtualMicSpoofMode.asStateFlow()
+    private val _centralTwoWay = MutableStateFlow(false)
+    val centralTwoWayFlow: StateFlow<Boolean> = _centralTwoWay.asStateFlow()
 
     @Volatile
     private var initialized: Boolean = false
@@ -34,8 +31,7 @@ object XposedState {
         runCatching {
             val pref = XposedRemotePrefProvider.create()
             _vendorIdHook.value = pref.getBoolean(VENDOR_ID_HOOK_KEY, false)
-            _virtualMic.value = pref.getBoolean(VirtualMicPrefs.KEY_ENABLED, false)
-            _virtualMicSpoofMode.value = pref.getBoolean(VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
+            _centralTwoWay.value = centralTwoWayEnabled()
             initialized = true
         }
     }
@@ -48,19 +44,24 @@ object XposedState {
         _vendorIdHook.value = enabled
     }
 
-    fun setVirtualMic(enabled: Boolean) {
-        runCatching {
-            XposedRemotePrefProvider.create().putBoolean(VirtualMicPrefs.KEY_ENABLED, enabled)
-        }
-        initialized = true
-        _virtualMic.value = enabled
-    }
+    fun centralTwoWayEnabled(): Boolean = runCatching {
+        val prefs = XposedRemotePrefProvider.create()
+        prefs.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VoipCapture.CENTRAL, false) &&
+            prefs.getBoolean(VirtualMicPrefs.KEY_ENABLED, false) &&
+            prefs.getBoolean(VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
+    }.getOrDefault(false)
 
-    fun setVirtualMicSpoofMode(enabled: Boolean) {
-        runCatching {
-            XposedRemotePrefProvider.create().putBoolean(VirtualMicPrefs.KEY_SPOOF_CALL_MODE, enabled)
-        }
-        initialized = true
-        _virtualMicSpoofMode.value = enabled
+    fun setCentralTwoWay(enabled: Boolean): Boolean {
+        val key = me.kavishdevar.librepods.audio.virtualmic.VoipCapture.CENTRAL
+        val prefs = XposedRemotePrefProvider.create()
+        return runCatching {
+            if (!enabled) prefs.putBoolean(VirtualMicPrefs.KEY_ENABLED, false)
+            prefs.putBoolean(key, enabled)
+            prefs.putBoolean(VirtualMicPrefs.KEY_SPOOF_CALL_MODE, enabled)
+            if (enabled) prefs.putBoolean(VirtualMicPrefs.KEY_ENABLED, true)
+            refreshRemotePrefs()
+            prefs.getBoolean(key, !enabled) == enabled &&
+                _centralTwoWay.value == enabled
+        }.getOrDefault(false)
     }
 }

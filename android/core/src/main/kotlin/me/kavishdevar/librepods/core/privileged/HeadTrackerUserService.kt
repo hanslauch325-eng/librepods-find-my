@@ -213,7 +213,12 @@ class HeadTrackerUserService : IHeadTrackerService.Stub() {
                 it.name == "setMetadata" && it.parameterCount == 5 &&
                     it.parameterTypes[0] == android.bluetooth.BluetoothDevice::class.java &&
                     it.parameterTypes[1] == Int::class.javaPrimitiveType &&
-                    it.parameterTypes[2] == ByteArray::class.java
+                    it.parameterTypes[2] == ByteArray::class.java &&
+                    it.parameterTypes[3].isInstance(shellAttributionSource) &&
+                    it.parameterTypes[4].methods.any { method ->
+                        method.name == "awaitResultNoInterrupt" &&
+                            method.parameterTypes.singleOrNull() == java.time.Duration::class.java
+                    }
             }
             val m4 = iBluetooth.javaClass.methods.firstOrNull {
                 it.name == "setMetadata" && it.parameterCount == 4 &&
@@ -228,12 +233,12 @@ class HeadTrackerUserService : IHeadTrackerService.Stub() {
                     ?: recvCls.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
                 m5.invoke(iBluetooth, device, key, value, shellAttributionSource, recv)
                 val awaitResult = recv.javaClass.methods.firstOrNull {
-                    it.name == "awaitResultNoInterrupt" && it.parameterCount == 1
+                    it.name == "awaitResultNoInterrupt" && it.parameterTypes.singleOrNull() == java.time.Duration::class.java
                 }?.invoke(recv, java.time.Duration.ofSeconds(3))
                 val valueObj = awaitResult?.javaClass?.methods?.firstOrNull {
                     it.name == "getValue" && it.parameterCount == 1
                 }?.invoke(awaitResult, java.lang.Boolean.FALSE)
-                (valueObj as? Boolean) ?: true
+                valueObj == true
             } else if (m4 != null) {
                 m4.isAccessible = true
                 m4.invoke(iBluetooth, device, key, value, shellAttributionSource) as? Boolean ?: false
@@ -277,7 +282,7 @@ class HeadTrackerUserService : IHeadTrackerService.Stub() {
                     ?: recvCls.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
                 m4.invoke(iBluetooth, device, key, shellAttributionSource, recv)
                 val awaitResult = recv.javaClass.methods.firstOrNull {
-                    it.name == "awaitResultNoInterrupt" && it.parameterCount == 1
+                    it.name == "awaitResultNoInterrupt" && it.parameterTypes.singleOrNull() == java.time.Duration::class.java
                 }?.invoke(recv, java.time.Duration.ofSeconds(3))
                 return awaitResult?.javaClass?.methods?.firstOrNull {
                     it.name == "getValue" && it.parameterCount == 1
@@ -304,37 +309,35 @@ class HeadTrackerUserService : IHeadTrackerService.Stub() {
             val bm = systemContext.getSystemService(android.content.Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
             val adapter = bm?.adapter ?: return false
             val device = adapter.getRemoteDevice(macAddress)
-            adapter.getProfileProxy(systemContext, object : android.bluetooth.BluetoothProfile.ServiceListener {
+            if (profile !in setOf(android.bluetooth.BluetoothProfile.A2DP, android.bluetooth.BluetoothProfile.HEADSET) ||
+                policy !in setOf(0, 100) || android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return false
+            val result = java.util.concurrent.CompletableFuture<Boolean>()
+            val accepted = adapter.getProfileProxy(systemContext, object : android.bluetooth.BluetoothProfile.ServiceListener {
                 override fun onServiceConnected(p: Int, proxy: android.bluetooth.BluetoothProfile) {
-                    if (p != profile) return
                     try {
-                        val setPolicyMethod = proxy.javaClass.getMethod(
-                            "setConnectionPolicy",
-                            android.bluetooth.BluetoothDevice::class.java,
-                            Int::class.javaPrimitiveType
-                        )
-                        setPolicyMethod.invoke(proxy, device, policy)
-                        Log.i(TAG, "HeadTrackerUserService setConnectionPolicy profile=$profile policy=$policy")
-
-                        if (policy == 100) {
-                            try {
-                                val connectMethod = proxy.javaClass.getMethod(
-                                    "connect",
-                                    android.bluetooth.BluetoothDevice::class.java
-                                )
-                                connectMethod.invoke(proxy, device)
-                                Log.i(TAG, "HeadTrackerUserService auto-connected profile=$profile mac=$macAddress")
-                            } catch (_: Throwable) {}
-                        }
-                    } catch (t: Throwable) {
-                        Log.e(TAG, "Failed setConnectionPolicy", t)
+                        if (result.isDone || p != profile) return
+                        val type = android.bluetooth.BluetoothDevice::class.java
+                        val applied = proxy.javaClass.getMethod("setConnectionPolicy", type, Int::class.javaPrimitiveType)
+                            .invoke(proxy, device, policy) == true
+                        val connected = applied && (policy == 0 ||
+                            proxy.getConnectionState(device) == android.bluetooth.BluetoothProfile.STATE_CONNECTED ||
+                            proxy.javaClass.getMethod("connect", type).invoke(proxy, device) == true)
+                        result.complete(connected)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Profile operation failed", e)
                     } finally {
-                        adapter.closeProfileProxy(profile, proxy)
+                        result.complete(false)
+                        adapter.closeProfileProxy(p, proxy)
                     }
                 }
-                override fun onServiceDisconnected(p: Int) {}
+                override fun onServiceDisconnected(p: Int) { result.complete(false) }
             }, profile)
-            true
+            if (!accepted) return false
+            try {
+                result.get(4, java.util.concurrent.TimeUnit.SECONDS)
+            } finally {
+                result.cancel(false)
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "Error in setConnectionPolicy", t)
             false

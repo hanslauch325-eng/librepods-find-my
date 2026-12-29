@@ -240,6 +240,14 @@ aboutLibraries {
     }
 }
 
+// Keep the installable FOSS APKs on the same revision, including local debug builds.
+// Both variants use src/main. Keep feature code and resources there.
+tasks.configureEach {
+    if (name == "assembleFossDebug") {
+        dependsOn("assembleFossRelease")
+    }
+}
+
 val releaseDir = rootProject.file("../release")
 
 tasks.register<Copy>("collectReleaseArtifacts") {

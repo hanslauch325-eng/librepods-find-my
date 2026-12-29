@@ -70,6 +70,10 @@ object FindMyBeaconMatcher {
     val DULT_PARCEL: ParcelUuid =
         ParcelUuid.fromString("0000fcb2-0000-1000-8000-00805f9b34fb")
 
+    // DULT section 3.9: network ID followed by flags. Bit 0 set means near owner.
+    fun isDultNearOwner(data: ByteArray?): Boolean? =
+        data?.getOrNull(1)?.let { (it.toInt() and 1) != 0 }
+
     const val DEFAULT_PRIMARY_HALF_WINDOW = 10
     const val DEFAULT_SECONDARY_HALF_WINDOW = 10
     const val WIDE_PRIMARY_FAST_HALF_WINDOW = 60

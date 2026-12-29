@@ -7,13 +7,7 @@ import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 
 /**
- * Single-writer / multi-reader PCM ring buffer stored in a plain file.
- *
- * The file is a libxposed "remote file": LibrePods (the module app) writes it through
- * XposedService.openRemoteFile(), hooked processes read it through XposedModule.openRemoteFile().
- * That way no ContentProvider/Binder/socket has to be reachable from the hooked app, and only
- * processes the module is injected into can see the data.
- *
+ * Shared PCM ring between LibrePods and the central recorder mix.
  * Content is 16 bit little-endian PCM, interleaved, at the rate/channel count given in the header.
  *
  * Layout (little endian):
@@ -27,7 +21,6 @@ import java.nio.channels.FileChannel
  *   64  ...   ring data (RING_SIZE bytes)
  */
 object VirtualMicRing {
-    const val FILE_NAME = "virtual_mic.ring"
 
     const val MAGIC = 0x4C504D31 // "LPM1"
     const val VERSION = 1

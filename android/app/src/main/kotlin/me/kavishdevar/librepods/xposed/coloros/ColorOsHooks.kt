@@ -177,9 +177,10 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
                 // AirpodsDiscoveryActivity runs in com.heytap.mydevices:ui, not the main process.
                 if (!proc.startsWith(MY_DEVICES)) return
                 lastPopupTime = time
-                lastDiscoveryClosedAt = now
-                if (now - lastDiscoveryLaunchedAt >= 4_000L) lastDiscoveryLaunchedAt = 0L
-                if (now - lastDiscoveryShownAt >= 4_000L) lastDiscoveryShownAt = 0L
+                val lidClosed = json.optBoolean("lidClosed", false)
+                lastDiscoveryClosedAt = if (lidClosed) 0L else now
+                if (lidClosed || now - lastDiscoveryLaunchedAt >= 4_000L) lastDiscoveryLaunchedAt = 0L
+                if (lidClosed || now - lastDiscoveryShownAt >= 4_000L) lastDiscoveryShownAt = 0L
                 val act = activeDiscoveryActivity?.get() ?: return
                 if (!act.isFinishing && !act.isDestroyed) {
                     runCatching {
@@ -215,6 +216,10 @@ internal class ColorOsHost(val module: XposedModule, val pkg: String, val loader
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
             lastDiscoveryLaunchedAt = now
             app.startActivity(intent)
+            // The app process uses this acknowledgement to distinguish a hook which merely
+            // exists from one which really handled the request. Without it the app-side
+            // fallback was suppressed even when ColorOS ignored the request.
+            prefs.edit().putLong(POPUP_LAUNCH_ACK, now).commit()
             Log.i(TAG, "Launched native ColorOS AirpodsDiscoveryActivity ($model)")
         }.onFailure { Log.w(TAG, "Failed to handle AirpodsDiscoveryActivity request", it) }
     }

@@ -440,7 +440,10 @@ fun LoopingVideoView(
     AndroidView(
         modifier = modifier
             .aspectRatio(aspectRatio)
-            .alpha(if (isVideoReady) 1f else 0f),
+            // Keep the popup artwork container visible while the first video frame is
+            // prepared. Hiding the whole view until MEDIA_INFO_VIDEO_RENDERING_START
+            // made the bottom popup look as if it appeared several seconds late.
+            .alpha(1f),
         factory = { ctx ->
             TextureView(ctx).apply {
                 isOpaque = false

@@ -38,6 +38,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import me.kavishdevar.librepods.R
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -135,7 +136,7 @@ class OwnerKeepAliveManager(context: Context) {
         private const val STAGE2_FLAG_PATH = "/data/misc/bluetooth/librepods_stage2"
 
         private const val SCAN_TIMEOUT_MS = 6_000L
-        private const val POST_PING_CASE_ADV_LISTEN_MS = 12_000L
+        private const val POST_PING_CASE_ADV_LISTEN_MS = 20_000L
         private const val GATT_CONNECT_TIMEOUT_MS = 5_000L
         private const val DIRECT_CONNECT_TIMEOUT_MS = 4_500L
         private const val GATT_POST_CONNECT_TIMEOUT_MS = 11_000L
@@ -191,6 +192,13 @@ class OwnerKeepAliveManager(context: Context) {
     private var vendorHookObserverJob: Job? = null
     private var connectionTriggerJob: Job? = null
     private var activePingJob: Job? = null
+    private var stopModeCheck: (() -> Unit)? = null
+    private var lastModeScanStart = 0L
+    private var lastCaseAdvNs = 0L
+    private var lastCaseAdvMac: String? = null
+    private var postPingSignalNs = 0L
+    private var postPingMode = CaseBeaconMode.UNKNOWN
+    private val modeCheckLock = kotlinx.coroutines.sync.Mutex()
     private var activeLease: CaseGattCoordinator.Lease? = null
 
     @Volatile
@@ -379,6 +387,7 @@ class OwnerKeepAliveManager(context: Context) {
 
     fun onServiceDestroyed() {
         serviceRunning = false
+        fastRetryArmed = false
         me.kavishdevar.librepods.core.bluetooth.ble.BLEManager.removeCaseAdvListener(bleManagerCaseAdvListener)
         debugModeObserverJob?.cancel()
         debugModeObserverJob = null
@@ -445,25 +454,20 @@ class OwnerKeepAliveManager(context: Context) {
      */
     fun triggerOwnerPing(trigger: OwnerPingTrigger) {
         if (trigger != OwnerPingTrigger.MANUAL && !effectiveEnabled()) return
+        if (activePingJob?.isActive == true) {
+            if (trigger == OwnerPingTrigger.MANUAL) appendLog("Manual ping requested while ping already running")
+            return
+        }
         if (trigger == OwnerPingTrigger.REACTIVE_SEPARATED) {
             val nowEl = SystemClock.elapsedRealtime()
-            if (nowEl - lastReactiveTriggerElapsedMs < REACTIVE_COOLDOWN_MS) {
+            if (lastReactiveTriggerElapsedMs != 0L && nowEl - lastReactiveTriggerElapsedMs < REACTIVE_COOLDOWN_MS) {
                 appendLog("Reactive Separated trigger skipped (cooldown active)")
                 return
             }
             lastReactiveTriggerElapsedMs = nowEl
         }
 
-        if (activePingJob?.isActive == true) {
-            if (trigger == OwnerPingTrigger.MANUAL) {
-                appendLog("Manual ping requested while ping already running")
-            }
-            return
-        }
-
-        activePingJob = scope.launch {
-            runOwnerPing(trigger)
-        }
+        startPing(trigger)
     }
 
     /**
@@ -474,7 +478,7 @@ class OwnerKeepAliveManager(context: Context) {
     fun onDeviceConnected(device: AppleDevice) {
         if (!serviceRunning || !effectiveEnabled()) return
         val nowEl = SystemClock.elapsedRealtime()
-        if (nowEl - lastConnectTriggerElapsedMs < CONNECTION_EVENT_COOLDOWN_MS) {
+        if (lastConnectTriggerElapsedMs != 0L && nowEl - lastConnectTriggerElapsedMs < CONNECTION_EVENT_COOLDOWN_MS) {
             appendLog("On-Connect Owner ping skipped (cooldown active)")
             return
         }
@@ -490,7 +494,7 @@ class OwnerKeepAliveManager(context: Context) {
     fun onDeviceDisconnected(device: AppleDevice) {
         if (!serviceRunning || !effectiveEnabled()) return
         val nowEl = SystemClock.elapsedRealtime()
-        if (nowEl - lastDisconnectTriggerElapsedMs < CONNECTION_EVENT_COOLDOWN_MS) {
+        if (lastDisconnectTriggerElapsedMs != 0L && nowEl - lastDisconnectTriggerElapsedMs < CONNECTION_EVENT_COOLDOWN_MS) {
             appendLog("On-Disconnect Owner ping skipped (cooldown active)")
             return
         }
@@ -514,12 +518,7 @@ class OwnerKeepAliveManager(context: Context) {
                 appendLog("${trigger.label} Owner ping skipped (another ping still running)")
                 return@launch
             }
-            activePingJob = scope.launch {
-                runOwnerPing(trigger)
-                if (_state.value.lastPingSuccess == true) {
-                    reschedulePeriodicLoop()
-                }
-            }
+            triggerOwnerPing(trigger)
         }
     }
 
@@ -616,6 +615,10 @@ class OwnerKeepAliveManager(context: Context) {
         rssi: Int
     ) {
         val nowMs = System.currentTimeMillis()
+        if (lastVerifiedMac != macUpper) {
+            lastVerifiedDevice = null
+            lastVerifiedStep = null
+        }
         lastVerifiedMac = macUpper
         if (device != null) lastVerifiedDevice = device
         if (matchedStep != null) lastVerifiedStep = matchedStep
@@ -649,7 +652,7 @@ class OwnerKeepAliveManager(context: Context) {
 
         _state.value = recomputeEffectiveBattery(next)
 
-        if (isSeparated && effectiveEnabled() && serviceRunning) {
+        if (isSeparated && effectiveEnabled() && serviceRunning && activePingJob?.isActive != true) {
             appendLog("Detected Case in SEPARATED mode ($macUpper, rssi=$rssi dBm) – triggering reactive Owner ping")
             triggerOwnerPing(OwnerPingTrigger.REACTIVE_SEPARATED)
         }
@@ -668,6 +671,13 @@ class OwnerKeepAliveManager(context: Context) {
         val charging = (rawCaseByte and 0x80) != 0
         val status = if (charging) BatteryStatus.CHARGING else BatteryStatus.NOT_CHARGING
         val nowMs = System.currentTimeMillis()
+        lastCaseAdvNs = SystemClock.elapsedRealtimeNanos()
+        lastCaseAdvMac = macUpper
+        // The service and the temporary scan often deliver the same advertisement.
+        val previous = _state.value.bleCaseBattery
+        if (previous != null && nowMs - previous.timestampMs in 0L..999L &&
+            previous.percent == pct && previous.chargingStatus == status
+        ) return
         val hex = plaintext16.toSpacedHex()
 
         val reading = CaseBatteryReading(
@@ -809,6 +819,7 @@ class OwnerKeepAliveManager(context: Context) {
         schedulerJob?.cancel()
         schedulerJob = null
         if (!serviceRunning || !effectiveEnabled()) {
+            fastRetryArmed = false
             cancelPeriodicAlarm()
             _state.value = _state.value.copy(nextScheduledPingMs = 0L)
             return
@@ -871,7 +882,6 @@ class OwnerKeepAliveManager(context: Context) {
             _state.value = _state.value.copy(nextScheduledPingMs = 0L)
             return
         }
-        acquirePingWakeLock()
         if (!serviceRunning) {
             // Service may have been restarted/unbound; still mark running if LibrePodsService is alive
             if (LibrePodsService.instance != null) {
@@ -884,16 +894,12 @@ class OwnerKeepAliveManager(context: Context) {
         if (activePingJob?.isActive == true || CaseGattCoordinator.isUserHighActiveOrPending()) {
             appendLog("Periodic wakeup busy – scheduling 45s retry")
             reschedulePeriodicLoop(customWaitMs = 45_000L)
-            releasePingWakeLock()
             return
         }
-        activePingJob = scope.launch {
-            try {
-                runOwnerPing(OwnerPingTrigger.PERIODIC)
-            } finally {
-                releasePingWakeLock()
-            }
-        }
+        // A retry gets one attempt. The following regular alarm starts a new cycle.
+        val retry = fastRetryArmed
+        fastRetryArmed = false
+        startPing(OwnerPingTrigger.PERIODIC, retry)
     }
 
     private fun abortActivePing(reason: String) {
@@ -908,18 +914,23 @@ class OwnerKeepAliveManager(context: Context) {
         _state.value = _state.value.copy(isBusy = false, phaseMessage = null)
     }
 
-    @SuppressLint("MissingPermission")
-    private suspend fun runOwnerPing(trigger: OwnerPingTrigger) {
-        acquirePingWakeLock()
-        try {
-            runOwnerPingInternal(trigger)
-        } finally {
-            releasePingWakeLock()
+    private fun startPing(trigger: OwnerPingTrigger, retry: Boolean = false) {
+        // Publish the job before Main.immediate can process a reactive scan callback.
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                stopModeCheck?.invoke()
+                runOwnerPingInternal(trigger, retry)
+            } finally {
+                releasePingWakeLock()
+            }
         }
+        activePingJob = job
+        acquirePingWakeLock()
+        job.start()
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun runOwnerPingInternal(trigger: OwnerPingTrigger) {
+    private suspend fun runOwnerPingInternal(trigger: OwnerPingTrigger, retry: Boolean) {
         val btOn = bluetoothManager?.adapter?.isEnabled == true
         val hasPerm = hasRequiredBluetoothPermissions()
         if (!btOn || !hasPerm) {
@@ -1138,76 +1149,61 @@ class OwnerKeepAliveManager(context: Context) {
                         }
                     }
                 }
-                if (!succeeded) {
-                    val nextBackoff = if (trigger == OwnerPingTrigger.PERIODIC) {
-                        (_state.value.backoffMultiplier + 1).coerceAtMost(MAX_BACKOFF_MULTIPLIER)
-                    } else {
-                        _state.value.backoffMultiplier
-                    }
-                    appendLog("Charging Case not in BLE range or LTK retry exhausted (connected=$sawCaseConnected, backoff=${nextBackoff}x)")
-                    if (trigger == OwnerPingTrigger.PERIODIC && sawCaseConnected && !fastRetryArmed) {
-                        fastRetryArmed = true
-                        reschedulePeriodicLoop(customWaitMs = FAST_RETRY_DELAY_MS)
-                    }
-                    _state.value = _state.value.copy(
-                        isBusy = false,
-                        phaseMessage = null,
-                        backoffMultiplier = nextBackoff,
-                        lastPingSuccess = if (trigger == OwnerPingTrigger.MANUAL) false else _state.value.lastPingSuccess,
-                        lastError = if (trigger == OwnerPingTrigger.MANUAL) {
-                            "Charging Case not found via BLE. Move closer or briefly open the lid."
-                        } else {
-                            null
-                        }
-                    )
-                    return
-                }
             }
 
-            // Always ensure clean disconnect/close before post-listen
             teardownGattOnly()
-
-            // 4. Brief post-disconnect passive listen for fresh encrypted CaseAdv (0x07/0x06) + Nearby 0x12
-            // Skip extra LOW_LATENCY scan if Case battery was already read freshly within the last 90s.
-            val freshBleReadingAgeMs = _state.value.bleCaseBattery?.let {
-                System.currentTimeMillis() - it.timestampMs
-            } ?: Long.MAX_VALUE
-            if (succeeded && !sawGattBatteryDuringPing && !sawCaseAdvDuringPing && freshBleReadingAgeMs > 90_000L) {
-                _state.value = _state.value.copy(phaseMessage = "Reading Case battery broadcast…")
-                listenBrieflyForCaseAdv(
-                    table = table,
-                    durationMs = POST_PING_CASE_ADV_LISTEN_MS,
-                    backgroundMode = isBackgroundScan
-                )
+            if (!succeeded) {
+                val reason = if (hit == null && !sawCaseConnected) "Charging Case not found via BLE." else lastErr
+                failPing(trigger, reason)
+                scheduleUnconfirmedRetry(trigger, retry)
+                return
             }
 
-            if (succeeded) {
-                fastRetryArmed = false
-                val doneMs = System.currentTimeMillis()
-                persistPingMeta(doneMs, true, trigger)
-                connectedMac?.let { persistLastTargetMac(it, doneMs) }
-                appendLog("=== Owner Ping OK (${doneMs - pingStartedMs} ms) ===")
-                _state.value = recomputeEffectiveBattery(
-                    _state.value.copy(
-                        isBusy = false,
-                        phaseMessage = null,
-                        lastError = null,
-                        lastTargetMac = connectedMac ?: _state.value.lastTargetMac,
-                        lastCaseSightingMs = doneMs,
-                        lastPingTimestampMs = doneMs,
-                        lastPingSuccess = true,
-                        lastPingTrigger = trigger,
-                        beaconMode = CaseBeaconMode.NEARBY,
-                        backoffMultiplier = 1
+            // Transport success and a fresh battery reading do not prove a mode change.
+            val target = checkNotNull(connectedMac)
+            val needsBattery = !sawGattBatteryDuringPing && !sawCaseAdvDuringPing &&
+                (_state.value.bleCaseBattery?.let { System.currentTimeMillis() - it.timestampMs }
+                    ?: Long.MAX_VALUE) > 90_000L
+            _state.value = _state.value.copy(
+                phaseMessage = "Checking Nearby broadcast.",
+                beaconMode = CaseBeaconMode.UNKNOWN
+            )
+            // Renew the bounded wake lock after a potentially long connection attempt.
+            acquirePingWakeLock()
+            val observed = listenBrieflyForCaseAdv(table, target, needsBattery).mode
+            _state.value = _state.value.copy(beaconMode = observed)
+            if (observed != CaseBeaconMode.NEARBY) {
+                if (observed == CaseBeaconMode.SEPARATED) {
+                    failPing(trigger, "Case still broadcasts Separated after ping.")
+                } else {
+                    val sentAt = System.currentTimeMillis()
+                    persistPingMeta(sentAt, null, trigger)
+                    _state.value = _state.value.copy(
+                        lastPingTimestampMs = sentAt, lastPingSuccess = null,
+                        lastPingTrigger = trigger, lastError = null
                     )
-                )
-            } else {
-                if (trigger == OwnerPingTrigger.PERIODIC && sawCaseConnected && !fastRetryArmed) {
-                    fastRetryArmed = true
-                    reschedulePeriodicLoop(customWaitMs = FAST_RETRY_DELAY_MS)
+                    appendLog("Owner ping sent; no conclusive mode signal")
                 }
-                failPing(trigger, lastErr)
+                scheduleUnconfirmedRetry(trigger, retry)
+                return
             }
+
+            fastRetryArmed = false
+            val doneMs = System.currentTimeMillis()
+            persistPingMeta(doneMs, true, trigger)
+            appendLog("Owner Ping confirmed by Nearby broadcast (${doneMs - pingStartedMs} ms)")
+            _state.value = recomputeEffectiveBattery(
+                _state.value.copy(
+                    isBusy = false,
+                    phaseMessage = null,
+                    lastError = null,
+                    lastPingTimestampMs = doneMs,
+                    lastPingSuccess = true,
+                    lastPingTrigger = trigger,
+                    backoffMultiplier = 1
+                )
+            )
+            if (serviceRunning && effectiveEnabled()) reschedulePeriodicLoop()
         } finally {
             stopScanOnly()
             teardownGattOnly()
@@ -1218,6 +1214,16 @@ class OwnerKeepAliveManager(context: Context) {
                 _state.value = _state.value.copy(isBusy = false, phaseMessage = null)
             }
         }
+    }
+
+    private fun scheduleUnconfirmedRetry(trigger: OwnerPingTrigger, retry: Boolean) {
+        if (trigger == OwnerPingTrigger.MANUAL || retry || fastRetryArmed ||
+            !serviceRunning || !effectiveEnabled()
+        ) return
+        val remaining = _state.value.nextScheduledPingMs - System.currentTimeMillis()
+        fastRetryArmed = true
+        if (remaining in 1L..FAST_RETRY_DELAY_MS) return
+        reschedulePeriodicLoop(customWaitMs = FAST_RETRY_DELAY_MS)
     }
 
     private fun failPing(trigger: OwnerPingTrigger, message: String) {
@@ -1291,13 +1297,11 @@ class OwnerKeepAliveManager(context: Context) {
                     offset = end
                 }
             }
-            if (dult != null && dult.size >= 2) {
-                if ((dult[1].toInt() and 0xFF) == 0x01) {
-                    isSeparated = true
-                }
+            when (FindMyBeaconMatcher.isDultNearOwner(dult)) {
+                true -> isSeparated = false
+                false -> isSeparated = true
+                else -> if (!found0x12) return
             }
-
-            if (!found0x12 && dult == null) return
             if (hitDeferred.isCompleted) return
 
             val directHit = table.byMac[mac]?.firstOrNull { it.kind == NearbyTargetKind.CASE }
@@ -1351,13 +1355,7 @@ class OwnerKeepAliveManager(context: Context) {
         val knownMacs = withContext(Dispatchers.Default) {
             FindMyBeaconMatcher.buildKnownCaseMacs(appContext, table)
         }
-        val filters = FindMyBeaconMatcher.buildCaseAndFindMyScanFilters(
-            knownMacs = knownMacs,
-            includeProximity0x07 = true
-        )
-        val settings = FindMyBeaconMatcher.buildLowLatencyScanSettings()
-
-        runCatching { scanner.startScan(filters, settings, cb) }.onFailure { e ->
+        runCatching { FindMyScan.attach(scanner, cb, knownMacs) }.onFailure { e ->
             activeScanCallback = null
             appendLog("Could not start BLE scan: ${e.message}")
             return null
@@ -1377,22 +1375,117 @@ class OwnerKeepAliveManager(context: Context) {
         return hit
     }
 
+    /** Read a fresh broadcast without updating owner state or triggering a reactive ping. */
+    internal suspend fun checkCaseMode(log: (String) -> Unit): CaseBeaconMode? =
+        withContext(Dispatchers.Main.immediate) {
+            fun message(id: Int) = log(appContext.getString(id))
+            if (!isDebugModeEnabled()) return@withContext null
+            if (!modeCheckLock.tryLock()) {
+                message(R.string.mode_log_busy)
+                return@withContext null
+            }
+            val requestedAt = SystemClock.elapsedRealtimeNanos()
+            try {
+                message(R.string.mode_log_prep)
+                val table = getFreshBeaconTable(forceRefresh = false)
+                val cases = table.records.count { it.kind == NearbyTargetKind.CASE }
+                if (!table.hasKeys || cases == 0) {
+                    message(R.string.mode_log_keys)
+                    return@withContext null
+                }
+                if (cases > 1) {
+                    message(R.string.mode_log_many)
+                    return@withContext null
+                }
+                repeat(4) {
+                    val ping = activePingJob
+                    if (ping != null && ping.isActive) {
+                        message(R.string.mode_log_wait)
+                        if (withTimeoutOrNull(90_000L) { ping.join() } == null) {
+                            message(R.string.mode_log_busy)
+                            return@withContext null
+                        }
+                    }
+                    if (postPingSignalNs >= requestedAt) {
+                        message(R.string.mode_log_shared)
+                        return@withContext postPingMode
+                    }
+                    if (!hasRequiredBluetoothPermissions()) {
+                        message(R.string.mode_log_perm)
+                        return@withContext null
+                    }
+                    if (bluetoothManager?.adapter?.isEnabled != true) {
+                        message(R.string.mode_log_bt)
+                        return@withContext null
+                    }
+                    val wait = lastModeScanStart + 15_000L - SystemClock.elapsedRealtime()
+                    if (lastModeScanStart != 0L && wait > 0) {
+                        message(R.string.mode_log_cool)
+                        delay(wait)
+                    }
+                    if (!isDebugModeEnabled()) return@withContext null
+                    if (activePingJob?.isActive == true || postPingSignalNs >= requestedAt) return@repeat
+                    if (CaseGattCoordinator.isUserHighActiveOrPending()) {
+                        message(R.string.mode_log_busy)
+                        return@withContext null
+                    }
+                    message(R.string.mode_log_scan)
+                    val result = listenBrieflyForCaseAdv(table, null, false, log)
+                    if (activePingJob?.isActive == true || postPingSignalNs >= requestedAt) return@repeat
+                    if (result.mode == CaseBeaconMode.UNKNOWN) {
+                        if (result.seen) {
+                            message(R.string.mode_log_seen_only)
+                            return@withContext null
+                        }
+                        message(R.string.mode_log_timeout)
+                    }
+                    return@withContext result.mode
+                }
+                message(R.string.mode_log_busy)
+                null
+            } finally {
+                modeCheckLock.unlock()
+            }
+        }
+
+    private data class CaseObservation(val mode: CaseBeaconMode, val seen: Boolean)
+
     @SuppressLint("MissingPermission")
     private suspend fun listenBrieflyForCaseAdv(
         table: FindMyBeaconMatcher.BeaconTargetTable,
-        durationMs: Long,
-        backgroundMode: Boolean
-    ) {
-        val scanner = bluetoothManager?.adapter?.bluetoothLeScanner ?: return
+        target: String?,
+        needsBattery: Boolean,
+        log: ((String) -> Unit)? = null
+    ): CaseObservation {
+        val passiveCheck = target == null
+        val scanner = bluetoothManager?.adapter?.bluetoothLeScanner ?: run {
+            if (passiveCheck) error("Scanner unavailable")
+            return CaseObservation(CaseBeaconMode.UNKNOWN, false)
+        }
+        var scanFailure: Int? = null
+        var latestNs = 0L
+        var packets = 0
         val encKey = resolveEncKey()
         val done = CompletableDeferred<Unit>()
+        val startedNs = SystemClock.elapsedRealtimeNanos()
+        val singleCase = table.records.count { it.kind == NearbyTargetKind.CASE } == 1
+        var mode = CaseBeaconMode.UNKNOWN
+        var batteryReady = !needsBattery || encKey == null
+
+        var casePackets = 0
+        var dultPackets = 0
+        var applePackets = 0
+        var validatedMac: String? = null
 
         fun processResult(result: ScanResult) {
-            if (done.isCompleted) return
+            if (done.isCompleted || result.timestampNanos < startedNs) return
             val mac = result.device?.address?.uppercase(Locale.US) ?: return
-            val mfg = result.scanRecord?.getManufacturerSpecificData(FindMyBeaconMatcher.APPLE_COMPANY_ID) ?: return
+            val record = result.scanRecord ?: return
+            val mfg = record.getManufacturerSpecificData(FindMyBeaconMatcher.APPLE_COMPANY_ID)
+            var appleMode: CaseBeaconMode? = null
+            var status: Int? = null
             var offset = 0
-            while (offset + 2 <= mfg.size) {
+            while (mfg != null && offset + 2 <= mfg.size) {
                 val type = mfg[offset].toInt() and 0xFF
                 val rawLen = mfg[offset + 1].toInt() and 0xFF
                 val len = if (type == FindMyBeaconMatcher.SUBTYPE_PROXIMITY_PAIRING) rawLen and 0x1F else rawLen
@@ -1404,21 +1497,50 @@ class OwnerKeepAliveManager(context: Context) {
                 ) {
                     val pt = FindMyBeaconMatcher.decryptBlock(mfg.copyOfRange(start + 1, start + 17), encKey)
                     if (pt != null && isValidCasePlaintext(pt)) {
-                        handler.post { onCaseAdvDecrypted(pt, mac) }
-                        done.complete(Unit)
-                        return
-                    }
-                } else if (type == FindMyBeaconMatcher.SUBTYPE_OFFLINE_FINDING && len >= 2) {
-                    val hit = table.byMac[mac]?.firstOrNull { it.kind == NearbyTargetKind.CASE }
-                    if (hit != null) {
-                        val sb = mfg[start].toInt() and 0xFF
-                        handler.post {
-                            onCaseFindMyObserved(mac, result.device, hit.step, len >= 25, sb, result.rssi)
+                        if (casePackets++ == 0) log?.invoke(appContext.getString(R.string.mode_log_case_adv))
+                        validatedMac = mac
+                        if (!passiveCheck && !batteryReady) {
+                            onCaseAdvDecrypted(pt, mac)
+                            batteryReady = true
                         }
                     }
+                } else if (type == FindMyBeaconMatcher.SUBTYPE_OFFLINE_FINDING && (len == 2 || len == 25)) {
+                    appleMode = if (len == 25) CaseBeaconMode.SEPARATED else CaseBeaconMode.NEARBY
+                    status = mfg[start].toInt() and 0xFF
                 }
                 offset = end
             }
+            // DULT service data may arrive without any Apple manufacturer field.
+            val hit = table.byMac[mac]?.firstOrNull { it.kind == NearbyTargetKind.CASE }
+            val liveCase = lastCaseAdvNs >= startedNs && mac == lastCaseAdvMac
+            val recentlyVerified = mac == lastVerifiedMac &&
+                SystemClock.elapsedRealtime() - lastVerifiedAtElapsedMs in 0L..DIRECT_MAC_TTL_MS
+            if (mac != target && !(singleCase && (hit != null || mac == validatedMac || liveCase || recentlyVerified))) return
+            val dult = record.getServiceData(FindMyBeaconMatcher.DULT_PARCEL)
+            val dultMode = FindMyBeaconMatcher.isDultNearOwner(dult)?.let { nearOwner ->
+                if (nearOwner) CaseBeaconMode.NEARBY else CaseBeaconMode.SEPARATED
+            }
+            if (dultMode != null) dultPackets++
+            if (appleMode != null) applePackets++
+            val observed = dultMode ?: appleMode
+            if (observed != null && result.timestampNanos > latestNs) {
+                latestNs = result.timestampNanos
+                val previous = mode
+                mode = observed
+                packets++
+                if (passiveCheck) {
+                    if (previous != mode || packets % 5 == 0) {
+                        val id = if (mode == CaseBeaconMode.SEPARATED) R.string.mode_log_sep else R.string.mode_log_near
+                        val source = if (dultMode != null) "DULT" else "0x12"
+                        log?.invoke(source + " - " + appContext.getString(id))
+                    }
+                } else {
+                    postPingSignalNs = latestNs
+                    postPingMode = mode
+                    onCaseFindMyObserved(mac, result.device, hit?.step, mode == CaseBeaconMode.SEPARATED, status, result.rssi)
+                }
+            }
+            if (!passiveCheck && batteryReady && mode == CaseBeaconMode.NEARBY) done.complete(Unit)
         }
 
         val cb = object : ScanCallback() {
@@ -1431,22 +1553,55 @@ class OwnerKeepAliveManager(context: Context) {
             }
 
             override fun onScanFailed(errorCode: Int) {
-                appendLog("Post-ping CaseAdv scan failed (code=$errorCode)")
+                if (done.isCompleted) return
+                scanFailure = errorCode
+                appendLog("Case mode scan failed (code=$errorCode)")
                 done.complete(Unit)
             }
         }
-        activeScanCallback = cb
-        val filters = FindMyBeaconMatcher.buildScanFilters()
-        val settings = FindMyBeaconMatcher.buildLowLatencyScanSettings()
-        runCatching { scanner.startScan(filters, settings, cb) }.onFailure { e ->
-            activeScanCallback = null
-            appendLog("Could not start post-ping CaseAdv scan: ${e.message}")
-            return
+        // A debug scan owns only its own callback, even if a scheduled ping starts.
+        if (!passiveCheck) activeScanCallback = cb
+        if (passiveCheck) lastModeScanStart = SystemClock.elapsedRealtime()
+        runCatching { FindMyScan.attach(scanner, cb, listOfNotNull(target, lastVerifiedMac)) }.onFailure { e ->
+            if (passiveCheck) throw e
+            if (activeScanCallback === cb) activeScanCallback = null
+            appendLog("Could not start Case mode scan: ${e.message}")
+            return CaseObservation(CaseBeaconMode.UNKNOWN, false)
+        }
+        var stopped = false
+        if (passiveCheck) stopModeCheck = {
+            stopped = true
+            runCatching { FindMyScan.detach(cb) }
+            log?.invoke(appContext.getString(R.string.mode_log_pause))
+            done.complete(Unit)
         }
         try {
-            withTimeoutOrNull(durationMs) { done.await() }
+            if (passiveCheck) {
+                val deadline = SystemClock.elapsedRealtime() + 20_000L
+                while (!done.isCompleted) {
+                    val remaining = deadline - SystemClock.elapsedRealtime()
+                    if (remaining <= 0L) break
+                    withTimeoutOrNull(minOf(5_000L, remaining)) { done.await() }
+                    val seconds = (deadline - SystemClock.elapsedRealtime() + 999L) / 1_000L
+                    if (!done.isCompleted && seconds > 0) {
+                        log?.invoke(appContext.getString(R.string.mode_log_progress, seconds, packets + casePackets))
+                    }
+                }
+            } else {
+                withTimeoutOrNull(POST_PING_CASE_ADV_LISTEN_MS) { done.await() }
+            }
+            if (passiveCheck && scanFailure != null) {
+                log?.invoke(appContext.getString(R.string.mode_log_failed, scanFailure))
+                error("BLE scan failed")
+            }
+            val seen = casePackets > 0 || lastCaseAdvNs >= startedNs || packets > 0
+            appendLog("Case scan passive=$passiveCheck seen=$seen CaseAdv=$casePackets DULT=$dultPackets 0x12=$applePackets mode=$mode")
+            return CaseObservation(mode, seen)
         } finally {
-            stopScanOnly()
+            if (passiveCheck) stopModeCheck = null
+            done.cancel()
+            if (activeScanCallback === cb) activeScanCallback = null
+            if (!stopped) runCatching { FindMyScan.detach(cb) }
         }
     }
 
@@ -1563,6 +1718,7 @@ class OwnerKeepAliveManager(context: Context) {
         val txRxTranscript = mutableListOf<String>()
         var ownerChar: BluetoothGattCharacteristic? = null
         var ownerCccd: BluetoothGattDescriptor? = null
+        var ownerCommandsStarted = false
 
         fun sendNextOwnerCommand(gatt: BluetoothGatt) {
             val ch = ownerChar ?: return
@@ -1580,9 +1736,44 @@ class OwnerKeepAliveManager(context: Context) {
             val rc = writeCharValue(gatt, ch, payload)
             appendLog("TX 4F860002 [${cmdIndex + 1}/${commands.size}] = $hex (rc=$rc)")
             txRxTranscript += "TX:$hex"
-            if (rc != BluetoothStatusCodes.SUCCESS) {
+            if (rc == 201) {
+                // ColorOS reports ERROR_GATT_WRITE_REQUEST_BUSY while the previous
+                // write is still being drained even when its callback is missing.
+                // Retry the same command instead of aborting the Owner session.
+                writeInFlight = false
+                waitingForIndication = false
+                appendLog("Owner write busy (201); retrying current command")
+                handler.postDelayed({
+                    if (gatt === activeGatt && !outcome.isCompleted && cmdIndex < commands.size) {
+                        sendNextOwnerCommand(gatt)
+                    }
+                }, 1_200L)
+            } else if (rc != BluetoothStatusCodes.SUCCESS) {
                 outcome.complete(GattSessionOutcome(false, gattBatteryRead = gattBatteryRead, error = "4F860002 write failed (rc=$rc)"))
+            } else {
+                // ColorOS may accept the write but omit both onCharacteristicWrite
+                // and the indication callback. Advance this command once after a
+                // bounded grace period so the remaining Owner commands still run.
+                val sentIndex = cmdIndex
+                handler.postDelayed({
+                    if (gatt === activeGatt && !outcome.isCompleted &&
+                        cmdIndex == sentIndex && writeInFlight
+                    ) {
+                        appendLog("Owner command callback missing; advancing queue")
+                        writeInFlight = false
+                        waitingForIndication = false
+                        cmdIndex++
+                        sendNextOwnerCommand(gatt)
+                    }
+                }, 3_500L)
             }
+        }
+
+        fun startOwnerCommandsOnce(gatt: BluetoothGatt) {
+            if (ownerCommandsStarted || gatt !== activeGatt || outcome.isCompleted) return
+            ownerCommandsStarted = true
+            cmdIndex = 0
+            sendNextOwnerCommand(gatt)
         }
 
         fun proceedToOwnerCccd(gatt: BluetoothGatt) {
@@ -1605,6 +1796,15 @@ class OwnerKeepAliveManager(context: Context) {
             appendLog("TX CCCD 4F860002 = 02 00 (rc=$rc)")
             if (rc != BluetoothStatusCodes.SUCCESS) {
                 outcome.complete(GattSessionOutcome(false, gattBatteryRead = gattBatteryRead, error = "CCCD write failed (rc=$rc)"))
+            } else {
+                // ColorOS can complete the CCCD transaction without delivering
+                // onDescriptorWrite. Continue once after a short grace period.
+                handler.postDelayed({
+                    if (gatt === activeGatt && !outcome.isCompleted && !ownerCommandsStarted) {
+                        appendLog("CCCD callback missing; continuing Owner command queue")
+                        startOwnerCommandsOnce(gatt)
+                    }
+                }, 1_200L)
             }
         }
 
@@ -1768,14 +1968,9 @@ class OwnerKeepAliveManager(context: Context) {
                         )
                         return@post
                     }
-                    // Park random_mac right after CCCD encryption succeeded
                     scope.launch {
-                        withContext(Dispatchers.IO) {
-                            OwnerConfigStore.updateRandomMac("00:00:00:00:00:00")
-                        }
                         if (gatt !== activeGatt || outcome.isCompleted) return@launch
-                        cmdIndex = 0
-                        sendNextOwnerCommand(gatt)
+                        startOwnerCommandsOnce(gatt)
                     }
                 }
             }
@@ -2412,7 +2607,7 @@ class OwnerKeepAliveManager(context: Context) {
     @SuppressLint("MissingPermission")
     private fun stopScanOnly() {
         activeScanCallback?.let { cb ->
-            runCatching { bluetoothManager?.adapter?.bluetoothLeScanner?.stopScan(cb) }
+            runCatching { FindMyScan.detach(cb) }
             activeScanCallback = null
         }
     }
@@ -2427,10 +2622,10 @@ class OwnerKeepAliveManager(context: Context) {
         }
     }
 
-    private fun persistPingMeta(ts: Long, ok: Boolean, trigger: OwnerPingTrigger) {
+    private fun persistPingMeta(ts: Long, ok: Boolean?, trigger: OwnerPingTrigger) {
         prefs().edit()
             .putLong(KEY_LAST_PING_MS, ts)
-            .putBoolean(KEY_LAST_PING_OK, ok)
+            .apply { if (ok == null) remove(KEY_LAST_PING_OK) else putBoolean(KEY_LAST_PING_OK, ok) }
             .putString(KEY_LAST_PING_TRIGGER, trigger.name)
             .apply()
     }
@@ -2520,19 +2715,41 @@ class OwnerKeepAliveManager(context: Context) {
     }
 
     private fun checkOwnerBridgeArmed(): Boolean {
-        if (!me.kavishdevar.librepods.utils.XposedState.isVendorIdHookEnabled) return false
+        if (OwnerConfigStore.isStage2Enabled()) {
+            android.util.Log.i(TAG, "Owner bridge active from stage2 flag")
+            return true
+        }
+        // The bridge is provisioned after the iCloud key import. Keep this check
+        // device-independent by allowing a rooted device to create the flag on
+        // first use, while still requiring the vendor hook preference.
+        val rootAvailable = OwnerConfigStore.isRootAvailable()
+        if (rootAvailable) {
+            // Treat a successful root provisioning as the authoritative bridge
+            // result. The Xposed preference is optional on rooted tablets.
+            if (OwnerConfigStore.ensureStage2Enabled()) return true
+            if (!me.kavishdevar.librepods.utils.XposedState.isVendorIdHookEnabled) {
+                me.kavishdevar.librepods.utils.XposedState.setVendorIdHook(true)
+            }
+        }
+        // Some rooted tablets do not expose the Xposed preference provider even
+        // though the native Bluetooth hook is already present. Root plus the
+        // stage-2 flag is sufficient for the owner bridge in that case.
+        if (!me.kavishdevar.librepods.utils.XposedState.isVendorIdHookEnabled && !rootAvailable) return false
         val directStage2 = File(STAGE2_FLAG_PATH).exists()
         val directConf = OwnerConfigStore.read()
         if (directStage2 && directConf != null && directConf.enabled) {
             return directConf.values.containsKey("random_ltk") || directConf.values.containsKey("public_ltk")
         }
+        // A fresh device has no LTK slot yet. The first owner session derives
+        // and stages it from the imported Find-My material.
+        if (directStage2 && rootAvailable) return true
         return runCatching {
             val cmd = "[ -f '$STAGE2_FLAG_PATH' ] && [ -f '${OwnerConfigStore.PATH}' ] && " +
                 "grep -q '^enabled=1$' '${OwnerConfigStore.PATH}' && " +
-                "grep -Eq '^(random_ltk|public_ltk)=[0-9a-fA-F]{32}$' '${OwnerConfigStore.PATH}' && echo ARMED || echo NO"
+                "if grep -Eq '^(random_ltk|public_ltk)=[0-9a-fA-F]{32}$' '${OwnerConfigStore.PATH}'; then echo ARMED; else echo STAGE2; fi"
             val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
             val out = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().trim() }
-            proc.waitFor() == 0 && out == "ARMED"
+            proc.waitFor() == 0 && out in setOf("ARMED", "STAGE2")
         }.getOrDefault(false)
     }
 

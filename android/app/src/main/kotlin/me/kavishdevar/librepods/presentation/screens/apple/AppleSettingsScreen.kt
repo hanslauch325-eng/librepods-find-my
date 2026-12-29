@@ -84,6 +84,7 @@ import me.kavishdevar.librepods.presentation.components.apple.AudioSettings
 import me.kavishdevar.librepods.presentation.components.apple.BatteryView
 import me.kavishdevar.librepods.presentation.components.apple.CallControlSettings
 import me.kavishdevar.librepods.presentation.components.apple.CaseChargingSoundsSection
+import me.kavishdevar.librepods.presentation.components.apple.DebugCaseModeButton
 import me.kavishdevar.librepods.presentation.components.apple.OwnerKeepAliveSection
 import me.kavishdevar.librepods.presentation.components.apple.ConnectionSettings
 import me.kavishdevar.librepods.presentation.components.apple.HearingHealthSettings
@@ -130,6 +131,7 @@ fun AppleSettingsRoute(
 
     AppleSettingsScreen(
         uiState = uiState,
+        routingAddress = viewModel.routingAddress,
 
         setControlCommandInt = { id, value -> viewModel.setControlCommand(id, value) },
         setControlCommandBoolean = { id, value -> viewModel.setControlCommand(id, value) },
@@ -140,8 +142,7 @@ fun AppleSettingsRoute(
 
         updateSettings = viewModel::updateSettings,
 
-        setVirtualMic = viewModel::setVirtualMic,
-        setVirtualMicSpoofMode = viewModel::setVirtualMicSpoofMode,
+        setCentralTwoWay = viewModel::setCentralTwoWay,
 
 //            onAutomaticConnectionChanged = viewModel::setAutomaticConnectionEnabled,
         disconnect = viewModel::disconnect,
@@ -181,8 +182,7 @@ fun AppleSettingsScreen(
 
     updateSettings: (transform: (AppleSettings) -> AppleSettings) -> Unit,
 
-    setVirtualMic: (Boolean) -> Unit = {},
-    setVirtualMicSpoofMode: (Boolean) -> Unit = {},
+    setCentralTwoWay: (Boolean) -> Unit = {},
 
 //    onAutomaticEarDetectionChanged: (Boolean) -> Unit,
 //    onAutomaticConnectionChanged: (Boolean) -> Unit,
@@ -206,11 +206,13 @@ fun AppleSettingsScreen(
     navigateToHeartRateScreen: () -> Unit,
     navigateToDebugScreen: () -> Unit,
     navigateToOverlaySettings: () -> Unit,
-    navigateToProxConnectSettings: () -> Unit
+    navigateToProxConnectSettings: () -> Unit,
+    routingAddress: String? = null
 ) {
     val context = LocalContext.current
 
     val state = uiState.state
+
     val settings = uiState.settings
     val metadata = uiState.metadata
 
@@ -518,10 +520,14 @@ fun AppleSettingsScreen(
             item(key = "spacer_connection") { Spacer(modifier = Modifier.height(16.dp)) }
             item(key = "connection") {
                 ConnectionSettings(
-                    automaticEarDetectionEnabled = state.controlStates[ControlCommandIdentifier.EAR_DETECTION_CONFIG]?.getOrNull(0) == 0x01.toByte() || settings.earDetectionEnabled,
+                            automaticEarDetectionEnabled = settings.earDetectionEnabled,
                     onAutomaticEarDetectionChanged = { enabled -> setControlCommandBoolean(ControlCommandIdentifier.EAR_DETECTION_CONFIG, enabled); updateSettings { it.copy(earDetectionEnabled = enabled) } },
-                    automaticConnectionEnabled = state.controlStates[ControlCommandIdentifier.SMART_ROUTING_MODE]?.getOrNull(0) == 0x01.toByte(),
-                    onAutomaticConnectionChanged = { setControlCommandBoolean(ControlCommandIdentifier.SMART_ROUTING_MODE, it) },
+                            automaticConnectionEnabled = settings.alwaysConnectWhenAccessoryDisconnected,
+                onAutomaticConnectionChanged = { enabled ->
+
+                                updateSettings { it.copy(alwaysConnectWhenAccessoryDisconnected = enabled) }
+                    setControlCommandBoolean(ControlCommandIdentifier.SMART_ROUTING_MODE, enabled)
+                },
                     disconnectWhenNotWearing = settings.disconnectWhenNotWearing,
                     onDisconnectWhenNotWearingChanged = { enabled -> updateSettings { it.copy(disconnectWhenNotWearing = enabled) } },
                     navigateToProxConnectSettings = navigateToProxConnectSettings
@@ -549,34 +555,12 @@ fun AppleSettingsScreen(
 
             if (uiState.vendorIdHook) {
                 item(key = "spacer_hq_two_way_audio") { Spacer(modifier = Modifier.height(16.dp)) }
-                item(key = "central_voip_mic") {
-                    val prefs = remember { me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create() }
-                    val key = me.kavishdevar.librepods.audio.virtualmic.VoipCapture.CENTRAL
-                    var central by remember { mutableStateOf(prefs.getBoolean(key, false)) }
-                    StyledToggle(
-                        label = "Central VoIP microphone (Experimental)",
-                        description = "Requires High quality two way audio and Xposed for Bluetooth. Uses the AirPods mic for supported VoIP calls without app hooks. Select system_server in Vector for experimental A2DP playback. Restart calling apps after switching.",
-                        checked = central,
-                        onCheckedChange = { value ->
-                            prefs.putBoolean(key, value)
-                            central = prefs.getBoolean(key, false)
-                            me.kavishdevar.librepods.utils.SettingsSavedToast.show()
-                        }
-                    )
-                }
                 item(key = "hq_two_way_audio") {
-                    // Ein Schalter für das komplette Feature: das virtuelle Mikrofon
-                    // (AACP-Mic in VoIP-Apps) **und** der Spoof-Call-Mode, der die Apps
-                    // aus dem Communication-Mode heraushält, damit das Call-Audio als
-                    // Medienstrom über A2DP weiterläuft. Beides muss zusammen an sein.
                     StyledToggle(
-                        label = "High quality two way audio",
-                        description = "Enables the AirPods microphone for VoIP. App hooks also keep playback on A2DP unless Central VoIP microphone is selected. Xposed required.",
-                        checked = uiState.virtualMic && uiState.virtualMicSpoofMode,
-                        onCheckedChange = { checked ->
-                            setVirtualMic(checked)
-                            setVirtualMicSpoofMode(checked)
-                        }
+                        label = stringResource(R.string.hq_two_way_audio),
+                        description = stringResource(R.string.hq_two_way_audio_description),
+                        checked = uiState.centralTwoWay,
+                        onCheckedChange = setCentralTwoWay
                     )
                 }
             }
@@ -628,6 +612,10 @@ fun AppleSettingsScreen(
                 }
             }
 
+            if (debugMode && spec.caseImageRes != null) {
+                item(key = "debug_case_mode") { DebugCaseModeButton() }
+            }
+
             item(key = "spacer_accessibility") { Spacer(modifier = Modifier.height(16.dp)) }
             item(key = "accessibility") {
                 StyledListItem(
@@ -645,12 +633,7 @@ fun AppleSettingsScreen(
                         checked = state.controlStates[id]?.getOrNull(0) == 0x01.toByte(),
                         onCheckedChange = { checked ->
                             setControlCommandBoolean(id, checked)
-                            val curMask = state.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]
-                                ?.getOrNull(0)?.toInt()?.and(0xFF) ?: 0x0E
-                            val newMask = if (checked) (curMask or 0x01) else (curMask and 0x01.inv())
-                            if (newMask != curMask && Integer.bitCount(newMask and 0x0F) >= 2) {
-                                setControlCommandInt(ControlCommandIdentifier.LISTENING_MODE_CONFIGS, newMask)
-                            }
+
                             if (!checked && state.controlStates[ControlCommandIdentifier.LISTENING_MODE]
                                     ?.getOrNull(0)?.toInt() == 1
                             ) {

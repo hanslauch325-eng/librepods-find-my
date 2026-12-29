@@ -10,6 +10,7 @@ import java.io.File
  */
 object OwnerConfigStore {
     const val PATH = "/data/misc/bluetooth/librepods_owner.conf"
+    const val STAGE2_FLAG_PATH = "/data/misc/bluetooth/librepods_stage2"
 
     data class Config(val values: Map<String, String>) {
         val enabled: Boolean get() = values["enabled"] == "1"
@@ -57,6 +58,48 @@ object OwnerConfigStore {
             )
         )
     }
+
+    /** Enables the native owner bridge on a rooted device without replacing any LTK. */
+    fun ensureStage2Enabled(): Boolean {
+        val command = """
+            set -eu
+            flag='$STAGE2_FLAG_PATH'
+            mkdir -p "${'$'}(dirname "${'$'}flag")"
+            touch "${'$'}flag"
+            chown 1002:1002 "${'$'}flag" 2>/dev/null || true
+            chmod 0600 "${'$'}flag"
+        """.trimIndent()
+        return runCatching {
+            val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            process.waitFor() == 0
+        }.getOrDefault(false)
+    }
+
+    fun isRootAvailable(): Boolean = runCatching {
+        // Different su implementations format `id -u` differently (for example `0`,
+        // `uid=0(root)`, or an informational line followed by `0`).  The stage-2
+        // provisioning already proves that this process can execute as root, so do not
+        // reject a valid grant because of that formatting difference.
+        val process = ProcessBuilder("su", "-c", "id -u").redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val exitCode = process.waitFor()
+        val root = exitCode == 0 && output.lineSequence().any { line ->
+            val value = line.trim()
+            value == "0" || value.startsWith("uid=0") || value.contains("uid=0(")
+        }
+        android.util.Log.i("OwnerConfigStore", "root check exit=$exitCode result=$root")
+        root
+    }.getOrDefault(false)
+
+    fun isStage2Enabled(): Boolean = runCatching {
+        val process = ProcessBuilder("su", "-c", "test -f '$STAGE2_FLAG_PATH'")
+            .redirectErrorStream(true).start()
+        process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val ok = process.waitFor() == 0
+        android.util.Log.i("OwnerConfigStore", "stage2 check exit=${if (ok) 0 else 1}")
+        ok
+    }.getOrDefault(false)
 
     private fun patchRootInSingleSu(updates: Map<String, String>): Boolean {
         val removePattern = updates.keys.joinToString("|") { "^$it=" }

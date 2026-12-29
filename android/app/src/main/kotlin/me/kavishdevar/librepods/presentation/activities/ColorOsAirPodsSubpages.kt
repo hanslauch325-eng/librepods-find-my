@@ -109,10 +109,8 @@ private fun PressAndHoldSubpage(device: AppleDevice, isDe: Boolean) {
     val state by device.state.collectAsState()
     val settings by device.settings.collectAsState()
     val isConnected = device.connectionState.collectAsState().value == ConnectionState.CONNECTED
-    val currentByte = state.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]
-        ?.firstOrNull()?.toInt()?.and(0xFF) ?: 0
-    val allowOff = state.controlStates[ControlCommandIdentifier.ALLOW_OFF_OPTION]
-        ?.firstOrNull()?.toInt() == 1
+    val currentByte = remember(device, state.controlStates) { device.listeningCycle() }
+    val allowOff = remember(device, state.controlStates) { device.allowsOff() }
 
     CouiCardSection(title = stringResource(R.string.left)) {
         item {

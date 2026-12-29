@@ -43,6 +43,7 @@ internal class ColorOsSystemUi(private val host: ColorOsHost) {
                     val isDe = Locale.getDefault().language.equals("de", ignoreCase = true)
                     when (tileName) {
                         "NoiseReductionDetailTile" -> when (currentAnc(podState)) {
+                0 -> "—"
                             1 -> if (isDe) "Aus" else "Off"
                             4 -> if (isDe) "Adaptiv" else "Adaptive"
                             3 -> if (isDe) "Transparenz" else "Transparency"
@@ -67,8 +68,8 @@ internal class ColorOsSystemUi(private val host: ColorOsHost) {
 
     private fun currentAnc(state: ColorOsPodsState): Int {
         val opt = optimisticAnc
-        if (opt != null && System.currentTimeMillis() - optimisticAncAt < 3_000L) return opt
-        return state.ancMode
+        val mode = if (opt != null && System.currentTimeMillis() - optimisticAncAt < 3_000L) opt else state.ancMode
+        return if (mode == 1 && !state.allowOffMode) 0 else mode
     }
 
     private fun currentCa(state: ColorOsPodsState): Boolean {
@@ -131,6 +132,7 @@ internal class ColorOsSystemUi(private val host: ColorOsHost) {
                     val mode = currentAnc(podState)
                     val title = if (isDe) "Geräuschkontrolle" else "Noise control"
                     val sub = when (mode) {
+                        0 -> "—"
                         1 -> if (isDe) "Aus" else "Off"
                         4 -> if (isDe) "Adaptiv" else "Adaptive"
                         3 -> if (isDe) "Transparenz" else "Transparency"
@@ -382,7 +384,7 @@ internal class ColorOsSystemUi(private val host: ColorOsHost) {
             val app = Class.forName("android.app.ActivityThread")
                 .getMethod("currentApplication")
                 .invoke(null) as? Context ?: return
-            app.sendBroadcast(
+            app.sendColorOsControl(
                 Intent(ACTION_COLOROS_CONTROL)
                     .setPackage("me.kavishdevar.librepods")
                     .putExtra("mac", mac)

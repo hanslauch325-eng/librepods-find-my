@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -275,11 +276,12 @@ internal fun publishAirPodsAddresses(
             colorOsForceSyncFlow
         ) { st: ColorOsPodsState?, privStatus: me.kavishdevar.librepods.core.privileged.PrivilegedShell.Status, _: Long ->
             Pair(st, privStatus.shizukuRunning && privStatus.shizukuAuthorized)
-        }.collect { (st, shizukuReady) ->
-            if (!shizukuReady || st == null || st.macAddress.isBlank()) return@collect
-            if (st.leftBattery !in 1..100 && st.rightBattery !in 1..100 && st.caseBattery !in 1..100) {
-                return@collect
+        }.collectLatest { (st, shizukuReady) ->
+            if (!shizukuReady) {
+                lastSynced = null
+                return@collectLatest
             }
+            if (st == null || st.macAddress.isBlank()) return@collectLatest
             val snap = BatterySnap(
                 mac = st.macAddress.uppercase(),
                 left = st.leftBattery,
@@ -289,18 +291,22 @@ internal fun publishAirPodsAddresses(
                 caseBat = st.caseBattery,
                 caseChg = st.caseCharging
             )
-            if (snap == lastSynced) return@collect
-            val ok = me.kavishdevar.librepods.core.privileged.ShizukuHeadTracker.syncAirPodsBatteryMetadata(
-                context = context,
-                macAddress = snap.mac,
-                left = snap.left,
-                leftCharging = snap.leftChg,
-                right = snap.right,
-                rightCharging = snap.rightChg,
-                caseLevel = snap.caseBat,
-                caseCharging = snap.caseChg
-            )
-            if (ok) lastSynced = snap
+            if (snap == lastSynced) return@collectLatest
+            // A partial write also invalidates the previously cached snapshot.
+            lastSynced = null
+            for (attempt in 0..3) {
+                if (attempt > 0) delay(1_000L shl attempt)
+                val ok = me.kavishdevar.librepods.core.privileged.ShizukuHeadTracker.syncAirPodsBatteryMetadata(
+                    context = context, macAddress = snap.mac,
+                    left = snap.left, leftCharging = snap.leftChg,
+                    right = snap.right, rightCharging = snap.rightChg,
+                    caseLevel = snap.caseBat, caseCharging = snap.caseChg
+                )
+                if (ok) {
+                    lastSynced = snap
+                    break
+                }
+            }
         }
     }
 
@@ -376,7 +382,59 @@ internal fun publishAirPodsAddresses(
     }
 }
 
-@Volatile private var lastCapsuleTriggerTime: Long = 0L
+private data class CapsuleTrigger(val time: Long, val iconUri: String)
+private val capsuleTriggers = java.util.concurrent.ConcurrentHashMap<MacAddress, CapsuleTrigger>()
+
+private fun cachedCapsuleFile(
+    dir: java.io.File,
+    name: String,
+    write: (java.io.OutputStream) -> Unit
+): java.io.File {
+    val file = java.io.File(dir, name)
+    if (file.length() > 0L) return file
+    val temp = java.io.File.createTempFile("buds", ".tmp", dir)
+    try {
+        temp.outputStream().use(write)
+        check(temp.length() > 0L && temp.renameTo(file))
+        return file
+    } finally {
+        temp.delete()
+    }
+}
+
+// MyDevices copies content URIs into its own Seedling icon cache.
+private fun capsuleIcon(context: android.content.Context, model: AirPodsModel): String = runCatching {
+    val dir = java.io.File(context.cacheDir, "pods_icons").apply { mkdirs() }
+    val resolved = model.takeUnless { it == AirPodsModel.UNKNOWN } ?: AirPodsModel.AIRPODS_PRO_3
+    val resourceName = when {
+        resolved.name.startsWith("AIRPODS_MAX") -> null
+        resolved.name.startsWith("AIRPODS_PRO") -> "airpods_pro_pairing_capsule"
+        else -> "airpods_pairing_capsule"
+    }
+    // Preserve all animation frames. Decoding the drawable as a Bitmap loses the rotation.
+    val native = resourceName?.let { name ->
+        runCatching {
+            val pm = context.packageManager
+            val resources = pm.getResourcesForApplication(MY_DEVICES)
+            val id = resources.getIdentifier(name, "drawable", MY_DEVICES)
+            if (id == 0) return@let null
+            val version = pm.getPackageInfo(MY_DEVICES, 0).lastUpdateTime
+            cachedCapsuleFile(dir, "$name-$version.webp") { output ->
+                resources.openRawResource(id).use { it.copyTo(output) }
+            }
+        }.onFailure { Log.w(TAG, "ColorOS capsule animation unavailable", it) }.getOrNull()
+    }
+    val file = native ?: run {
+        val spec = me.kavishdevar.librepods.core.devices.AirPodsSpecs.getSpec(resolved)
+        cachedCapsuleFile(dir, "${spec.primaryImageRes}.png") { output ->
+            val bitmap = requireNotNull(android.graphics.BitmapFactory.decodeResource(context.resources, spec.primaryImageRes))
+            check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
+        }
+    }
+    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+    context.grantUriPermission(MY_DEVICES, uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    uri.toString()
+}.onFailure { Log.w(TAG, "Cannot share AirPods capsule artwork", it) }.getOrDefault("")
 @Volatile private var lastNativePopupRequestAt: Long = 0L
 @Volatile private var lastNativePopupClosedAt: Long = 0L
 @Volatile private var lastNativePopupMac: String? = null
@@ -410,7 +468,10 @@ internal fun triggerColorOsConnectedCapsule(
     device: AppleDevice
 ) {
     if (!ColorOsIntegrationPrefs.isNativeHooksEnabled(context)) return
-    lastCapsuleTriggerTime = System.currentTimeMillis()
+    val icon = capsuleIcon(context, device.metadata.value.model)
+    if (device.connectionState.value != ConnectionState.CONNECTED) return
+    capsuleTriggers[device.macAddress] = CapsuleTrigger(System.currentTimeMillis(), icon)
+    Log.d(TAG, "Connected capsule artwork shared=${icon.isNotEmpty()}")
     colorOsForceSyncFlow.value = System.nanoTime()
     Log.i(TAG, "Triggered ColorOS Connected Live Alert for ${device.macAddress.value}")
 }
@@ -423,8 +484,9 @@ internal fun buildColorOsPodsState(
     val metadata = device.metadata.value
     val settings = device.settings.value
     val connection = device.connectionState.value
+    val trigger = capsuleTriggers[device.macAddress]
     if (connection != ConnectionState.CONNECTED) {
-        lastCapsuleTriggerTime = 0L
+        capsuleTriggers.remove(device.macAddress)
     }
     val batteries = state.battery.associateBy { it.component }
     fun level(component: BatteryComponent) =
@@ -438,12 +500,11 @@ internal fun buildColorOsPodsState(
         ?.ownerKeepAliveManager
         ?.bestExactCaseBattery()
     val (resolvedCaseBattery, resolvedCaseCharging) = when {
-        liveCaseLevel in 1..100 && (bestExactCase == null || (liveCaseEntry?.timestamp ?: 0L) >= bestExactCase.timestampMs) ->
+        liveCaseLevel in 0..100 && (bestExactCase == null || (liveCaseEntry?.timestamp ?: 0L) >= bestExactCase.timestampMs) ->
             liveCaseLevel to liveCaseCharging
         bestExactCase != null && bestExactCase.isExact ->
             bestExactCase.percent!! to (bestExactCase.chargingStatus in setOf(BatteryStatus.CHARGING, BatteryStatus.OPTIMIZED_CHARGING))
-        liveCaseEntry != null && liveCaseEntry.level in 1..100 ->
-            liveCaseEntry.level to false
+        liveCaseLevel in 0..100 -> liveCaseLevel to liveCaseCharging
         else -> -1 to false
     }
     fun ctrlBool(id: ControlCommandIdentifier, defaultVal: Boolean = false): Boolean {
@@ -463,31 +524,19 @@ internal fun buildColorOsPodsState(
         ancMode = state.controlStates[ControlCommandIdentifier.LISTENING_MODE]?.firstOrNull()?.toInt()
             ?.and(0xff)?.takeIf { it in 1..4 } ?: 1,
         inEar = state.componentState.any { it.status == ComponentStatus.IN_EAR },
-        earDetection = state.controlStates[ControlCommandIdentifier.EAR_DETECTION_CONFIG]
-            ?.firstOrNull()?.toInt() != 2,
+            earDetection = settings.earDetectionEnabled,
         conversationAwareness = ctrlBool(ControlCommandIdentifier.CONVERSATION_DETECT_CONFIG),
         adaptiveVolume = ctrlBool(ControlCommandIdentifier.ADAPTIVE_VOLUME_CONFIG),
         loudSoundReduction = state.loudSoundReductionEnabled,
         caPauseMusic = settings.conversationAwarenessPauseMusicEnabled,
-        smartRouting = run {
-            val uiPrefs = context?.getSharedPreferences("coloros_ui_prefs", android.content.Context.MODE_PRIVATE)
-            val key = "smart_routing_${device.macAddress.value.uppercase()}"
-            val liveRaw = state.controlStates[ControlCommandIdentifier.SMART_ROUTING_MODE]?.firstOrNull()?.toInt()
-            if (liveRaw != null) {
-                val on = liveRaw == 1
-                uiPrefs?.edit()?.putBoolean(key, on)?.apply()
-                on
-            } else {
-                uiPrefs?.getBoolean(key, false) ?: false
-            }
-        },
+            smartRouting = settings.alwaysConnectWhenAccessoryDisconnected,
         disconnectNotWearing = settings.disconnectWhenNotWearing,
         sleepDetection = ctrlBool(ControlCommandIdentifier.SLEEP_DETECTION_CONFIG),
         optimizedCharging = ctrlBool(ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE),
         caseChargingSounds = context
             ?.getSharedPreferences("case_charging_sounds_prefs", android.content.Context.MODE_PRIVATE)
             ?.getBoolean("last_enabled", true) ?: true,
-        allowOffMode = ctrlBool(ControlCommandIdentifier.ALLOW_OFF_OPTION),
+            allowOffMode = device.allowsOff(),
         modelNumber = metadata.modelNumber,
         firmwareVersion = metadata.version3,
         micMode = state.controlStates[ControlCommandIdentifier.MIC_MODE]?.firstOrNull()?.toInt() ?: 0,
@@ -501,18 +550,7 @@ internal fun buildColorOsPodsState(
         ppeEnabled = ctrlBool(ControlCommandIdentifier.PPE_TOGGLE_CONFIG),
         leftLongPress = if (settings.leftLongPressAction == me.kavishdevar.librepods.core.data.StemAction.DIGITAL_ASSISTANT) 1 else 0,
         rightLongPress = if (settings.rightLongPressAction == me.kavishdevar.librepods.core.data.StemAction.DIGITAL_ASSISTANT) 1 else 0,
-        cycleMask = run {
-            val uiPrefs = context?.getSharedPreferences("coloros_ui_prefs", android.content.Context.MODE_PRIVATE)
-            val key = "cycle_mask_${device.macAddress.value.uppercase()}"
-            val raw = state.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]
-                ?.firstOrNull()?.toInt()?.and(0xFF) ?: 0
-            if (raw != 0 && Integer.bitCount(raw and 0x0F) >= 2) {
-                uiPrefs?.edit()?.putInt(key, raw)?.apply()
-                raw
-            } else {
-                uiPrefs?.getInt(key, 0x0E) ?: 0x0E
-            }
-        },
+            cycleMask = device.listeningCycle(),
         eqEnabled = state.customEq.isEnabled(),
         eqLow = state.customEq.low,
         eqMid = state.customEq.mid,
@@ -537,11 +575,7 @@ internal fun buildColorOsPodsState(
             .parseTransparencySettingsResponse(state.transparencyData)?.leftConversationBoost == true,
         hrmAutoStart = settings.hrmAutoStart,
         adaptiveStrength = (100 - (state.controlStates[ControlCommandIdentifier.AUTO_ANC_STRENGTH]?.firstOrNull()?.toInt()?.and(0xFF) ?: 50)).coerceIn(0, 100),
-        highQualityTwoWay = runCatching {
-            val p = me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
-            p.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_ENABLED, false) &&
-                p.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
-        }.getOrDefault(false),
+        highQualityTwoWay = me.kavishdevar.librepods.utils.XposedState.centralTwoWayEnabled(),
         flipPitchRoll = runCatching {
             val primaryRight = state.primaryComponent == me.kavishdevar.librepods.core.devices.DeviceComponent.RIGHT
             val key = if (primaryRight) me.kavishdevar.librepods.services.SpatialHeadTrackingController.MIRROR_EAR_RIGHT_PREF_KEY
@@ -577,7 +611,6 @@ internal fun buildColorOsPodsState(
                 val lbState = (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)
                     ?.leftBehindMonitor?.state?.value
                 val sightings = lbState?.targetSightings.orEmpty()
-                val anchor = lbState?.lastSeenAnchor
                 val arr = org.json.JSONArray()
                 items.forEach { item ->
                     val kind = when (item.record.lowercase(java.util.Locale.ROOT)) {
@@ -586,9 +619,9 @@ internal fun buildColorOsPodsState(
                         else -> me.kavishdevar.librepods.findmy.NearbyTargetKind.CASE
                     }
                     val localSighting = sightings[kind]
-                    val localLat = localSighting?.location?.latitude ?: anchor?.location?.latitude
-                    val localLon = localSighting?.location?.longitude ?: anchor?.location?.longitude
-                    val localTs = localSighting?.timestampMs ?: anchor?.timestampMs ?: 0L
+                    val localLat = localSighting?.location?.latitude
+                    val localLon = localSighting?.location?.longitude
+                    val localTs = localSighting?.timestampMs ?: 0L
                     val icloudPt = item.latest
                     val useLocal = localLat != null && localLon != null && localTs > 0L &&
                         (icloudPt == null || localTs > icloudPt.publishedAtEpochMs)
@@ -645,7 +678,8 @@ internal fun buildColorOsPodsState(
             }
             arr.toString()
         }.getOrDefault("[]"),
-        capsuleTriggerTime = if (connection == ConnectionState.CONNECTED) lastCapsuleTriggerTime else 0L
+        capsuleTriggerTime = trigger?.time ?: 0L,
+        capsuleIconUri = trigger?.iconUri.orEmpty()
     )
 }
 
@@ -688,7 +722,7 @@ internal fun tryShowColorOsNativePopup(
     val podsState = buildColorOsPodsState(device, context)
     if (listOf(podsState.leftBattery, podsState.rightBattery, podsState.caseBattery).none { it in 1..100 }) {
         Log.i(TAG, "Skipping native ColorOS popup: no valid battery levels yet")
-        return@runCatching true
+        return@runCatching false
     }
     val livePayload = podsState.encode(now)
     val popupPayload = JSONObject()
@@ -710,13 +744,24 @@ internal fun tryShowColorOsNativePopup(
     true
 }.onFailure { Log.w(TAG, "Native ColorOS AirPods popup unavailable", it) }.getOrDefault(false)
 
+/** True only when the ColorOS hook acknowledged launching the native discovery activity. */
+internal fun nativeColorOsPopupLaunchAcknowledged(context: android.content.Context): Boolean =
+    runCatching {
+        val service = XposedServiceHolder.bindings.value ?: return false
+        val request = service.getRemotePreferences(PREFS)
+            .getString(POPUP_REQUEST, null)
+            ?.let { JSONObject(it).optLong("time", 0L) } ?: return false
+        val ack = service.getRemotePreferences(PREFS).getLong(POPUP_LAUNCH_ACK, 0L)
+        ack >= request && request > 0L && System.currentTimeMillis() - ack < 5_000L
+    }.getOrDefault(false)
+
 /** Dismiss the active native ColorOS AirPods bottom popup (e.g. on lid close or in-ear). */
-internal fun closeColorOsNativePopup() {
+internal fun closeColorOsNativePopup(lidClosed: Boolean = false) {
     val now = System.currentTimeMillis()
-    lastNativePopupClosedAt = now
+    lastNativePopupClosedAt = if (lidClosed) 0L else now
     // Keep duplicate guard intact if the popup was just opened (< 4s ago) so a brief BLE lid
     // flicker (open -> close -> open) cannot launch a second popup immediately.
-    if (now - lastNativePopupRequestAt >= 4_000L) {
+    if (lidClosed || now - lastNativePopupRequestAt >= 4_000L) {
         lastNativePopupRequestAt = 0L
     }
     runCatching {
@@ -724,6 +769,7 @@ internal fun closeColorOsNativePopup() {
         val payload = JSONObject()
             .put("time", now)
             .put("action", "close")
+            .put("lidClosed", lidClosed)
             .toString()
         service.getRemotePreferences(PREFS).edit().putString(POPUP_REQUEST, payload).commit()
     }
@@ -982,14 +1028,28 @@ private fun broadcastRecordingsList(context: android.content.Context) {
 /** Receive native ColorOS control broadcasts and forward them through LibrePods' AACP path. */
 internal fun registerColorOsControlReceiver(
     context: android.content.Context,
-    devices: StateFlow<Map<MacAddress, Device<*, *, *>>>
+    devices: StateFlow<Map<MacAddress, Device<*, *, *>>>,
+    scope: CoroutineScope
 ): android.content.BroadcastReceiver {
     val receiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
-            if (intent?.action != ACTION_COLOROS_CONTROL) return
+            if (intent?.action != ACTION_COLOROS_CONTROL || intent.`package` != context.packageName) return
+            if (android.os.Build.VERSION.SDK_INT >= 34 && sentFromUid != android.os.Process.myUid()) {
+                if (!ColorOsIntegrationPrefs.isNativeHooksEnabled(context)) return
+                val sender = sentFromPackage ?: return
+                if (sender !in setOf(MY_DEVICES, "com.android.systemui", "com.android.bluetooth",
+                        "com.android.settings", "com.oplus.wirelesssettings", "com.oplus.melody",
+                        "com.heytap.accessory")) return
+                val info = runCatching { context.packageManager.getApplicationInfo(sender, 0) }.getOrNull() ?: return
+                if (info.uid != sentFromUid || (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0) return
+            }
             val kind = intent.getStringExtra("kind") ?: return
-            val mac = intent.getStringExtra("mac")
+            val mac = intent.getStringExtra("mac")?.uppercase()
+            if (mac != null && !android.bluetooth.BluetoothAdapter.checkBluetoothAddress(mac)) return
             val value = intent.getIntExtra("value", -1)
+            if (kind in setOf("media", "phone", "workout_toggle", "volsync") && value !in 0..1) return
+            if (kind == "leftbehind_radius" && value !in 50..1000) return
+            if (listOf("extra_text", "name", "zone_id").any { (intent.getStringExtra(it)?.length ?: 0) > 256 }) return
             if (kind == "workout_pause" || kind == "workout_resume" || kind == "open_workout" ||
                 (kind == "workout_toggle" && value == 0)
             ) {
@@ -1082,11 +1142,7 @@ internal fun registerColorOsControlReceiver(
                 }
                 return
             }
-            val device = (mac?.let { devices.value[MacAddress(it)] }
-                ?: devices.value.values.firstOrNull {
-                    it is AppleDevice && it.connectionState.value == ConnectionState.CONNECTED
-                }
-                ?: devices.value.values.firstOrNull { it is AppleDevice }) as? AppleDevice ?: return
+            val device = devices.value[MacAddress(mac ?: return)] as? AppleDevice ?: return
             if (kind == "popup") {
                 tryShowColorOsNativePopup(context, device)
                 return
@@ -1144,10 +1200,8 @@ internal fun registerColorOsControlReceiver(
                 }
                 "smart_routing" -> {
                     val on = value == 1
-                    context.getSharedPreferences("coloros_ui_prefs", android.content.Context.MODE_PRIVATE)
-                        .edit()
-                        .putBoolean("smart_routing_${device.macAddress.value.uppercase()}", on)
-                        .apply()
+
+                device.updateSettings { it.copy(alwaysConnectWhenAccessoryDisconnected = on) }
                     if (device.connectionState.value == ConnectionState.CONNECTED) {
                         device.setControlCommand(ControlCommandIdentifier.SMART_ROUTING_MODE, on)
                     }
@@ -1177,12 +1231,7 @@ internal fun registerColorOsControlReceiver(
                 "allow_off" -> {
                     val on = value == 1
                     device.setControlCommand(ControlCommandIdentifier.ALLOW_OFF_OPTION, on)
-                    val curMask = device.state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]
-                        ?.firstOrNull()?.toInt()?.and(0xFF) ?: 0x0E
-                    val newMask = if (on) (curMask or 0x01) else (curMask and 0x01.inv())
-                    if (newMask != curMask && Integer.bitCount(newMask and 0x0F) >= 2) {
-                        device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE_CONFIGS, newMask)
-                    }
+
                     if (!on && device.state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE]
                             ?.firstOrNull()?.toInt() == 1
                     ) {
@@ -1252,22 +1301,14 @@ internal fun registerColorOsControlReceiver(
                         "cycle_trp" -> 0x04
                         else -> 0x01
                     }
-                    val uiPrefs = context.getSharedPreferences("coloros_ui_prefs", android.content.Context.MODE_PRIVATE)
-                    val key = "cycle_mask_${device.macAddress.value.uppercase()}"
-                    val liveRaw = device.state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]
-                        ?.firstOrNull()?.toInt()?.and(0xFF) ?: 0
-                    val currentMask = if (liveRaw != 0 && Integer.bitCount(liveRaw and 0x0F) >= 2) {
-                        liveRaw
-                    } else {
-                        uiPrefs.getInt(key, 0x0E)
-                    }
+                    val currentMask = device.listeningCycle()
                     val desired = if (value == 1) {
                         currentMask or bit
                     } else {
                         val cleared = currentMask and bit.inv()
                         if (Integer.bitCount(cleared and 0x0F) >= 2) cleared else currentMask
                     }
-                    uiPrefs.edit().putInt(key, desired).apply()
+
                     device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE_CONFIGS, desired)
                     colorOsForceSyncFlow.value = System.nanoTime()
                     Log.i(TAG, "ColorOS cycleMask updated ($kind=$value): 0x${currentMask.toString(16)} -> 0x${desired.toString(16)}")
@@ -1394,10 +1435,10 @@ internal fun registerColorOsControlReceiver(
                     )
                 }
                 "high_quality_two_way" -> {
-                    val on = value == 1
-                    val p = me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
-                    p.putBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_ENABLED, on)
-                    p.putBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_SPOOF_CALL_MODE, on)
+                    if (value !in 0..1) return
+                    if (!me.kavishdevar.librepods.utils.XposedState.setCentralTwoWay(value == 1)) {
+                        Log.w(TAG, "Central VoIP preference update failed")
+                    }
                     colorOsForceSyncFlow.value = System.nanoTime()
                 }
                 "findmy_auto_sync" -> {
@@ -1479,50 +1520,9 @@ internal fun registerColorOsControlReceiver(
                 }
                 "findmy_sync_now" -> {
                     kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        var statusMsg = ""
-                        runCatching {
-                            val keys = me.kavishdevar.librepods.debug.FindMyKeyVault(context)
-                            val account = me.kavishdevar.librepods.debug.FindMyKeyVault.forAccount(context)
-                            val locs = me.kavishdevar.librepods.debug.FindMyKeyVault.forLocation(context)
-                            val importer = me.kavishdevar.librepods.debug.PythonFindMyCloudImporter(context)
-                            me.kavishdevar.librepods.findmy.FindMyPython.ensureStarted(context)
-                            var newest = ""
-                            var reports = 0
-                            var lastLine = ""
-                            me.kavishdevar.librepods.debug.CaseLocationFetcher(
-                                context,
-                                keys,
-                                account,
-                                locs,
-                                me.kavishdevar.librepods.findmy.FindMyPython.anisette(),
-                                refreshToken = {
-                                    val body = importer.refreshTokens()
-                                    val json = runCatching { JSONObject(body) }.getOrNull()
-                                    if (json?.optBoolean("ok") == true && json.optBoolean("hasToken")) {
-                                        account.save(body)
-                                        body
-                                    } else null
-                                }
-                            ).run(24) { line ->
-                                lastLine = line
-                                if (line.startsWith("neuester:")) newest = line.removePrefix("neuester:").trim()
-                                if (line.contains("Report(s)")) {
-                                    reports = Regex("""(\d+) Report\(s\)""")
-                                        .find(line)?.groupValues?.get(1)?.toIntOrNull() ?: reports
-                                }
-                            }
-                            statusMsg = when {
-                                newest.isNotEmpty() -> newest
-                                reports > 0 -> "$reports Report(s)"
-                                else -> lastLine.ifBlank { "No new sighting" }
-                            }
-                            me.kavishdevar.librepods.debug.FindMyAutoRefresh.recordRun(context, statusMsg)
-                            Log.i(TAG, "Find My sync finished: $statusMsg")
-                        }.onFailure { err ->
-                            statusMsg = "Error: ${err.message ?: err.javaClass.simpleName}"
-                            me.kavishdevar.librepods.debug.FindMyAutoRefresh.recordRun(context, statusMsg)
-                            Log.w(TAG, "Find My sync failed", err)
-                        }
+                        val result = me.kavishdevar.librepods.debug.FindMyAutoRefresh.refresh(context)
+                        val statusMsg = me.kavishdevar.librepods.debug.FindMyAutoRefresh.describe(context, result)
+                        Log.i(TAG, "Find My sync finished: $result")
                         colorOsForceSyncFlow.value = System.nanoTime()
                         runCatching {
                             context.sendBroadcast(
@@ -1655,27 +1655,18 @@ internal fun registerColorOsControlReceiver(
                         transparencySettings = updated
                     )
                 }
-                "media" -> {
+                "media", "phone" -> {
                     val enabled = value == 1
-                    me.kavishdevar.librepods.services.PrivilegedServiceHolder.setConnectionPolicy(
-                        context,
-                        device.macAddress.value,
-                        android.bluetooth.BluetoothProfile.A2DP,
-                        if (enabled) 100 else 0
-                    )
-                    if (enabled) device.connectA2dp() else device.disconnectAudio()
-                    Log.i(TAG, "ColorOS Media Audio (A2DP) set to $enabled")
-                }
-                "phone" -> {
-                    val enabled = value == 1
-                    device.setHfpEnabled(enabled)
-                    me.kavishdevar.librepods.services.PrivilegedServiceHolder.setConnectionPolicy(
-                        context,
-                        device.macAddress.value,
-                        android.bluetooth.BluetoothProfile.HEADSET,
-                        if (enabled) 100 else 0
-                    )
-                    Log.i(TAG, "ColorOS Phone calls (HFP) set to $enabled")
+                    val profile = if (kind == "media") android.bluetooth.BluetoothProfile.A2DP
+                        else android.bluetooth.BluetoothProfile.HEADSET
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val applied = me.kavishdevar.librepods.services.PrivilegedServiceHolder.setConnectionPolicy(
+                            context, device.macAddress.value, profile, if (enabled) 100 else 0
+                        )
+                        if (!applied) Log.w(TAG, "Profile $profile policy not confirmed")
+                        if (kind == "phone") device.setHfpEnabled(enabled)
+                        else if (enabled) device.connectA2dp() else device.disconnectAudio()
+                    }
                 }
                 "volsync" -> {
                     val enabled = value == 1
@@ -1712,7 +1703,8 @@ internal fun registerColorOsControlReceiver(
     context.registerReceiver(
         receiver,
         android.content.IntentFilter(ACTION_COLOROS_CONTROL),
-        android.content.Context.RECEIVER_EXPORTED
+        if (android.os.Build.VERSION.SDK_INT >= 34) android.content.Context.RECEIVER_EXPORTED
+        else android.content.Context.RECEIVER_NOT_EXPORTED
     )
     return receiver
 }

@@ -18,6 +18,8 @@
 
 package me.kavishdevar.librepods.debug
 
+import me.kavishdevar.librepods.core.bluetooth.ble.startBudgetedScan
+
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
@@ -161,7 +163,7 @@ class FindMyKeyTester(private val context: Context) {
         }, SCAN_DURATION_MS)
 
         try {
-            scanner.startScan(null, settings, scanCallback)
+            scanner.startBudgetedScan(null, settings, scanCallback)
         } catch (t: Throwable) {
             scanning = false
             log("FEHLER beim startScan: ${t.message}")

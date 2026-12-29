@@ -30,6 +30,8 @@ import me.kavishdevar.librepods.debug.FindMyAutoRefresh
 import me.kavishdevar.librepods.debug.FindMyKeyVault
 import me.kavishdevar.librepods.debug.PythonFindMyCloudImporter
 import me.kavishdevar.librepods.xposed.coloros.notifyColorOsFindMyAccountChanged
+import me.kavishdevar.librepods.utils.OwnerConfigStore
+import me.kavishdevar.librepods.utils.XposedState
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -216,7 +218,15 @@ object FindMyAccountManager {
      */
     fun notifyKeysRecovered(context: Context) {
         val appCtx = context.applicationContext
+        FindMyAutoRefresh.clearLastResult(appCtx)
         FindMyBeaconMatcher.invalidateCache()
+        // Account keys are portable. The Bluetooth bridge flag is device-local,
+        // so provision it again after every successful iCloud key import.
+        runCatching {
+            if (OwnerConfigStore.isRootAvailable() && OwnerConfigStore.ensureStage2Enabled()) {
+                XposedState.setVendorIdHook(true)
+            }
+        }
         runCatching {
             val app = appCtx as? LibrePodsApplication ?: LibrePodsApplication.instance
             app?.leftBehindMonitor?.refreshKeyStatus()

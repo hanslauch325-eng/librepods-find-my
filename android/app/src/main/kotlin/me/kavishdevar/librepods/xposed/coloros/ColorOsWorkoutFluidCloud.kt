@@ -688,7 +688,7 @@ internal class ColorOsWorkoutFluidCloud(private val host: ColorOsHost) {
     private fun sendControl(kind: String, value: Int) {
         val app = systemUiApp() ?: return
         runCatching {
-            app.sendBroadcast(
+            app.sendColorOsControl(
                 Intent(ACTION_COLOROS_CONTROL)
                     .setPackage("me.kavishdevar.librepods")
                     .putExtra("kind", kind)

@@ -165,14 +165,14 @@ internal object ColorOsNativeSubpages {
         onRecordingLongPress = null
         // Stop head tracking & nearby BLE scan streams if active
         runCatching {
-            ctx.sendBroadcast(
+            ctx.sendColorOsControl(
                 android.content.Intent(ACTION_COLOROS_CONTROL)
                     .setPackage("me.kavishdevar.librepods")
                     .putExtra("mac", mac)
                     .putExtra("kind", "head_tracking")
                     .putExtra("value", 0)
             )
-            ctx.sendBroadcast(
+            ctx.sendColorOsControl(
                 android.content.Intent(ACTION_COLOROS_CONTROL)
                     .setPackage("me.kavishdevar.librepods")
                     .putExtra("mac", mac)
@@ -3222,7 +3222,7 @@ internal object ColorOsNativeSubpages {
                         if (zoneId != null) intent.putExtra("zone_id", zoneId)
                         if (name != null) intent.putExtra("name", name)
                         if (wifi != null) intent.putExtra("wifi", wifi)
-                        ctx.sendBroadcast(intent)
+                        ctx.sendColorOsControl(intent)
                     }
                 }
 

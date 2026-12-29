@@ -299,10 +299,6 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
                 "com.heytap.mydevices.plugin.airpods.ui.AirPodsDialogFragment\$AirPodsDialogContentFragment"
             )
             val titleField = contentCls.getDeclaredField("m").apply { isAccessible = true }
-            val videoField = runCatching { contentCls.getDeclaredField("A").apply { isAccessible = true } }.getOrNull()
-            val staticImageFields = listOf("B", "F", "e", "f", "g", "h").mapNotNull { name ->
-                runCatching { contentCls.getDeclaredField(name).apply { isAccessible = true } }.getOrNull()
-            }
             val getVm = contentCls.getDeclaredMethod("getViewModel").apply { isAccessible = true }
             val getCtx = contentCls.getMethod("getContext")
             for (methodName in listOf("Q", "N")) {
@@ -324,11 +320,6 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
                         if (tv != null && !name.isNullOrBlank()) {
                             tv.text = name
                         }
-                        if (ctx != null && videoField != null) {
-                            val origVideo = videoField.get(frag) as? android.view.View
-                            val staticViews = staticImageFields.mapNotNull { it.get(frag) as? android.view.View }
-                            attachLibrePodsRotationVideo(ctx, origVideo, staticViews)
-                        }
                     }
                     res
                 }
@@ -345,150 +336,9 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
         }.onFailure { Log.d(TAG, "AirPodsDialogContentFragment hooks unavailable", it) }
     }
 
-    private fun attachLibrePodsRotationVideo(
-        context: Context,
-        origVideoView: android.view.View?,
-        staticImageViews: List<android.view.View>
-    ) {
-        val anchor = origVideoView ?: staticImageViews.firstOrNull() ?: return
-        // Walk up to the dialog content root so we can position TextureView by exact window coords.
-        var root: android.view.ViewGroup = (anchor.parent as? android.view.ViewGroup) ?: return
-        while (root.parent is android.view.ViewGroup && root.id != android.R.id.content) {
-            val p = root.parent as android.view.ViewGroup
-            if (p.javaClass.name.contains("ScrollView", ignoreCase = true)) break
-            root = p
-            if (root.javaClass.name.contains("FrameLayout") || root.javaClass.name.contains("ConstraintLayout")) {
-                break
-            }
-        }
-        if (root.findViewWithTag<android.view.View>("librepods_prox_video") != null) return
-
-        val cacheFile = java.io.File(context.cacheDir, "librepods_coloros_popup_v3.mp4")
-        runCatching {
-            java.util.zip.ZipFile(host.module.moduleApplicationInfo.sourceDir).use { apk ->
-                val entry = apk.getEntry("res/raw/coloros_airpods_popup_loop.mp4")
-                    ?: apk.entries().asSequence().firstOrNull { it.name.endsWith("coloros_airpods_popup_loop.mp4") }
-                    ?: apk.getEntry("res/raw/airpods_pro_2_prox_loop.mp4")
-                    ?: return
-                if (!cacheFile.exists() || cacheFile.length() == 0L || (entry.size > 0L && cacheFile.length() != entry.size)) {
-                    apk.getInputStream(entry).use { input ->
-                        cacheFile.outputStream().use { output -> input.copyTo(output) }
-                    }
-                }
-            }
-        }.onFailure {
-            Log.w(TAG, "Could not extract ColorOS popup video", it)
-            return
-        }
-        if (!cacheFile.exists() || cacheFile.length() == 0L) return
-
-        val density = context.resources.displayMetrics.density
-        val targetHeightPx = (176f * density).toInt()
-        val targetWidthPx = (312f * density).toInt()
-
-        val textureView = android.view.TextureView(context).apply {
-            tag = "librepods_prox_video"
-            isOpaque = false
-            alpha = 0f
-            layoutParams = android.view.ViewGroup.LayoutParams(targetWidthPx, targetHeightPx)
-            surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
-                private var player: android.media.MediaPlayer? = null
-
-                override fun onSurfaceTextureAvailable(
-                    st: android.graphics.SurfaceTexture,
-                    width: Int,
-                    height: Int
-                ) {
-                    runCatching {
-                        val surface = android.view.Surface(st)
-                        player = android.media.MediaPlayer().apply {
-                            setDataSource(cacheFile.absolutePath)
-                            setSurface(surface)
-                            isLooping = true
-                            setOnPreparedListener { mp ->
-                                val vw = mp.videoWidth.toFloat()
-                                val vh = mp.videoHeight.toFloat()
-                                if (vw > 0f && vh > 0f && width > 0 && height > 0) {
-                                    val viewRatio = width.toFloat() / height.toFloat()
-                                    val videoRatio = vw / vh
-                                    val matrix = android.graphics.Matrix()
-                                    val scaleX = if (videoRatio > viewRatio) 1f else videoRatio / viewRatio
-                                    val scaleY = if (videoRatio > viewRatio) viewRatio / videoRatio else 1f
-                                    matrix.setScale(scaleX, scaleY, width / 2f, height / 2f)
-                                    setTransform(matrix)
-                                }
-                                mp.setVolume(0f, 0f)
-                                mp.start()
-                                alpha = 1f
-                                origVideoView?.visibility = android.view.View.INVISIBLE
-                                staticImageViews.forEach { it.visibility = android.view.View.INVISIBLE }
-                            }
-                            prepareAsync()
-                        }
-                    }.onFailure { Log.w(TAG, "Rotation video playback failed", it) }
-                }
-
-                override fun onSurfaceTextureSizeChanged(
-                    st: android.graphics.SurfaceTexture,
-                    w: Int,
-                    h: Int
-                ) = Unit
-
-                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
-                    runCatching { player?.release() }
-                    player = null
-                    return true
-                }
-
-                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {
-                    val mp = player ?: return
-                    if (mp.isPlaying && mp.duration > 0 && mp.currentPosition >= mp.duration - 60) {
-                        mp.seekTo(0)
-                    }
-                }
-            }
-        }
-
-        // Position directly over the union bounding box of the static buds/case ImageViews.
-        fun alignOverStaticArtwork() {
-            val rootLoc = IntArray(2)
-            root.getLocationInWindow(rootLoc)
-            var minL = Int.MAX_VALUE
-            var minT = Int.MAX_VALUE
-            var maxR = Int.MIN_VALUE
-            var maxB = Int.MIN_VALUE
-            val loc = IntArray(2)
-            for (v in staticImageViews) {
-                if (v.width > 0 && v.height > 0) {
-                    v.getLocationInWindow(loc)
-                    val l = loc[0] - rootLoc[0]
-                    val t = loc[1] - rootLoc[1]
-                    if (l < minL) minL = l
-                    if (t < minT) minT = t
-                    if (l + v.width > maxR) maxR = l + v.width
-                    if (t + v.height > maxB) maxB = t + v.height
-                }
-            }
-            if (maxR > minL && maxB > minT) {
-                val centerX = (minL + maxR) / 2f
-                val centerY = (minT + maxB) / 2f
-                textureView.x = centerX - targetWidthPx / 2f
-                textureView.y = centerY - targetHeightPx / 2f
-            } else if (root.width > 0) {
-                textureView.x = (root.width - targetWidthPx) / 2f
-                textureView.y = 28f * density
-            }
-        }
-
-        root.addView(textureView)
-        root.post { alignOverStaticArtwork() }
-        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> alignOverStaticArtwork() }
-        Log.i(TAG, "Attached LibrePods 3D rotation video aligned over static artwork")
-    }
-
     private fun broadcastControl(context: Context, mac: String, kind: String, value: Int) {
         runCatching {
-            context.sendBroadcast(
+            context.sendColorOsControl(
                 Intent(ACTION_COLOROS_CONTROL)
                     .setPackage("me.kavishdevar.librepods")
                     .putExtra("mac", mac)

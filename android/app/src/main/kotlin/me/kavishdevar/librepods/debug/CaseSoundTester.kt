@@ -18,6 +18,8 @@
 
 package me.kavishdevar.librepods.debug
 
+import me.kavishdevar.librepods.core.bluetooth.ble.startBudgetedScan
+
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -143,7 +145,7 @@ class CaseSoundTester(private val context: Context) {
         }, SCAN_DURATION_MS)
 
         try {
-            scanner.startScan(filters, settings, scanCallback)
+            scanner.startBudgetedScan(filters, settings, scanCallback)
         } catch (t: Throwable) {
             scanning = false
             log("FEHLER beim startScan: ${t.message}")

@@ -39,6 +39,11 @@ import kotlin.time.Duration.Companion.seconds
 
 private const val TAG = "AppleDevice"
 
+internal fun normalizedListeningCycle(mask: Int, allowOff: Boolean): Int {
+    val allowed = mask and (if (allowOff) 0x0F else 0x0E)
+    return if (Integer.bitCount(allowed) >= 2) allowed else 0x0E
+}
+
 @SuppressLint("MissingPermission")
 class AppleDevice(
     override val context: Context,
@@ -70,6 +75,22 @@ class AppleDevice(
     private val _connectionNumber = MutableStateFlow(0)
     override val connectionNumber = _connectionNumber.asStateFlow()
 
+    private val lastBudSignal = MutableStateFlow(0L)
+    val budSignalElapsedMs = lastBudSignal.asStateFlow()
+
+    fun reportBudSignal(observed: Long) {
+        lastBudSignal.update { maxOf(it, observed) }
+    }
+
+    private val earKey get() = "desired_ear_detection_${macAddress.value.uppercase()}"
+    private val routingKey get() = "desired_smart_routing_${macAddress.value.uppercase()}"
+
+    fun restoreAutomaticControls() {
+        if (cyclePrefs.contains(earKey)) setControlCommand(ControlCommandIdentifier.EAR_DETECTION_CONFIG, cyclePrefs.getBoolean(earKey, true))
+        if (cyclePrefs.contains(routingKey)) setControlCommand(ControlCommandIdentifier.SMART_ROUTING_MODE, cyclePrefs.getBoolean(routingKey, true))
+    }
+
+    @Synchronized
     fun loadInitialState(state: AppleState, settings: AppleSettings, metadata: AppleMetadata) {
         // Loud Sound Reduction und Transparency liegen auf der ATT-Ebene und tauchen im
         // `AppleCache` nicht auf. Der zuletzt vom Nutzer gesetzte Wunschzustand kommt
@@ -78,11 +99,20 @@ class AppleDevice(
             Base64.decode(settings.transparencyCustomization, Base64.NO_WRAP)
         }.getOrNull()?.takeIf { it.isNotEmpty() } ?: state.transparencyData
 
-        _state.value = state.copy(
-            loudSoundReductionEnabled = settings.loudSoundReductionEnabled,
-            transparencyData = restoredTransparency
+        // BLE and AACP can deliver live state while the repository is loading.
+        _state.update { live ->
+            live.copy(
+                capabilities = live.capabilities.ifEmpty { state.capabilities },
+                magicKeys = state.magicKeys + live.magicKeys,
+                controlStates = state.controlStates + live.controlStates,
+                loudSoundReductionEnabled = settings.loudSoundReductionEnabled,
+                transparencyData = restoredTransparency
+            )
+        }
+        _settings.value = settings.copy(
+            earDetectionEnabled = cyclePrefs.getBoolean(earKey, settings.earDetectionEnabled),
+            alwaysConnectWhenAccessoryDisconnected = cyclePrefs.getBoolean(routingKey, settings.alwaysConnectWhenAccessoryDisconnected)
         )
-        _settings.value = settings
         _metadata.value = metadata
     }
 
@@ -97,10 +127,8 @@ class AppleDevice(
         }
     }
 
-    // should use applestate.state which gives the actual state from proximity instead of creating our own ConnectionSTate.AVAILABLE... well
-    internal fun updateConnectionState(
-        connectionState: ConnectionState
-    ) = _connectionState.update { connectionState }
+    internal fun changeAvailability(expected: ConnectionState, next: ConnectionState) =
+        _connectionState.compareAndSet(expected, next)
 
     internal inline fun updateState(
         transform: (AppleState) -> AppleState
@@ -114,10 +142,19 @@ class AppleDevice(
         _metadata.update(transform)
     }
 
-    fun updateSettings(
-        transform: (AppleSettings) -> AppleSettings
-    ) {
+    @Synchronized
+    fun updateSettings(transform: (AppleSettings) -> AppleSettings) {
+        val before = _settings.value
         _settings.update(transform)
+        val after = _settings.value
+        if (before.earDetectionEnabled != after.earDetectionEnabled ||
+            before.alwaysConnectWhenAccessoryDisconnected != after.alwaysConnectWhenAccessoryDisconnected) {
+            cyclePrefs.edit().apply {
+                if (before.earDetectionEnabled != after.earDetectionEnabled) putBoolean(earKey, after.earDetectionEnabled)
+                if (before.alwaysConnectWhenAccessoryDisconnected != after.alwaysConnectWhenAccessoryDisconnected)
+                    putBoolean(routingKey, after.alwaysConnectWhenAccessoryDisconnected)
+            }.apply()
+        }
     }
 
     internal suspend fun emitEvent(event: AppleEvent) {
@@ -149,13 +186,24 @@ class AppleDevice(
         }
     }
 
-    override fun connect(): Boolean {
-        _connectionState.update {
-            ConnectionState.CONNECTING
-        }
+    override fun connect(): Boolean = connectInternal(onlyIfAvailable = false)
+
+    fun connectIfAvailable(): Boolean = connectInternal(onlyIfAvailable = true)
+
+    private fun connectInternal(onlyIfAvailable: Boolean): Boolean {
+        val current = _connectionState.value
+        if (current == ConnectionState.CONNECTED) return true
+        if (onlyIfAvailable && current != ConnectionState.AVAILABLE) return false
+        if (current != ConnectionState.DISCONNECTED && current != ConnectionState.AVAILABLE) return false
+        if (!_connectionState.compareAndSet(current, ConnectionState.CONNECTING)) return false
 
         att.resetForReconnect()
-        val success = aacp.connect() // && att.connect()
+        val success = try {
+            aacp.connect()
+        } catch (e: Exception) {
+            Log.e(TAG, "AACP connection failed", e)
+            false
+        }
 
         // Bewusst **keine** ATT-Reads mehr beim Verbinden.
         //
@@ -193,9 +241,11 @@ class AppleDevice(
             }
         }
 
-        _connectionState.update {
-            if (success) ConnectionState.CONNECTED else ConnectionState.DISCONNECTED
-        }
+        if (!_connectionState.compareAndSet(
+                ConnectionState.CONNECTING,
+                if (success) ConnectionState.CONNECTED else ConnectionState.DISCONNECTED
+            )
+        ) return false
         _connectionNumber.update {
             it + 1
         }
@@ -203,12 +253,21 @@ class AppleDevice(
         return success
     }
 
-    override fun disconnect() {
-        _state.update {
-            it.copy(
-                lastDisconnected = System.currentTimeMillis()
-            )
-        }
+    override fun disconnect() = disconnectInternal(requestPlatformDisconnect = true)
+
+    // The classic link has already gone away. A second platform disconnect can
+    // tear down a reconnect which started while the broadcast was queued.
+    fun onClassicLinkLost() = disconnectInternal(requestPlatformDisconnect = false)
+
+    @Volatile private var unexpectedLossAt = -1L
+
+    fun reconnectDelayMs(disconnectedAt: Long) =
+        if (disconnectedAt == unexpectedLossAt) 1_500L else 5_000L
+
+    private fun disconnectInternal(requestPlatformDisconnect: Boolean) {
+        val now = System.currentTimeMillis()
+        unexpectedLossAt = if (!requestPlatformDisconnect && _connectionState.value == ConnectionState.CONNECTED) now else -1L
+        _state.update { it.copy(lastDisconnected = now) }
         _connectionState.update {
             ConnectionState.DISCONNECTING
         }
@@ -216,7 +275,7 @@ class AppleDevice(
         aacp.disconnect()
 //        att.disconnect()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+        if (requestPlatformDisconnect && Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
             try {
                 bluetoothDevice.disconnect()
             } catch (e: Exception) {
@@ -231,8 +290,43 @@ class AppleDevice(
 
     fun setControlCommand(identifier: ControlCommandIdentifier, value: ByteArray): Boolean = aacp.sendControlCommand(identifier.value, value)
     fun setControlCommand(identifier: ControlCommandIdentifier, value: Byte): Boolean = aacp.sendControlCommand(identifier.value, value)
-    fun setControlCommand(identifier: ControlCommandIdentifier, value: Int): Boolean = aacp.sendControlCommand(identifier.value, value)
-    fun setControlCommand(identifier: ControlCommandIdentifier, value: Boolean): Boolean = aacp.sendControlCommand(identifier.value, value)
+    private val cyclePrefs by lazy { context.getSharedPreferences("coloros_ui_prefs", Context.MODE_PRIVATE) }
+    private val cycleKey get() = "cycle_mask_${macAddress.value.uppercase()}"
+    private val offKey get() = "requested_off_${macAddress.value.uppercase()}"
+
+    fun allowsOff(): Boolean = cyclePrefs.getBoolean(offKey,
+        state.value.controlStates[ControlCommandIdentifier.ALLOW_OFF_OPTION]?.firstOrNull()?.toInt() == 1)
+
+    fun listeningCycle(): Int {
+        val raw = state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]?.firstOrNull()?.toInt() ?: 0
+        return normalizedListeningCycle(cyclePrefs.getInt(cycleKey, raw), allowsOff())
+    }
+
+    fun restoreListeningCycle() {
+        if (cyclePrefs.contains(offKey)) aacp.sendControlCommand(ControlCommandIdentifier.ALLOW_OFF_OPTION.value, allowsOff())
+        if (cyclePrefs.contains(cycleKey)) aacp.sendControlCommand(ControlCommandIdentifier.LISTENING_MODE_CONFIGS.value, listeningCycle())
+    }
+
+    fun setControlCommand(identifier: ControlCommandIdentifier, value: Int): Boolean {
+        if (identifier != ControlCommandIdentifier.LISTENING_MODE_CONFIGS) return aacp.sendControlCommand(identifier.value, value)
+        val mask = value and (if (allowsOff()) 15 else 14)
+        if (Integer.bitCount(mask) < 2) return false
+        cyclePrefs.edit().putInt(cycleKey, mask).apply()
+        return aacp.sendControlCommand(identifier.value, mask)
+    }
+
+    fun setControlCommand(identifier: ControlCommandIdentifier, value: Boolean): Boolean {
+        if (identifier != ControlCommandIdentifier.ALLOW_OFF_OPTION) return aacp.sendControlCommand(identifier.value, value)
+        val previous = listeningCycle()
+        cyclePrefs.edit().putBoolean(offKey, value).apply()
+        val sent = aacp.sendControlCommand(identifier.value, value)
+        if (!value && previous and 1 != 0) {
+            val remaining = previous and 14
+            return setControlCommand(ControlCommandIdentifier.LISTENING_MODE_CONFIGS,
+                if (Integer.bitCount(remaining) >= 2) remaining else 14) && sent
+        }
+        return sent
+    }
 
     suspend fun writeATTCharacteristic(handle: ATTHandle, value: ByteArray): Boolean {
         // Wunschzustand **vor** dem ATT-Schreibvorgang übernehmen und merken.
@@ -315,8 +409,17 @@ class AppleDevice(
      * media playback stuck at reduced quality even after the call/virtual mic session ended.
      */
     fun releaseMicrophoneStream(reconnectMedia: Boolean = true) {
-        aacp.endMicrophoneStream()
-        if (!reconnectMedia) return
+        val stopSent = aacp.endMicrophoneStream(verifyStop = !reconnectMedia)
+        if (!reconnectMedia) {
+            Log.i("LibrePodsVoipRoute", "Post-call stereo: mic stop sent=$stopSent primary=${state.value.primaryComponent}")
+            CoroutineScope(Dispatchers.IO).launch {
+                delay(3_000L)
+                if (connectionState.value == ConnectionState.CONNECTED) {
+                    Log.i("LibrePodsVoipRoute", "Post-call stereo: primary after 3s=${state.value.primaryComponent}")
+                }
+            }
+            return
+        }
         CoroutineScope(Dispatchers.IO).launch {
             delay(200.milliseconds)
             logA2dpState("200ms after mic stream stop, before forced A2DP reconnect")
@@ -354,8 +457,7 @@ class AppleDevice(
     }
 
     fun toggleListeningMode(modeBit: Int) {
-        val raw = state.value.controlStates[ControlCommandIdentifier.LISTENING_MODE_CONFIGS]?.get(0)?.toInt()?.and(0xFF) ?: 0
-        val currentByte = if (raw != 0) raw else 0x0E
+        val currentByte = listeningCycle()
         val newValue = if ((currentByte and modeBit) != 0) {
             val temp = currentByte and modeBit.inv()
             if (countEnabledModes(temp) >= 2) temp else currentByte

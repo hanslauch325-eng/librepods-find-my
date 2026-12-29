@@ -74,7 +74,13 @@ class SpatialHeadTrackingController(
         if (key == MIRROR_EAR_RIGHT_PREF_KEY) ShizukuHeadTracker.mirrorEarRight = p.getBoolean(MIRROR_EAR_RIGHT_PREF_KEY, false)
         if (key == LEGACY_FRAME_PREF_KEY) ShizukuHeadTracker.legacyFrame = p.getBoolean(LEGACY_FRAME_PREF_KEY, HeadFrame.LEGACY_FRAME_DEFAULT)
     }
-    private val binderReceived = Shizuku.OnBinderReceivedListener { shizukuReady.value = true }
+    private fun refreshShizukuPermission() {
+        shizukuReady.value = runCatching {
+            Shizuku.pingBinder() && Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
+    private val binderReceived = Shizuku.OnBinderReceivedListener { refreshShizukuPermission() }
+    private val permissionResult = Shizuku.OnRequestPermissionResultListener { _, _ -> refreshShizukuPermission() }
     private val binderDead = Shizuku.OnBinderDeadListener { shizukuReady.value = false }
 
     fun setInCall(value: Boolean) {
@@ -87,6 +93,7 @@ class SpatialHeadTrackingController(
         ShizukuHeadTracker.legacyFrame = prefs.getBoolean(LEGACY_FRAME_PREF_KEY, HeadFrame.LEGACY_FRAME_DEFAULT)
         ShizukuHeadTracker.mirrorEarLeft = prefs.getBoolean(MIRROR_EAR_LEFT_PREF_KEY, false)
         ShizukuHeadTracker.mirrorEarRight = prefs.getBoolean(MIRROR_EAR_RIGHT_PREF_KEY, false)
+        Shizuku.addRequestPermissionResultListener(permissionResult, android.os.Handler(android.os.Looper.getMainLooper()))
         Shizuku.addBinderReceivedListenerSticky(binderReceived)
         Shizuku.addBinderDeadListener(binderDead)
 
@@ -106,7 +113,9 @@ class SpatialHeadTrackingController(
         stopped = true
         job?.cancel()
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+        Shizuku.removeRequestPermissionResultListener(permissionResult)
         Shizuku.removeBinderReceivedListener(binderReceived)
+        shizukuReady.value = false
         Shizuku.removeBinderDeadListener(binderDead)
         // startBridge() may be mid-bind (blocking up to 5 s); don't stall the caller.
         Thread({ synchronized(lock) { stopBridgeLocked() } }, "headtracking-stop").start()
@@ -170,14 +179,17 @@ class SpatialHeadTrackingController(
     // and retry while the AirPods have not started reporting yet (in case,
     // out of ear, unsupported firmware: hence the give-up limit).
     private suspend fun keepStreaming(device: AppleDevice) {
-        var attempts = 0
         combine(
             device.state.map { it.headTrackingState == BuddyState.ACTIVE }.distinctUntilChanged(),
-            inCall
-        ) { streaming, call -> streaming to call }
-            .collectLatest { (streaming, call) ->
+            inCall,
+            device.state.map { state ->
+                state.componentState.any { it.status == me.kavishdevar.librepods.core.devices.ComponentStatus.IN_EAR }
+            }.distinctUntilChanged()
+        ) { streaming, call, wearing -> Triple(streaming, call, wearing) }
+            .collectLatest { (streaming, call, _) ->
+                var attempts = 0
                 if (streaming || call) {
-                    attempts = 0
+
                     return@collectLatest
                 }
                 // Someone else just asked for the stream; give it time to arrive first.

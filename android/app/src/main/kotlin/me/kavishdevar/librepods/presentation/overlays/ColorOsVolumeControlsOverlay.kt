@@ -327,25 +327,25 @@ private fun NoiseControlVolumeButton(
     showTick: Int
 ) {
     val state by device.state.collectAsState()
-    val context = androidx.compose.ui.platform.LocalContext.current
+
     val isDe = remember { Locale.getDefault().language.equals("de", ignoreCase = true) }
 
     val actualMode = state.controlStates[ControlCommandIdentifier.LISTENING_MODE]
         ?.firstOrNull()?.toInt()?.and(0xFF) ?: 2
-    val allowOff = state.controlStates[ControlCommandIdentifier.ALLOW_OFF_OPTION]
-        ?.firstOrNull()?.toInt() == 1
+    val allowOff = device.allowsOff()
 
     var optimisticMode by remember { mutableIntStateOf(-1) }
     var optimisticAt by remember { mutableLongStateOf(0L) }
-    val displayMode = if (optimisticMode in 1..4 && System.currentTimeMillis() - optimisticAt < 2_500L) {
+    val candidateMode = if (optimisticMode in 1..4 && System.currentTimeMillis() - optimisticAt < 2_500L) {
         optimisticMode
     } else {
         actualMode
     }
-
+    val displayMode = if (candidateMode == 1 && !allowOff) 0 else candidateMode
     val isActive = displayMode != 1
     val title = if (isDe) "Geräuschkontr." else "Noise control"
     val subtitle = when (displayMode) {
+        0 -> "—"
         1 -> if (isDe) "Aus" else "Off"
         4 -> if (isDe) "Adaptiv" else "Adaptive"
         3 -> if (isDe) "Transparenz" else "Transparency"
@@ -358,9 +358,7 @@ private fun NoiseControlVolumeButton(
         title = title,
         subtitle = subtitle,
         onClick = {
-            val prefs = context.applicationContext.getSharedPreferences("coloros_ui_prefs", Context.MODE_PRIVATE)
-            val rawMask = prefs.getInt("cycle_mask_${device.macAddress.value.uppercase()}", 0x0E)
-            val mask = if (Integer.bitCount(rawMask and 0x0F) >= 2) rawMask else 0x0E
+            val mask = device.listeningCycle()
             val cycleOrder = buildList {
                 if ((mask and 0x02) != 0) add(2) // ANC
                 if ((mask and 0x08) != 0) add(4) // Adaptive

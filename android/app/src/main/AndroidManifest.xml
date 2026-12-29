@@ -206,9 +206,8 @@
         <service
             android:name=".services.LibrePodsService"
             android:enabled="true"
-            android:exported="true"
-            android:foregroundServiceType="connectedDevice"
-            android:permission="android.permission.BLUETOOTH_CONNECT" />
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
         <service
             android:name=".services.AirPodsQSService"
             android:exported="true"
@@ -294,6 +293,15 @@
             android:permission="android.permission.BLUETOOTH_PRIVILEGED" />
     </application>
     <queries>
+        <package android:name="com.android.systemui" />
+        <package android:name="com.android.bluetooth" />
+        <package android:name="com.android.settings" />
+        <package android:name="com.oplus.wirelesssettings" />
+        <package android:name="com.oplus.melody" />
+        <package android:name="com.heytap.accessory" />
+        <intent>
+            <action android:name="oplus.intent.action.settings.SPATIAL_AUDIO_MAIN" />
+        </intent>
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.heytap.mydevices" />

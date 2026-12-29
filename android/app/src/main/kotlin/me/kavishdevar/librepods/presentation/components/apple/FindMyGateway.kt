@@ -18,6 +18,7 @@
 
 package me.kavishdevar.librepods.presentation.components.apple
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,9 @@ fun FindMyGateway(
     onClose: () -> Unit,
     initialFocus: FindMyFocusTarget? = null
 ) {
+    // Sub-screens register their own handler, which takes precedence over this one.
+    BackHandler(onBack = onClose)
+
     val context = LocalContext.current
     val keys = remember(context) { FindMyKeyVault(context) }
 

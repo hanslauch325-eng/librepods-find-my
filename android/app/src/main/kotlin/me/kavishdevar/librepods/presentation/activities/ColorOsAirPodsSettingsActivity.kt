@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -114,16 +115,12 @@ import java.util.Locale
  * (`io.github.suqi8.coui.kmp`) for ROMs where MyDevices does not ship the CN AirPods plugin.
  */
 class ColorOsAirPodsSettingsActivity : ComponentActivity() {
-    companion object {
-        const val EXTRA_FROM_A11Y_REDIRECT = "from_a11y_redirect"
-    }
-
-    private var fromA11yRedirect: Boolean = false
+    private var redirectMac: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        fromA11yRedirect = intent.getBooleanExtra(EXTRA_FROM_A11Y_REDIRECT, false)
+        redirectMac = me.kavishdevar.librepods.services.LibrePodsAccessibilityService.consumeRedirect(intent)
 
         val requestedMac = intent.getStringExtra("address")?.uppercase()
         val initialSubpage = intent.getStringExtra("subpage")?.takeIf { it.isNotBlank() }
@@ -134,7 +131,7 @@ class ColorOsAirPodsSettingsActivity : ComponentActivity() {
                     requestedMac = requestedMac,
                     initialSubpage = initialSubpage,
                     onBack = { finish() },
-                    onOpenSpatialAudio = { openColorOsSpatialAudio() }
+                    onOpenSpatialAudio = ::openColorOsSpatialAudio
                 )
             }
         }
@@ -143,41 +140,38 @@ class ColorOsAirPodsSettingsActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        fromA11yRedirect = intent.getBooleanExtra(EXTRA_FROM_A11Y_REDIRECT, false)
+        redirectMac = me.kavishdevar.librepods.services.LibrePodsAccessibilityService.consumeRedirect(intent)
     }
 
     override fun finish() {
-        if (fromA11yRedirect) {
-            fromA11yRedirect = false
-            me.kavishdevar.librepods.services.LibrePodsAccessibilityService
-                .notifyColorOsScreenClosed()
+        redirectMac?.let {
+            redirectMac = null
+            me.kavishdevar.librepods.services.LibrePodsAccessibilityService.notifyColorOsScreenClosed(it)
         }
         super.finish()
     }
 
     private fun openColorOsSpatialAudio() {
-        val spatialIntent = Intent("oplus.intent.action.settings.SPATIAL_AUDIO_MAIN")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (runCatching { startActivity(spatialIntent) }.isSuccess) return
-
-        Thread {
-            val started = runCatching {
-                me.kavishdevar.librepods.core.privileged.PrivilegedShell.execArgs(
-                    argv = arrayOf("am", "start", "-a", "oplus.intent.action.settings.SPATIAL_AUDIO_MAIN"),
-                    fallbackOnNonZero = true
-                ).isSuccess
-            }.getOrDefault(false)
-            if (!started) {
-                runOnUiThread {
-                    runCatching {
-                        startActivity(
-                            Intent(Settings.ACTION_SOUND_SETTINGS)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }
-                }
+        val action = "oplus.intent.action.settings.SOUND_EFFECTS_MAIN"
+        val target = "com.oplus.settings.OplusSettingsActivity\$SoundEffectsActivity"
+        val intent = Intent(action).setClassName("com.android.settings", target)
+        if (runCatching { startActivity(intent) }.isSuccess) return
+        lifecycleScope.launch {
+            val opened = withContext(Dispatchers.IO) {
+                runCatching {
+                    val result = me.kavishdevar.librepods.core.privileged.PrivilegedShell.execArgs(
+                        arrayOf("am", "start", "-W", "--user", "current", "-a", action,
+                            "-n", "com.android.settings/$target"),
+                        fallbackOnNonZero = true
+                    )
+                    result.isSuccess && result.stdout.contains("Status: ok")
+                }.getOrDefault(false)
             }
-        }.start()
+            if (!opened && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                runCatching { startActivity(Intent(android.provider.Settings.ACTION_SOUND_SETTINGS).setPackage("com.android.settings")) }
+                    .onFailure { android.widget.Toast.makeText(this@ColorOsAirPodsSettingsActivity, R.string.spatial_page_unavailable, android.widget.Toast.LENGTH_LONG).show() }
+            }
+        }
     }
 }
 
@@ -280,22 +274,19 @@ private fun ColorOsAirPodsSettingsScreen(
     var adaptiveSlider by remember(adaptiveStrengthRaw) {
         mutableFloatStateOf((100 - adaptiveStrengthRaw).coerceIn(0, 100).toFloat())
     }
-    val earDetectionEnabled = state?.controlStates?.get(ControlCommandIdentifier.EAR_DETECTION_CONFIG)
-        ?.firstOrNull()?.toInt() != 2
+    val earDetectionEnabled = settings?.earDetectionEnabled == true
     val conversationAwarenessEnabled = state?.controlStates?.get(ControlCommandIdentifier.CONVERSATION_DETECT_CONFIG)
         ?.firstOrNull()?.toInt() == 1
     val adaptiveVolumeEnabled = state?.controlStates?.get(ControlCommandIdentifier.ADAPTIVE_VOLUME_CONFIG)
         ?.firstOrNull()?.toInt() == 1
     val loudSoundReductionEnabled = state?.loudSoundReductionEnabled == true
-    val smartRoutingEnabled = state?.controlStates?.get(ControlCommandIdentifier.SMART_ROUTING_MODE)
-        ?.firstOrNull()?.toInt() == 1
+
     val sleepDetectionEnabled = state?.controlStates?.get(ControlCommandIdentifier.SLEEP_DETECTION_CONFIG)
         ?.firstOrNull()?.toInt() == 1
     val optimizedChargingEnabled = state?.controlStates?.get(ControlCommandIdentifier.DYNAMIC_END_OF_CHARGE)
         ?.firstOrNull()?.toInt() == 1
-    val allowOffEnabled = state?.controlStates?.get(ControlCommandIdentifier.ALLOW_OFF_OPTION)
-        ?.firstOrNull()?.toInt() == 1
-    var allowOffUi by remember(allowOffEnabled) { mutableStateOf(allowOffEnabled) }
+    val allowOffEnabled = device?.allowsOff() == true
+    var allowOffUi by remember(device, allowOffEnabled) { mutableStateOf(allowOffEnabled) }
 
     val caps = spec?.baseCapabilities.orEmpty()
     val supportsConversationAwareness = BaseCapability.CONVERSATION_AWARENESS in caps
@@ -363,30 +354,10 @@ private fun ColorOsAirPodsSettingsScreen(
     }
 
     var hqTwoWayAudio by remember {
-        mutableStateOf(
-            runCatching {
-                val p = me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
-                p.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_ENABLED, false) &&
-                    p.getBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
-            }.getOrDefault(false)
-        )
+        mutableStateOf(me.kavishdevar.librepods.utils.XposedState.centralTwoWayEnabled())
     }
 
-    val localUiPrefs = remember(context) {
-        context.applicationContext.getSharedPreferences("librepods_coloros_ui", Context.MODE_PRIVATE)
-    }
-    val smartRoutingKey = "smart_routing_${(device?.macAddress?.value ?: "DEFAULT").uppercase()}"
-    val liveSmartByte = state?.controlStates?.get(ControlCommandIdentifier.SMART_ROUTING_MODE)?.firstOrNull()
-    var smartRoutingUi by remember(smartRoutingKey) {
-        mutableStateOf(localUiPrefs.getBoolean(smartRoutingKey, smartRoutingEnabled))
-    }
-    LaunchedEffect(liveSmartByte) {
-        if (liveSmartByte != null) {
-            val on = liveSmartByte == 0x01.toByte()
-            smartRoutingUi = on
-            localUiPrefs.edit().putBoolean(smartRoutingKey, on).apply()
-        }
-    }
+
 
     val mac = device?.macAddress?.value?.uppercase() ?: requestedMac
     val modelAndFw = listOfNotNull(
@@ -615,7 +586,7 @@ private fun ColorOsAirPodsSettingsScreen(
         // Circular COUI 17 Noise Control buttons (Noise cancellation | Adaptive | Transparency [+ Off when enabled])
         if (device != null && supportsListeningMode) {
             item(key = "noise_control_circles") {
-                val showOff = allowOffUi || listeningMode == 1
+                    val showOff = allowOffUi
                 val modes = buildList {
                     add(Triple(2, stringResource(R.string.noise_cancellation), R.drawable.ic_noise_cancellation))
                     add(Triple(4, stringResource(R.string.adaptive), R.drawable.ic_adaptive))
@@ -753,9 +724,9 @@ private fun ColorOsAirPodsSettingsScreen(
                             title = stringResource(R.string.ear_detection),
                             summary = stringResource(R.string.coloros_in_ear_desc),
                             checked = earDetectionEnabled,
-                            enabled = isConnected,
+                            enabled = true,
                             onCheckedChange = { checked ->
-                                device.setControlCommand(ControlCommandIdentifier.EAR_DETECTION_CONFIG, checked)
+                                if (isConnected) device.setControlCommand(ControlCommandIdentifier.EAR_DETECTION_CONFIG, checked)
                                 device.updateSettings { it.copy(earDetectionEnabled = checked) }
                                 me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
                             }
@@ -922,11 +893,11 @@ private fun ColorOsAirPodsSettingsScreen(
                                 "AirPods will try to connect to this device automatically.",
                                 "AirPods versuchen automatisch, sich mit diesem Gerät zu verbinden."
                             ),
-                            checked = smartRoutingUi,
+                            checked = settings?.alwaysConnectWhenAccessoryDisconnected == true,
                             enabled = true,
                             onCheckedChange = { checked ->
-                                smartRoutingUi = checked
-                                localUiPrefs.edit().putBoolean(smartRoutingKey, checked).apply()
+
+                                device.updateSettings { it.copy(alwaysConnectWhenAccessoryDisconnected = checked) }
                                 if (isConnected) {
                                     device.setControlCommand(ControlCommandIdentifier.SMART_ROUTING_MODE, checked)
                                 }
@@ -961,19 +932,18 @@ private fun ColorOsAirPodsSettingsScreen(
                             SwitchPreference(
                                 title = loc("High quality two way audio", "Hochwertiges Zwei-Wege-Audio"),
                                 summary = loc(
-                                    "Uses AirPods AAC-ELD mic instead of low-quality Bluetooth SCO.",
-                                    "Nutzt das AirPods AAC-ELD-Mikrofon statt Bluetooth SCO."
+                                    "VoIP without app hooks. Requires Bluetooth and System Framework (system_server) in Vector. Restart the device after changing scope.",
+                                    "VoIP ohne App-Hooks. In Vector Bluetooth und System Framework (system_server) auswählen. Nach einer Änderung des Geltungsbereichs neu starten."
                                 ),
                                 checked = hqTwoWayAudio,
                                 enabled = isConnected,
                                 onCheckedChange = { checked ->
-                                    hqTwoWayAudio = checked
-                                    runCatching {
-                                        val p = me.kavishdevar.librepods.data.xposed.XposedRemotePrefProvider.create()
-                                        p.putBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_ENABLED, checked)
-                                        p.putBoolean(me.kavishdevar.librepods.audio.virtualmic.VirtualMicPrefs.KEY_SPOOF_CALL_MODE, checked)
-                                    }
-                                    me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                                    val saved = me.kavishdevar.librepods.utils.XposedState.setCentralTwoWay(checked)
+                                    hqTwoWayAudio = me.kavishdevar.librepods.utils.XposedState.centralTwoWayEnabled()
+                                    if (saved) me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                                    else android.widget.Toast.makeText(context,
+                                        loc("Could not save audio mode", "Audiomodus konnte nicht gespeichert werden"),
+                                        android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             )
                         }
@@ -1043,10 +1013,7 @@ private fun ColorOsAirPodsSettingsScreen(
                                 "Import Find My keys to adjust Charging Case sounds.",
                                 "Importiere Find-My-Keys, um Ladecase-Töne zu ändern."
                             )
-                            !caseSoundsState.ownerBridgeArmed -> loc(
-                                "Owner BLE bridge required for Charging Case sounds.",
-                                "Owner-BLE-Bridge für Ladecase-Töne erforderlich."
-                            )
+                            !caseSoundsState.ownerBridgeArmed -> context.getString(R.string.owner_bridge_unavailable)
                             caseSoundsState.errorMessage != null -> loc(
                                 "Could not reach Charging Case. Briefly open the lid and try again.",
                                 "Ladecase nicht erreichbar. Deckel kurz öffnen und erneut versuchen."
@@ -1094,13 +1061,7 @@ private fun ColorOsAirPodsSettingsScreen(
                                 onCheckedChange = { checked ->
                                     allowOffUi = checked
                                     device.setControlCommand(ControlCommandIdentifier.ALLOW_OFF_OPTION, checked)
-                                    val curMask = state?.controlStates
-                                        ?.get(ControlCommandIdentifier.LISTENING_MODE_CONFIGS)
-                                        ?.firstOrNull()?.toInt()?.and(0xFF) ?: 0x0E
-                                    val newMask = if (checked) (curMask or 0x01) else (curMask and 0x01.inv())
-                                    if (newMask != curMask && Integer.bitCount(newMask and 0x0F) >= 2) {
-                                        device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE_CONFIGS, newMask)
-                                    }
+
                                     if (!checked && listeningMode == 1) {
                                         device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE, 3)
                                     }

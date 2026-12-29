@@ -119,7 +119,7 @@ fun CaseChargingSoundsSection(
         !state.bluetoothEnabled -> "Turn on Bluetooth to adjust Charging Case sounds."
         !state.hasPermissions -> "Bluetooth Scan/Connect permissions are required."
         !state.hasBeaconKeys -> "Import Find My keys to adjust Charging Case sounds."
-        !state.ownerBridgeArmed -> "Owner BLE bridge required for Charging Case sounds."
+        !state.ownerBridgeArmed -> androidx.compose.ui.res.stringResource(me.kavishdevar.librepods.R.string.owner_bridge_unavailable)
         state.errorMessage != null -> state.errorMessage!!
         else -> "Play sounds when your Charging Case starts charging or has low battery."
     }

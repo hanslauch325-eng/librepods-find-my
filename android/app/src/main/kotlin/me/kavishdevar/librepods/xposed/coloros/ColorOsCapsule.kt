@@ -149,7 +149,7 @@ internal class ColorOsCapsule(private val host: ColorOsHost) {
             state.macAddress,
             "AirPods",
             state.macAddress,
-            "",
+            state.capsuleIconUri,
             state.deviceName,
             "",
             enumValue(typeClass, "CONNECTED"),
@@ -228,7 +228,9 @@ internal class ColorOsCapsule(private val host: ColorOsHost) {
                 }
                 return
             }
-            if (!state.inEar) {
+            // The profile can connect before the first in-ear packet arrives.
+            val connecting = System.currentTimeMillis() - state.capsuleTriggerTime in 0L..7_500L
+            if (!state.inEar && !connecting) {
                 if (wasInEar || activeMac != null) {
                     wasInEar = false
                     activeMac = null

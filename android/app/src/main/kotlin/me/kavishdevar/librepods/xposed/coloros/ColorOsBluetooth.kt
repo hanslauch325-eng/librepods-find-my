@@ -446,7 +446,7 @@ internal object ColorOsBluetooth {
                 .putExtra("mac", mac)
                 .putExtra("kind", kind)
                 .putExtra("value", value)
-            app.sendBroadcast(intent)
+            app.sendColorOsControl(intent)
             Log.i(TAG, "Broadcast ColorOS control $kind=$value for $mac")
         }.onFailure { Log.w(TAG, "Could not broadcast ColorOS $kind command", it) }
     }

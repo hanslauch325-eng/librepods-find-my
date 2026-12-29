@@ -1,7 +1,6 @@
 package me.kavishdevar.librepods.audio.virtualmic
 
 import android.app.Application
-import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
@@ -26,17 +25,16 @@ internal object CentralVoipMic {
             try {
                 val app = Class.forName("android.app.ActivityThread")
                     .getMethod("currentApplication").invoke(null) as Application
-                val audio = checkNotNull(app.getSystemService(AudioManager::class.java))
                 val prefs = module.getRemotePreferences(VirtualMicIpc.TARGET_PACKAGE)
                 fun enabled() = prefs.getBoolean("vendor_id_hook", false) &&
                     prefs.getBoolean(VoipCapture.CENTRAL, false) &&
-                    prefs.getBoolean(VirtualMicPrefs.KEY_ENABLED, false)
+                    prefs.getBoolean(VirtualMicPrefs.KEY_ENABLED, false) &&
+                    prefs.getBoolean(VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
                 fun allowed() = enabled() && VoipCapture.allowed(app)
                 var retryAt = 0L
                 worker.scheduleWithFixedDelay({
                     try {
-                        if (SystemClock.elapsedRealtime() >= retryAt && enabled() &&
-                            audio.mode == AudioManager.MODE_IN_COMMUNICATION && allowed()) {
+                        if (SystemClock.elapsedRealtime() >= retryAt && allowed()) {
                             val fd = try {
                                 app.contentResolver.openFileDescriptor(VoipRingProvider.URI, "r")
                             } catch (_: java.io.FileNotFoundException) {

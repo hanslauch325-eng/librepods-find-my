@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -63,14 +64,17 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -125,11 +129,14 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.kavishdevar.librepods.R
 import me.kavishdevar.librepods.core.R as coreR
+import me.kavishdevar.librepods.core.devices.Battery
+import me.kavishdevar.librepods.core.devices.BatteryStatus
 import me.kavishdevar.librepods.core.devices.ComponentStatus
-import me.kavishdevar.librepods.debug.CaseLocationFetcher
 import me.kavishdevar.librepods.debug.FindMyAutoRefresh
 import me.kavishdevar.librepods.debug.FindMyKeyVault
+import me.kavishdevar.librepods.debug.FindMyRefreshResult
 import me.kavishdevar.librepods.debug.PythonFindMyCloudImporter
 import me.kavishdevar.librepods.findmy.BudSoundPlayer
 import me.kavishdevar.librepods.findmy.BudSoundTarget
@@ -138,11 +145,11 @@ import me.kavishdevar.librepods.findmy.CaseSoundPhase
 import me.kavishdevar.librepods.findmy.CaseSoundPlayer
 import me.kavishdevar.librepods.findmy.FindMyAccountManager
 import me.kavishdevar.librepods.findmy.FindMyAccountSummary
-import me.kavishdevar.librepods.findmy.FindMyPython
 import me.kavishdevar.librepods.findmy.NearbyFinder
 import me.kavishdevar.librepods.findmy.NearbyProximityLevel
 import me.kavishdevar.librepods.findmy.NearbyTargetKind
 import me.kavishdevar.librepods.findmy.NearbyTargetReading
+import me.kavishdevar.librepods.findmy.lookUpAddress
 import me.kavishdevar.librepods.presentation.activities.CouiCardSection
 import me.kavishdevar.librepods.presentation.activities.CouiPage
 import me.kavishdevar.librepods.presentation.activities.CouiTopBarStyle
@@ -893,7 +900,6 @@ private fun ColorOsFindMyMapScreen(
     val keys = remember(context) { FindMyKeyVault(context) }
     val account = remember(context) { FindMyKeyVault.forAccount(context) }
     val locations = remember(context) { FindMyKeyVault.forLocation(context) }
-    val importer = remember(context) { PythonFindMyCloudImporter(context) }
     val scope = rememberCoroutineScope()
     val colors = COUITheme.colorScheme
 
@@ -907,6 +913,9 @@ private fun ColorOsFindMyMapScreen(
     var status by remember { mutableStateOf<String?>(null) }
     var autoEnabled by remember { mutableStateOf(FindMyAutoRefresh.isEnabled(context)) }
     var autoInfo by remember { mutableStateOf(FindMyAutoRefresh.lastRun(context)) }
+    var needsSignIn by remember { mutableStateOf(false) }
+    val places = remember { mutableStateMapOf<Pair<Double, Double>, String?>() }
+    val batteries = rememberFindMyBatteries()
 
     val leftBehindMonitor = remember(context) {
         (context.applicationContext as? me.kavishdevar.librepods.LibrePodsApplication)?.leftBehindMonitor
@@ -918,6 +927,7 @@ private fun ColorOsFindMyMapScreen(
         items = snapshot.first
         autoInfo = FindMyAutoRefresh.lastRun(context)
         autoEnabled = FindMyAutoRefresh.isEnabled(context)
+        needsSignIn = FindMyAutoRefresh.lastResult(context) == FindMyRefreshResult.SIGN_IN_REQUIRED
     }
 
     LaunchedEffect(keys, locations) { reload() }
@@ -932,7 +942,6 @@ private fun ColorOsFindMyMapScreen(
 
     // Always pick the newer report per part: iCloud Find My vs local Bluetooth/BLE sighting
     val mergedItems = remember(items, leftBehindState) {
-        val anchor = leftBehindState?.lastSeenAnchor
         val sightings = leftBehindState?.targetSightings.orEmpty()
         items.map { item ->
             val kind = when (item.record.lowercase(Locale.ROOT)) {
@@ -950,14 +959,6 @@ private fun ColorOsFindMyMapScreen(
                     confidence = 100,
                     sourceLabel = "Local"
                 )
-                anchor?.location != null -> FindMyPoint(
-                    publishedAtEpochMs = anchor.timestampMs,
-                    latitude = anchor.location.latitude,
-                    longitude = anchor.location.longitude,
-                    accuracy = anchor.location.accuracyMeters.toInt().coerceAtLeast(1),
-                    confidence = 100,
-                    sourceLabel = "Local"
-                )
                 else -> null
             }
             val icloudPoint = item.latest
@@ -972,6 +973,14 @@ private fun ColorOsFindMyMapScreen(
 
     val points = remember(mergedItems) {
         mergedItems.mapNotNull { item -> item.latest?.let { item to it } }
+    }
+    LaunchedEffect(points) {
+        points.map { it.second.latitude to it.second.longitude }
+            .distinct()
+            .filter { it !in places && isValidMapCoordinate(it.first, it.second) }
+            .forEach { (latitude, longitude) ->
+                places[latitude to longitude] = lookUpAddress(context, latitude, longitude)
+            }
     }
     fun loc(en: String, @Suppress("UNUSED_PARAMETER") de: String) = en
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -1005,42 +1014,7 @@ private fun ColorOsFindMyMapScreen(
         scope.launch {
             busy = true
             status = loc("Synchronizing location…", "Standort wird synchronisiert…")
-            val report = runCatching {
-                val lines = StringBuilder()
-                var newest = ""
-                var reports = 0
-                withContext(Dispatchers.IO) {
-                    FindMyPython.ensureStarted(context)
-                    CaseLocationFetcher(
-                        context,
-                        keys,
-                        account,
-                        locations,
-                        FindMyPython.anisette(),
-                        refreshToken = {
-                            val body = importer.refreshTokens()
-                            val json = runCatching { JSONObject(body) }.getOrNull()
-                            if (json?.optBoolean("ok") == true && json.optBoolean("hasToken")) {
-                                account.save(body)
-                                body
-                            } else null
-                        }
-                    ).run(24) { line ->
-                        lines.append(line).append('\n')
-                        if (line.startsWith("neuester:")) newest = line.removePrefix("neuester:").trim()
-                        if (line.contains("Report(s)")) {
-                            reports = Regex("""(\d+) Report\(s\)""")
-                                .find(line)?.groupValues?.get(1)?.toIntOrNull() ?: reports
-                        }
-                    }
-                    FindMyAutoRefresh.recordRun(
-                        context,
-                        if (newest.isNotEmpty()) newest else "$reports Report(s)"
-                    )
-                }
-                lines.toString()
-            }
-            status = summarize(report.getOrNull() ?: report.exceptionOrNull()?.message)
+            status = FindMyAutoRefresh.describe(context, FindMyAutoRefresh.refresh(context))
             reload()
             busy = false
         }
@@ -1098,8 +1072,15 @@ private fun ColorOsFindMyMapScreen(
             ColorOsOsmMap(
                 points = points,
                 selected = selected,
+                onPinClick = { record -> selected = if (selected == record) null else record },
                 onMapClick = { expanded = false },
                 modifier = Modifier.fillMaxSize()
+            )
+            OsmAttribution(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(8.dp)
             )
             Box(modifier = Modifier.padding(top = statusTop + 10.dp, start = 16.dp)) {
                 IconButton(onClick = { expanded = false }) {
@@ -1119,6 +1100,45 @@ private fun ColorOsFindMyMapScreen(
         onBack = onClose,
         topBarStyle = CouiTopBarStyle.Large,
     ) {
+        if (needsSignIn || !account.exists()) {
+            item(key = "sign_in_needed_card") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "iCloud session expired",
+                            style = COUITheme.textStyles.headlineXS,
+                            color = colors.error
+                        )
+                        Text(
+                            text = "Sign in with iCloud again to continue refreshing Find My locations.",
+                            style = COUITheme.textStyles.bodyS,
+                            color = colors.labelSecondary
+                        )
+                        Button(
+                            onClick = onNeedsLogin,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                color = colors.primary,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text(text = "Sign in again")
+                        }
+                    }
+                }
+            }
+        }
+
         // Map Card
         item(key = "map_card") {
             Card(
@@ -1135,9 +1155,11 @@ private fun ColorOsFindMyMapScreen(
                     ColorOsOsmMap(
                         points = points,
                         selected = selected,
+                        onPinClick = { record -> selected = if (selected == record) null else record },
                         onMapClick = { expanded = true },
                         modifier = Modifier.fillMaxSize()
                     )
+                    OsmAttribution(modifier = Modifier.align(Alignment.TopEnd).padding(8.dp))
                     if (points.isEmpty()) {
                         Box(
                             modifier = Modifier
@@ -1164,15 +1186,18 @@ private fun ColorOsFindMyMapScreen(
         // Devices Card (Case / Left AirPod / Right AirPod)
         item(key = "devices_card") {
             val componentRows = listOf(
-                Triple(loc("Charging Case", "Ladecase"), caseBmp, caseItem),
-                Triple(loc("Left AirPod", "Linker AirPod"), leftBmp, leftItem),
-                Triple(loc("Right AirPod", "Rechter AirPod"), rightBmp, rightItem)
+                Triple(loc("Charging Case", "Ladecase"), caseBmp, caseItem to NearbyTargetKind.CASE),
+                Triple(loc("Left AirPod", "Linker AirPod"), leftBmp, leftItem to NearbyTargetKind.LEFT_BUD),
+                Triple(loc("Right AirPod", "Rechter AirPod"), rightBmp, rightItem to NearbyTargetKind.RIGHT_BUD)
             )
             CouiCardSection(title = loc("Devices", "Geräte")) {
-                componentRows.forEach { (title, bmp, item) ->
+                componentRows.forEach { (title, bmp, pair) ->
+                    val (item, kind) = pair
                     item {
                         val isSelected = item != null && selected == item.record
                         val latest = item?.latest
+                        val battery = batteries[kind]
+                        val place = latest?.let { places[it.latitude to it.longitude] }
                         val summaryText = if (latest != null) {
                             val ageMin = ((System.currentTimeMillis() - latest.publishedAtEpochMs) / 60_000L).coerceAtLeast(0L)
                             val ageText = when {
@@ -1180,7 +1205,8 @@ private fun ColorOsFindMyMapScreen(
                                 ageMin < 60L -> loc("${ageMin}m ago", "vor ${ageMin} Min.")
                                 else -> loc("${ageMin / 60}h ago", "vor ${ageMin / 60} Std.")
                             }
-                            "$ageText · ${latest.sourceLabel} • ${String.format(Locale.US, "%.4f, %.4f", latest.latitude, latest.longitude)}"
+                            val where = place ?: String.format(Locale.US, "%.4f, %.4f", latest.latitude, latest.longitude)
+                            "$ageText · ${latest.sourceLabel} • $where"
                         } else {
                             loc("No location available yet", "Noch kein Standort verfügbar")
                         }
@@ -1210,22 +1236,32 @@ private fun ColorOsFindMyMapScreen(
                                     }
                                 }
                             },
-                            endActions = if (latest != null) {
+                            endActions = if (battery != null || latest != null) {
                                 {
-                                    Button(
-                                        onClick = { colorOsNavigate(context, latest.latitude, latest.longitude) },
-                                        minWidth = ButtonDefaults.MinWidthSmall,
-                                        minHeight = ButtonDefaults.MinHeightSmall,
-                                        insideMargin = ButtonDefaults.InsideMarginSmall,
-                                        colors = ButtonDefaults.buttonColors(
-                                            color = colors.secondary,
-                                            contentColor = colors.primaryText
-                                        )
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text(
-                                            text = loc("Route", "Route"),
-                                            style = ButtonDefaults.textStyleSmall(),
-                                        )
+                                        battery?.let { ColorOsBatteryBadge(it) }
+                                        if (latest != null) {
+                                            Button(
+                                                onClick = { colorOsNavigate(context, latest.latitude, latest.longitude) },
+                                                minWidth = ButtonDefaults.MinWidthSmall,
+                                                minHeight = ButtonDefaults.MinHeightSmall,
+                                                insideMargin = ButtonDefaults.InsideMarginSmall,
+                                                colors = ButtonDefaults.buttonColors(
+                                                    color = colors.secondary,
+                                                    contentColor = colors.primaryText
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = loc("Route", "Route"),
+                                                    style = ButtonDefaults.textStyleSmall(),
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             } else null
@@ -1323,13 +1359,17 @@ private fun ColorOsOsmMap(
     points: List<Pair<FindMyItem, FindMyPoint>>,
     selected: String?,
     onMapClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPinClick: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val colors = COUITheme.colorScheme
+    val currentOnPinClick by rememberUpdatedState(onPinClick)
     val mapView = remember {
         MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
+            zoomController.setVisibility(org.osmdroid.views.CustomZoomButtonsController.Visibility.NEVER)
             minZoomLevel = 4.0
             maxZoomLevel = 19.0
             controller.setZoom(15.0)
@@ -1346,8 +1386,15 @@ private fun ColorOsOsmMap(
         onDispose { mapView.onPause() }
     }
 
-    val pinIcon = remember(context) { buildColorOsLocationMarker(context) }
-    LaunchedEffect(points, selected) {
+    // Tint raster tiles to match ColorOS light/dark surface palette.
+    LaunchedEffect(mapView, colors.surface, colors.labelPrimary) {
+        mapView.overlayManager.tilesOverlay.setColorFilter(
+            mapTileColorFilter(surface = colors.surface, onSurface = colors.labelPrimary)
+        )
+        mapView.invalidate()
+    }
+
+    LaunchedEffect(points, selected, colors) {
         mapView.overlays.clear()
         mapView.overlays.add(
             org.osmdroid.views.overlay.MapEventsOverlay(object : org.osmdroid.events.MapEventsReceiver {
@@ -1358,16 +1405,29 @@ private fun ColorOsOsmMap(
                 override fun longPressHelper(p: GeoPoint?): Boolean = false
             })
         )
-        points.forEach { (item, point) ->
+        // Draw the selected component last so it stays on top when pins overlap.
+        points.sortedBy { it.first.record == selected }.forEach { (item, point) ->
             if (!isValidMapCoordinate(point.latitude, point.longitude)) return@forEach
+            val isSelected = item.record == selected
             val marker = Marker(mapView).apply {
                 position = GeoPoint(point.latitude, point.longitude)
                 title = item.label
                 snippet = "${ago(point.publishedAtEpochMs)} · ${point.sourceLabel}"
-                icon = pinIcon
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                icon = buildMapPin(
+                    context = context,
+                    glyph = when (item.record.lowercase(Locale.ROOT)) {
+                        "left" -> R.drawable.airpods_pro_left_notification
+                        "right" -> R.drawable.airpods_pro_right_notification
+                        else -> R.drawable.airpods_pro_case_notification
+                    },
+                    container = Color.White,
+                    content = Color.Black,
+                    outline = colors.surface,
+                    scale = if (isSelected) 1.25f else 1f
+                )
+                setAnchor(Marker.ANCHOR_CENTER, MAP_PIN_ANCHOR_Y)
                 setOnMarkerClickListener { _, _ ->
-                    onMapClick()
+                    currentOnPinClick(item.record)
                     true
                 }
             }
@@ -1387,37 +1447,57 @@ private fun ColorOsOsmMap(
     AndroidView(factory = { mapView }, modifier = modifier)
 }
 
-private fun buildColorOsLocationMarker(context: android.content.Context): android.graphics.drawable.BitmapDrawable {
-    val d = context.resources.displayMetrics.density
-    val sz = (44f * d).toInt()
-    val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-    val c = android.graphics.Canvas(bmp)
-    val cx = sz / 2f
-    val cy = sz / 2f
-    val r = 18f * d
-    val shadowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.argb(55, 0, 0, 0)
+private const val COLOR_OS_BATTERY_STALE_MS = 60 * 60_000L
+
+@Composable
+private fun ColorOsBatteryBadge(battery: Battery, modifier: Modifier = Modifier) {
+    val colors = COUITheme.colorScheme
+    val stale = System.currentTimeMillis() - battery.timestamp >= COLOR_OS_BATTERY_STALE_MS
+    val lastKnown = stale || battery.status == BatteryStatus.DISCONNECTED
+    val charging = !lastKnown && (
+        battery.status == BatteryStatus.CHARGING || battery.status == BatteryStatus.OPTIMIZED_CHARGING
+    )
+    val accent = if (battery.level > 25) colors.primary else colors.error
+
+    Row(
+        modifier = modifier.alpha(if (lastKnown) 0.6f else 1f),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(
+                progress = { battery.level / 100f },
+                modifier = Modifier.size(20.dp),
+                color = accent,
+                trackColor = colors.container4,
+                strokeWidth = 3.dp,
+                gapSize = 0.dp
+            )
+            if (charging) {
+                Icon(
+                    imageVector = LocalIcons.current.Bolt,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(10.dp)
+                )
+            }
+        }
+        Column {
+            Text(
+                text = "${battery.level}%",
+                style = COUITheme.textStyles.bodyS,
+                fontWeight = FontWeight.Medium,
+                color = colors.labelPrimary
+            )
+            if (stale) {
+                Text(
+                    text = formatRelativeAge(battery.timestamp),
+                    style = COUITheme.textStyles.bodyXS,
+                    color = colors.labelSecondary
+                )
+            }
+        }
     }
-    c.drawCircle(cx, cy + 1.5f * d, r + 1.5f * d, shadowPaint)
-    val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
-    }
-    c.drawCircle(cx, cy, r, bgPaint)
-    val pinPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.parseColor("#1677FF")
-    }
-    val pr = 7.2f * d
-    val py = cy - 2.2f * d
-    val pinPath = android.graphics.Path().apply {
-        addCircle(cx, py, pr, android.graphics.Path.Direction.CW)
-        moveTo(cx - pr * 0.88f, py + pr * 0.45f)
-        lineTo(cx, cy + 9.5f * d)
-        lineTo(cx + pr * 0.88f, py + pr * 0.45f)
-        close()
-    }
-    c.drawPath(pinPath, pinPaint)
-    c.drawCircle(cx, py, 2.7f * d, bgPaint)
-    return android.graphics.drawable.BitmapDrawable(context.resources, bmp)
 }
 
 private fun colorOsNavigate(context: android.content.Context, latitude: Double, longitude: Double) {
@@ -1456,6 +1536,7 @@ private fun ColorOsFindMyNearbyScreen(
     val state by finder.state.collectAsState()
     val budSoundState by budSoundPlayer.state.collectAsState()
     val caseSoundState by caseSoundPlayer.state.collectAsState()
+    val batteries = rememberFindMyBatteries()
     val colors = COUITheme.colorScheme
 
     var selectedTarget by remember { mutableStateOf(initialTarget) }
@@ -1957,58 +2038,64 @@ private fun ColorOsFindMyNearbyScreen(
                                     rowDimmed -> colors.labelSecondary.copy(alpha = 0.45f)
                                     else -> colors.labelPrimary
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(btnBg)
-                                        .clickable {
-                                            if (isCaseRow) {
-                                                if (caseSoundState.isPlaying || caseSoundState.isBusy) {
-                                                    caseSoundPlayer.stopSound()
-                                                } else {
-                                                    budSoundPlayer.stop()
-                                                    caseSoundPlayer.startSound(
-                                                        preferredDevice = finder.latestDeviceFor(NearbyTargetKind.CASE),
-                                                        preferredMac = r.matchedMac,
-                                                        fmnaState = finder.latestFmnaStateFor(NearbyTargetKind.CASE)
-                                                    )
-                                                }
-                                            } else if (budTarget != null) {
-                                                if (rowPlaying) {
-                                                    budSoundPlayer.stop()
-                                                } else {
-                                                    caseSoundPlayer.stopSound()
-                                                    budSoundPlayer.toggle(budTarget)
-                                                }
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    if (rowBusy) {
-                                        Canvas(modifier = Modifier.size(18.dp)) {
-                                            drawArc(
-                                                color = colors.primary.copy(alpha = 0.25f),
-                                                startAngle = 0f,
-                                                sweepAngle = 360f,
-                                                useCenter = false,
-                                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
-                                            )
-                                            drawArc(
-                                                color = colors.primary,
-                                                startAngle = pulse * 360f,
-                                                sweepAngle = 110f,
-                                                useCenter = false,
-                                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                                    batteries[kind]?.let { ColorOsBatteryBadge(it) }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(btnBg)
+                                            .clickable {
+                                                if (isCaseRow) {
+                                                    if (caseSoundState.isPlaying || caseSoundState.isBusy) {
+                                                        caseSoundPlayer.stopSound()
+                                                    } else {
+                                                        budSoundPlayer.stop()
+                                                        caseSoundPlayer.startSound(
+                                                            preferredDevice = finder.latestDeviceFor(NearbyTargetKind.CASE),
+                                                            preferredMac = r.matchedMac,
+                                                            fmnaState = finder.latestFmnaStateFor(NearbyTargetKind.CASE)
+                                                        )
+                                                    }
+                                                } else if (budTarget != null) {
+                                                    if (rowPlaying) {
+                                                        budSoundPlayer.stop()
+                                                    } else {
+                                                        caseSoundPlayer.stopSound()
+                                                        budSoundPlayer.toggle(budTarget)
+                                                    }
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (rowBusy) {
+                                            Canvas(modifier = Modifier.size(18.dp)) {
+                                                drawArc(
+                                                    color = colors.primary.copy(alpha = 0.25f),
+                                                    startAngle = 0f,
+                                                    sweepAngle = 360f,
+                                                    useCenter = false,
+                                                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                                                )
+                                                drawArc(
+                                                    color = colors.primary,
+                                                    startAngle = pulse * 360f,
+                                                    sweepAngle = 110f,
+                                                    useCenter = false,
+                                                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                                                )
+                                            }
+                                        } else {
+                                            Icon(
+                                                imageVector = if (rowPlaying) COUIIcons.Basic.Close else LocalIcons.current.SpeakerMax,
+                                                contentDescription = if (rowPlaying) "Stop sound" else "Play sound on ${kind.label}",
+                                                tint = iconTint,
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
-                                    } else {
-                                        Icon(
-                                            imageVector = if (rowPlaying) COUIIcons.Basic.Close else LocalIcons.current.SpeakerMax,
-                                            contentDescription = if (rowPlaying) "Stop sound" else "Play sound on ${kind.label}",
-                                            tint = iconTint,
-                                            modifier = Modifier.size(20.dp)
-                                        )
                                     }
                                 }
                             },

@@ -19,7 +19,11 @@
 package me.kavishdevar.librepods.presentation.components.apple
 
 import android.content.Intent
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -52,26 +56,35 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.drawable.toDrawable
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.blur.hazeBlur
@@ -80,13 +93,13 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.kavishdevar.librepods.R
 import me.kavishdevar.librepods.data.app.ColorStyle
 import me.kavishdevar.librepods.data.app.DesignSystem
-import me.kavishdevar.librepods.debug.CaseLocationFetcher
 import me.kavishdevar.librepods.debug.FindMyAutoRefresh
 import me.kavishdevar.librepods.debug.FindMyKeyVault
-import me.kavishdevar.librepods.debug.PythonFindMyCloudImporter
-import me.kavishdevar.librepods.findmy.FindMyPython
+import me.kavishdevar.librepods.debug.FindMyRefreshResult
+import me.kavishdevar.librepods.findmy.lookUpAddress
 import me.kavishdevar.librepods.presentation.components.primitives.MaterialButtonStyle
 import me.kavishdevar.librepods.presentation.components.primitives.StyledButton
 import me.kavishdevar.librepods.presentation.components.primitives.StyledIconButton
@@ -98,13 +111,14 @@ import me.kavishdevar.librepods.presentation.design.LocalDesign
 import me.kavishdevar.librepods.presentation.icons.LocalIcons
 import me.kavishdevar.librepods.presentation.utils.LocalDebugMode
 import me.kavishdevar.librepods.utils.SettingsSavedToast
-import org.json.JSONObject
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import java.util.Locale
+import kotlin.math.acos
+import kotlin.math.roundToInt
 
 data class FindMyFocusTarget(
     val latitude: Double,
@@ -127,7 +141,6 @@ fun FindMyMapScreen(
     val keys = remember(context) { FindMyKeyVault(context) }
     val account = remember(context) { FindMyKeyVault.forAccount(context) }
     val locations = remember(context) { FindMyKeyVault.forLocation(context) }
-    val importer = remember(context) { PythonFindMyCloudImporter(context) }
     val scope = rememberCoroutineScope()
 
     var items by remember { mutableStateOf<List<FindMyItem>>(emptyList()) }
@@ -136,7 +149,7 @@ fun FindMyMapScreen(
     var showLeftBehind by remember { mutableStateOf(false) }
     var showSignOut by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
+    var needsSignIn by remember { mutableStateOf(false) }
     var autoEnabled by remember { mutableStateOf(FindMyAutoRefresh.isEnabled(context)) }
     var autoInfo by remember { mutableStateOf(FindMyAutoRefresh.lastRun(context)) }
     val detailsScroll = rememberScrollState()
@@ -145,6 +158,7 @@ fun FindMyMapScreen(
         val snapshot = withContext(Dispatchers.IO) { readItems(keys, locations) }
         items = snapshot.first
         autoInfo = FindMyAutoRefresh.lastRun(context)
+        needsSignIn = FindMyAutoRefresh.lastResult(context) == FindMyRefreshResult.SIGN_IN_REQUIRED
         autoEnabled = FindMyAutoRefresh.isEnabled(context)
     }
 
@@ -153,43 +167,7 @@ fun FindMyMapScreen(
     LaunchedEffect(initialFocus) {
         if (initialFocus != null && initialFocus.triggerFetch && account.exists() && !busy) {
             busy = true
-            status = "Refreshing location…"
-            val report = runCatching {
-                val lines = StringBuilder()
-                var newest = ""
-                var reports = 0
-                withContext(Dispatchers.IO) {
-                    FindMyPython.ensureStarted(context)
-                    CaseLocationFetcher(
-                        context,
-                        keys,
-                        account,
-                        locations,
-                        FindMyPython.anisette(),
-                        refreshToken = {
-                            val body = importer.refreshTokens()
-                            val json = runCatching { JSONObject(body) }.getOrNull()
-                            if (json?.optBoolean("ok") == true && json.optBoolean("hasToken")) {
-                                account.save(body)
-                                body
-                            } else null
-                        }
-                    ).run(24) { line ->
-                        lines.append(line).append('\n')
-                        if (line.startsWith("neuester:")) newest = line.removePrefix("neuester:").trim()
-                        if (line.contains("Report(s)")) {
-                            reports = Regex("""(\d+) Report\(s\)""")
-                                .find(line)?.groupValues?.get(1)?.toIntOrNull() ?: reports
-                        }
-                    }
-                    FindMyAutoRefresh.recordRun(
-                        context,
-                        if (newest.isNotEmpty()) newest else "$reports Report(s)"
-                    )
-                }
-                lines.toString()
-            }
-            status = summarize(report.getOrNull() ?: report.exceptionOrNull()?.message)
+            FindMyAutoRefresh.refresh(context)
             reload()
             busy = false
         }
@@ -210,29 +188,15 @@ fun FindMyMapScreen(
 
     // Pick the newer report per component: iCloud Find My report vs local BLE/BT anchor.
     val mergedItems = remember(items, leftBehindState) {
-        val anchor = leftBehindState?.lastSeenAnchor
         val sightings = leftBehindState?.targetSightings.orEmpty()
         items.map { item ->
-            val kind = when (item.record.lowercase(Locale.ROOT)) {
-                "left" -> me.kavishdevar.librepods.findmy.NearbyTargetKind.LEFT_BUD
-                "right" -> me.kavishdevar.librepods.findmy.NearbyTargetKind.RIGHT_BUD
-                else -> me.kavishdevar.librepods.findmy.NearbyTargetKind.CASE
-            }
-            val localSighting = sightings[kind]
+            val localSighting = sightings[item.targetKind()]
             val localPoint = when {
                 localSighting != null -> FindMyPoint(
                     publishedAtEpochMs = localSighting.timestampMs,
                     latitude = localSighting.location.latitude,
                     longitude = localSighting.location.longitude,
                     accuracy = localSighting.location.accuracyMeters.toInt().coerceAtLeast(1),
-                    confidence = 100,
-                    sourceLabel = "Local"
-                )
-                anchor?.location != null -> FindMyPoint(
-                    publishedAtEpochMs = anchor.timestampMs,
-                    latitude = anchor.location.latitude,
-                    longitude = anchor.location.longitude,
-                    accuracy = anchor.location.accuracyMeters.toInt().coerceAtLeast(1),
                     confidence = 100,
                     sourceLabel = "Local"
                 )
@@ -248,8 +212,22 @@ fun FindMyMapScreen(
         }
     }
 
+    val batteries = rememberFindMyBatteries()
+
     val points = remember(mergedItems) {
         mergedItems.mapNotNull { item -> item.latest?.let { item to it } }
+    }
+
+    // Street names for the device list; coordinates only if the address cannot be looked up.
+    val places = remember { mutableStateMapOf<Pair<Double, Double>, String>() }
+    LaunchedEffect(points) {
+        points.map { (_, point) -> point.latitude to point.longitude }.distinct()
+            .filterNot { it in places }
+            .forEach { (latitude, longitude) ->
+                places[latitude to longitude] = lookUpAddress(context, latitude, longitude)
+                    ?.let { context.getString(R.string.find_my_near_place, it) }
+                    ?: "%.5f, %.5f".format(Locale.US, latitude, longitude)
+            }
     }
 
     if (showNearby) {
@@ -356,6 +334,21 @@ fun FindMyMapScreen(
             points = points,
             selected = selected,
             initialFocus = initialFocus,
+            bottomInsetPx = halfPx.roundToInt(),
+            onPinClick = { record ->
+                selected = record
+                if (isCollapsed) {
+                    scope.launch {
+                        sheetHeightPx.animateTo(
+                            targetValue = halfPx,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
+                }
+            },
             onMapClick = {
                 scope.launch {
                     val target = if (isCollapsed) halfPx else peekPx
@@ -430,6 +423,12 @@ fun FindMyMapScreen(
             }
         }
 
+        OsmAttribution(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 8.dp, bottom = currentHeightDp + 8.dp)
+        )
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -496,6 +495,9 @@ fun FindMyMapScreen(
                     .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (needsSignIn || !account.exists()) {
+                    SignInRequiredCard(onSignIn = onNeedsLogin)
+                }
                 if (points.isEmpty()) {
                     Text(
                         text = "No sightings yet. Once a nearby Apple device detects your AirPods, a location marker will appear here.",
@@ -509,7 +511,7 @@ fun FindMyMapScreen(
                 if (mergedItems.isNotEmpty()) {
                     StyledList(
                         title = "Devices",
-                        key = mergedItems to selected,
+                        key = Triple(mergedItems, selected, batteries),
                         surfaceColor = Color.Transparent
                     ) {
                         mergedItems.forEach { item ->
@@ -517,8 +519,11 @@ fun FindMyMapScreen(
                             val subtitle = if (point == null) {
                                 "No sighting yet"
                             } else {
-                                "${ago(point.publishedAtEpochMs)} · ${point.sourceLabel} · " +
-                                    "%.5f, %.5f".format(Locale.US, point.latitude, point.longitude)
+                                listOfNotNull(
+                                    ago(point.publishedAtEpochMs),
+                                    point.sourceLabel,
+                                    places[point.latitude to point.longitude]
+                                ).joinToString(" · ")
                             }
                             styledListItem(
                                 contentText = item.label,
@@ -526,6 +531,9 @@ fun FindMyMapScreen(
                                 orientation = StyledListItemOrientation.Vertical,
                                 enabled = point != null,
                                 selected = selected == item.record,
+                                trailingContent = batteries[item.targetKind()]?.let { battery ->
+                                    { FindMyBatteryBadge(battery) }
+                                },
                                 onClick = { selected = if (selected == item.record) null else item.record }
                             )
                         }
@@ -593,49 +601,7 @@ fun FindMyMapScreen(
                         if (busy) return@StyledButton
                         scope.launch {
                             busy = true
-                            status = null
-                            val report = runCatching {
-                                val lines = StringBuilder()
-                                var newest = ""
-                                var reports = 0
-                                withContext(Dispatchers.IO) {
-                                    FindMyPython.ensureStarted(context)
-                                    CaseLocationFetcher(
-                                        context,
-                                        keys,
-                                        account,
-                                        locations,
-                                        FindMyPython.anisette(),
-                                        refreshToken = {
-                                            val body = importer.refreshTokens()
-                                            val json = runCatching { JSONObject(body) }.getOrNull()
-                                            if (json?.optBoolean("ok") == true &&
-                                                json.optBoolean("hasToken")
-                                            ) {
-                                                account.save(body)
-                                                body
-                                            } else {
-                                                null
-                                            }
-                                        }
-                                    ).run(24) { line ->
-                                        lines.append(line).append('\n')
-                                        if (line.startsWith("neuester:")) {
-                                            newest = line.removePrefix("neuester:").trim()
-                                        }
-                                        if (line.contains("Report(s)")) {
-                                            reports = Regex("""(\d+) Report\(s\)""")
-                                                .find(line)?.groupValues?.get(1)?.toIntOrNull() ?: reports
-                                        }
-                                    }
-                                    FindMyAutoRefresh.recordRun(
-                                        context,
-                                        if (newest.isNotEmpty()) newest else "$reports Report(s)"
-                                    )
-                                }
-                                lines.toString()
-                            }
-                            status = summarize(report.getOrNull() ?: report.exceptionOrNull()?.message)
+                            FindMyAutoRefresh.refresh(context)
                             reload()
                             busy = false
                         }
@@ -653,14 +619,6 @@ fun FindMyMapScreen(
                     )
                 }
 
-                status?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                }
 
                 // iCloud Account Section
                 StyledList(
@@ -680,6 +638,7 @@ fun FindMyMapScreen(
                 if (LocalDebugMode.current && vendorIdHook) {
                     OwnerKeepAliveSection()
                 }
+                if (LocalDebugMode.current) DebugCaseModeButton()
 
                 if (!account.exists()) {
                     Text(
@@ -698,14 +657,81 @@ fun FindMyMapScreen(
 }
 
 @Composable
+private fun SignInRequiredCard(onSignIn: () -> Unit) {
+    if (LocalDesign.current.system == DesignSystem.Apple) {
+        // Same list style as the rest of the sheet, so the glass stays visible around it.
+        StyledList(surfaceColor = Color.Transparent) {
+            item { _, _ ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.find_my_sign_in_needed),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    StyledButton(
+                        onClick = onSignIn,
+                        backdrop = rememberLayerBackdrop(),
+                        surfaceColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.find_my_sign_in_action),
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(MaterialTheme.colorScheme.errorContainer)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.find_my_sign_in_needed),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onErrorContainer
+        )
+        StyledButton(
+            onClick = onSignIn,
+            backdrop = rememberLayerBackdrop(),
+            materialButtonStyle = MaterialButtonStyle.Filled,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(stringResource(R.string.find_my_sign_in_action))
+        }
+    }
+}
+
+private fun FindMyItem.targetKind() = when (record.lowercase(Locale.ROOT)) {
+    "left" -> me.kavishdevar.librepods.findmy.NearbyTargetKind.LEFT_BUD
+    "right" -> me.kavishdevar.librepods.findmy.NearbyTargetKind.RIGHT_BUD
+    else -> me.kavishdevar.librepods.findmy.NearbyTargetKind.CASE
+}
+
+@Composable
 private fun OsmMap(
     points: List<Pair<FindMyItem, FindMyPoint>>,
     selected: String?,
     initialFocus: FindMyFocusTarget?,
     onMapClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bottomInsetPx: Int = 0,
+    onPinClick: (record: String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val currentOnPinClick by rememberUpdatedState(onPinClick)
     val mapView = remember {
         MapView(context).apply {
             setTileSource(TileSourceFactory.MAPNIK)
@@ -728,14 +754,34 @@ private fun OsmMap(
         onDispose { mapView.onPause() }
     }
 
-    LaunchedEffect(points, selected, initialFocus) {
+    // Center on the part of the map that the bottom sheet leaves visible.
+    LaunchedEffect(mapView, bottomInsetPx) {
+        mapView.setMapCenterOffset(0, -bottomInsetPx / 2)
+    }
+
+    // Tint the raster tiles with the current color scheme, so the map follows Material You and dark theme.
+    LaunchedEffect(mapView, colors.surface, colors.onSurface) {
+        mapView.overlayManager.tilesOverlay.setColorFilter(
+            mapTileColorFilter(surface = colors.surface, onSurface = colors.onSurface)
+        )
+        mapView.invalidate()
+    }
+
+    LaunchedEffect(points, selected, initialFocus, colors) {
         mapView.overlays.clear()
         initialFocus?.takeIf { isValidMapCoordinate(it.latitude, it.longitude) }?.let { focus ->
             val focusMarker = Marker(mapView).apply {
                 position = GeoPoint(focus.latitude, focus.longitude)
                 title = focus.label
                 snippet = "%.5f, %.5f".format(Locale.US, focus.latitude, focus.longitude)
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                icon = buildMapPin(
+                    context = context,
+                    glyph = R.drawable.ic_airpods,
+                    container = colors.tertiary,
+                    content = colors.onTertiary,
+                    outline = colors.surface
+                )
+                setAnchor(Marker.ANCHOR_CENTER, MAP_PIN_ANCHOR_Y)
                 setOnMarkerClickListener { _, _ ->
                     onMapClick()
                     true
@@ -743,15 +789,29 @@ private fun OsmMap(
             }
             mapView.overlays.add(focusMarker)
         }
-        points.forEach { (item, point) ->
+        // Draw the selected component last so it stays on top when pins overlap.
+        points.sortedBy { it.first.record == selected }.forEach { (item, point) ->
             if (!isValidMapCoordinate(point.latitude, point.longitude)) return@forEach
+            val isSelected = item.record == selected
             val marker = Marker(mapView).apply {
                 position = GeoPoint(point.latitude, point.longitude)
                 title = item.label
                 snippet = "${ago(point.publishedAtEpochMs)} · ${point.sourceLabel}"
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                icon = buildMapPin(
+                    context = context,
+                    glyph = when (item.record.lowercase(Locale.ROOT)) {
+                        "left" -> R.drawable.airpods_pro_left_notification
+                        "right" -> R.drawable.airpods_pro_right_notification
+                        else -> R.drawable.airpods_pro_case_notification
+                    },
+                    container = colors.primary,
+                    content = colors.onPrimary,
+                    outline = colors.surface,
+                    scale = if (isSelected) 1.25f else 1f
+                )
+                setAnchor(Marker.ANCHOR_CENTER, MAP_PIN_ANCHOR_Y)
                 setOnMarkerClickListener { _, _ ->
-                    onMapClick()
+                    currentOnPinClick(item.record)
                     true
                 }
             }
@@ -771,6 +831,101 @@ private fun OsmMap(
     }
 
     AndroidView(factory = { mapView }, modifier = modifier)
+}
+
+/** The credit OpenStreetMap requires on every map that uses its data; opens the license page. */
+@Composable
+internal fun OsmAttribution(modifier: Modifier = Modifier) {
+    val uriHandler = LocalUriHandler.current
+    Text(
+        text = "© OpenStreetMap contributors",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
+            .clickable { runCatching { uriHandler.openUri("https://www.openstreetmap.org/copyright") } }
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    )
+}
+
+private const val MAP_PIN_WIDTH_DP = 48f
+private const val MAP_PIN_HEIGHT_DP = 58f
+private const val MAP_PIN_TIP_DP = 55f
+internal const val MAP_PIN_ANCHOR_Y = MAP_PIN_TIP_DP / MAP_PIN_HEIGHT_DP
+
+/** Map pin in theme colors: a round head with the component glyph and a pointed tip. */
+internal fun buildMapPin(
+    context: android.content.Context,
+    @DrawableRes glyph: Int,
+    container: Color,
+    content: Color,
+    outline: Color,
+    scale: Float = 1f
+): BitmapDrawable {
+    val density = context.resources.displayMetrics.density * scale
+    val bitmap = createBitmap(
+        (MAP_PIN_WIDTH_DP * density).roundToInt(),
+        (MAP_PIN_HEIGHT_DP * density).roundToInt()
+    )
+    val canvas = android.graphics.Canvas(bitmap)
+    canvas.scale(density, density)
+
+    val cx = MAP_PIN_WIDTH_DP / 2f
+    val cy = 23f
+    val radius = 20f
+    // The tip's tangents touch the head at this angle from straight down.
+    val tangent = Math.toDegrees(acos(radius / (MAP_PIN_TIP_DP - cy)).toDouble()).toFloat()
+    val pin = android.graphics.Path().apply {
+        arcTo(cx - radius, cy - radius, cx + radius, cy + radius, 90f + tangent, 360f - 2f * tangent, true)
+        lineTo(cx, MAP_PIN_TIP_DP)
+        close()
+    }
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        strokeJoin = android.graphics.Paint.Join.ROUND
+        strokeWidth = 4f
+        style = android.graphics.Paint.Style.STROKE
+        color = outline.toArgb()
+    }
+    canvas.drawPath(pin, paint)
+    paint.style = android.graphics.Paint.Style.FILL
+    paint.color = container.toArgb()
+    canvas.drawPath(pin, paint)
+
+    ResourcesCompat.getDrawable(context.resources, glyph, context.theme)?.mutate()?.let { icon ->
+        val box = 24f
+        val ratio = icon.intrinsicWidth.toFloat() / icon.intrinsicHeight.coerceAtLeast(1)
+        val halfW = (if (ratio >= 1f) box else box * ratio) / 2f
+        val halfH = (if (ratio >= 1f) box / ratio else box) / 2f
+        icon.setTint(content.toArgb())
+        icon.setBounds(
+            (cx - halfW).roundToInt(), (cy - halfH).roundToInt(),
+            (cx + halfW).roundToInt(), (cy + halfH).roundToInt()
+        )
+        icon.draw(canvas)
+    }
+    return bitmap.toDrawable(context.resources)
+}
+
+/**
+ * Maps the light raster tiles onto the color scheme: white becomes [surface], black becomes [onSurface].
+ * This inverts the map in dark theme. Part of the original color is kept so water and parks stay recognizable.
+ */
+internal fun mapTileColorFilter(surface: Color, onSurface: Color): ColorMatrixColorFilter {
+    val dark = surface.luminance() < onSurface.luminance()
+    // Inverting lightness also flips the hue; negative saturation cancels that out.
+    val matrix = ColorMatrix().apply { setSaturation(if (dark) -0.6f else 0.6f) }
+    matrix.postConcat(
+        ColorMatrix(
+            floatArrayOf(
+                surface.red - onSurface.red, 0f, 0f, 0f, onSurface.red * 255f,
+                0f, surface.green - onSurface.green, 0f, 0f, onSurface.green * 255f,
+                0f, 0f, surface.blue - onSurface.blue, 0f, onSurface.blue * 255f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+    )
+    return ColorMatrixColorFilter(matrix)
 }
 
 internal fun isValidMapCoordinate(lat: Double, lon: Double): Boolean =

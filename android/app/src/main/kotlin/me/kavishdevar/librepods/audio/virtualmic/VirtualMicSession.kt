@@ -3,16 +3,9 @@ package me.kavishdevar.librepods.audio.virtualmic
 import android.os.SystemClock
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Arrays
 
 /**
- * One consumer (one AudioRecord of a hooked app) of the virtual microphone.
- *
- * Reads the 16 bit PCM from the ring and converts it to what the app asked for:
- * sample rate (box filter for integer downsampling, linear interpolation otherwise),
- * channel count (mono is duplicated) and encoding (PCM16 / float).
- *
- * Runs inside the hooked app's process.
+ * Converts the shared AirPods PCM stream to the central recorder mix format.
  */
 class VirtualMicSession(
     private val reader: VirtualMicRingReader,
@@ -234,51 +227,9 @@ class VirtualMicSession(
         }
     }
 
-    // --- AudioRecord.read() flavours, return values follow AudioRecord's conventions ---
-
     fun readShorts(dst: ShortArray, offsetInShorts: Int, sizeInShorts: Int, blocking: Boolean): Int {
         val frames = sizeInShorts / dstChannels
         return readFrames(dst, offsetInShorts, frames, blocking) * dstChannels
-    }
-
-    fun readBytes16(dst: ByteArray, offsetInBytes: Int, sizeInBytes: Int, blocking: Boolean): Int {
-        val frames = sizeInBytes / (2 * dstChannels)
-        val tmp = ShortArray(frames * dstChannels)
-        val n = readFrames(tmp, 0, frames, blocking) * dstChannels
-        for (i in 0 until n) {
-            dst[offsetInBytes + 2 * i] = tmp[i].toByte()
-            dst[offsetInBytes + 2 * i + 1] = (tmp[i].toInt() shr 8).toByte()
-        }
-        return n * 2
-    }
-
-    fun readFloats(dst: FloatArray, offsetInFloats: Int, sizeInFloats: Int, blocking: Boolean): Int {
-        val frames = sizeInFloats / dstChannels
-        val tmp = ShortArray(frames * dstChannels)
-        val n = readFrames(tmp, 0, frames, blocking) * dstChannels
-        for (i in 0 until n) dst[offsetInFloats + i] = tmp[i] / 32768f
-        return n
-    }
-
-    /** [floatEncoding] selects PCM_FLOAT instead of PCM_16BIT. advances buffer position appropriately. */
-    fun readBuffer(buffer: ByteBuffer, sizeInBytes: Int, floatEncoding: Boolean, blocking: Boolean): Int {
-        val bytesPerSample = if (floatEncoding) 4 else 2
-        val maxBytes = minOf(sizeInBytes, buffer.remaining())
-        val frames = maxBytes / (bytesPerSample * dstChannels)
-        val tmp = ShortArray(frames * dstChannels)
-        val n = readFrames(tmp, 0, frames, blocking) * dstChannels
-
-        val target = buffer.duplicate().order(ByteOrder.nativeOrder())
-        target.position(buffer.position())
-        for (i in 0 until n) {
-            if (floatEncoding) {
-                target.putFloat(tmp[i] / 32768f)
-            } else {
-                target.putShort(tmp[i])
-            }
-        }
-        buffer.position(target.position())
-        return n * bytesPerSample
     }
 
     override fun close() = reader.close()

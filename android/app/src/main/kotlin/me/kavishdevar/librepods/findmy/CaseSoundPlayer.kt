@@ -18,6 +18,8 @@
 
 package me.kavishdevar.librepods.findmy
 
+
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
@@ -277,7 +279,7 @@ class CaseSoundPlayer(context: Context) {
             errorMessage = null
         )
 
-        scope.launch {
+        scanJob = scope.launch {
             val vendorHookOn = me.kavishdevar.librepods.utils.XposedState.isVendorIdHookEnabled
             val armed = if (!vendorHookOn) {
                 ownerBridgeChecked = false
@@ -443,6 +445,25 @@ class CaseSoundPlayer(context: Context) {
         )
 
         scope.launch {
+            if (activeGattLease == null) {
+                val acquired = CaseGattCoordinator.acquire(
+                    owner = "CaseSoundPlayer",
+                    priority = CaseGattCoordinator.Priority.USER_HIGH,
+                    waitTimeoutMs = 4_000L
+                )
+                if (token != sessionToken) {
+                    CaseGattCoordinator.releaseImmediate(acquired)
+                    return@launch
+                }
+                if (acquired == null) {
+                    _state.value = _state.value.copy(phase = CaseSoundPhase.ERROR, isBusy = false,
+                        isPlaying = false, errorMessage = "Case connection busy. Please retry.")
+                    return@launch
+                }
+                activeGattLease = acquired
+            } else if (token != sessionToken) {
+                return@launch
+            }
             if (attempt == AttemptKind.OWNER) {
                 if (currentOwnerCandidate == null && pendingOwnerCandidates.isEmpty()) {
                     val candidates = withContext(Dispatchers.Default) {
@@ -487,20 +508,7 @@ class CaseSoundPlayer(context: Context) {
                 appendLog("Parked random_mac for unencrypted DULT attempt -> $cleared")
             }
 
-            if (activeGattLease == null) {
-                val acquired = CaseGattCoordinator.acquire(
-                    owner = "CaseSoundPlayer",
-                    priority = CaseGattCoordinator.Priority.USER_HIGH,
-                    waitTimeoutMs = 4_000L
-                )
-                if (token != sessionToken) {
-                    CaseGattCoordinator.releaseImmediate(acquired)
-                    return@launch
-                }
-                activeGattLease = acquired
-            } else if (token != sessionToken) {
-                return@launch
-            }
+
 
             appendLog("connectGatt(TRANSPORT_LE) → $mac [$label]")
             startAttemptTimeout(token, label)
@@ -586,7 +594,7 @@ class CaseSoundPlayer(context: Context) {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             handler.post {
-                if (token != sessionToken) {
+                if (token != sessionToken || activeGatt !== gatt) {
                     runCatching { gatt.close() }
                     return@post
                 }
@@ -639,7 +647,7 @@ class CaseSoundPlayer(context: Context) {
         @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             handler.post {
-                if (token != sessionToken) return@post
+                if (token != sessionToken || activeGatt !== gatt) return@post
                 appendLog("onServicesDiscovered: status=${hexStatus(status)} (${gatt.services.size} services)")
                 val summaries = gatt.services.map { svc ->
                     val chars = svc.characteristics.joinToString(", ") { shortUuid(it.uuid) }
@@ -729,7 +737,7 @@ class CaseSoundPlayer(context: Context) {
             status: Int
         ) {
             handler.post {
-                if (token != sessionToken) return@post
+                if (token != sessionToken || activeGatt !== gatt) return@post
                 appendLog("onDescriptorWrite(${shortUuid(descriptor.uuid)}): status=${hexStatus(status)}")
                 _state.value = _state.value.copy(
                     cccdStatus = if (status == BluetoothGatt.GATT_SUCCESS) {
@@ -767,7 +775,7 @@ class CaseSoundPlayer(context: Context) {
             status: Int
         ) {
             handler.post {
-                if (token != sessionToken) return@post
+                if (token != sessionToken || activeGatt !== gatt) return@post
                 appendLog(
                     "onCharacteristicWrite(${shortUuid(characteristic.uuid)}): status=${hexStatus(status)}"
                 )
@@ -791,7 +799,7 @@ class CaseSoundPlayer(context: Context) {
         ) {
             @Suppress("DEPRECATION")
             val data = characteristic.value ?: return
-            handleIndication(characteristic.uuid, data, token)
+            handleIndication(gatt, characteristic.uuid, data, token)
         }
 
         override fun onCharacteristicChanged(
@@ -799,7 +807,7 @@ class CaseSoundPlayer(context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            handleIndication(characteristic.uuid, value, token)
+            handleIndication(gatt, characteristic.uuid, value, token)
         }
     }
 
@@ -856,9 +864,9 @@ class CaseSoundPlayer(context: Context) {
         }
     }
 
-    private fun handleIndication(uuid: UUID, value: ByteArray, token: Int) {
+    private fun handleIndication(gatt: BluetoothGatt, uuid: UUID, value: ByteArray, token: Int) {
         handler.post {
-            if (token != sessionToken) return@post
+                if (token != sessionToken || activeGatt !== gatt) return@post
             val hex = value.toSpacedHex()
             appendLog("RX Indication(${shortUuid(uuid)}): $hex")
             _state.value = _state.value.copy(lastIndicationHex = hex)
@@ -1060,9 +1068,10 @@ class CaseSoundPlayer(context: Context) {
         appendLog("Scanning for Case beacon (${table.byMac.size} derived MACs, ${SCAN_TIMEOUT_MS / 1000}s)…")
 
         var found: ResolvedCaseTarget? = null
+        var scanFailed = false
         val scanCallback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                if (found != null) return
+                if (found != null || token != sessionToken || activeScanCallback !== this) return
                 val dev = result.device ?: return
                 val mac = dev.address?.uppercase(Locale.US) ?: return
                 val rec = result.scanRecord ?: return
@@ -1081,6 +1090,10 @@ class CaseSoundPlayer(context: Context) {
                     )
                 }
             }
+            override fun onScanFailed(errorCode: Int) {
+                scanFailed = true
+                appendLog("Case scan failed ($errorCode)")
+            }
         }
         activeScanCallback = scanCallback
 
@@ -1089,23 +1102,18 @@ class CaseSoundPlayer(context: Context) {
         }
         if (token != sessionToken) return null
 
-        val filters = FindMyBeaconMatcher.buildCaseAndFindMyScanFilters(
-            knownMacs = knownCaseMacs,
-            includeProximity0x07 = false
-        )
-        val settings = FindMyBeaconMatcher.buildLowLatencyScanSettings()
-
-        runCatching { scanner.startScan(filters, settings, scanCallback) }
-        val startMs = System.currentTimeMillis()
+        val startMs = android.os.SystemClock.elapsedRealtime()
         try {
-            while (found == null &&
+            runCatching { FindMyScan.attach(scanner, scanCallback, knownCaseMacs) }
+                .onFailure { scanFailed = true; appendLog("Case scan unavailable: ${it.message}") }
+            while (found == null && !scanFailed &&
                 token == sessionToken &&
-                (System.currentTimeMillis() - startMs) < SCAN_TIMEOUT_MS
+                android.os.SystemClock.elapsedRealtime() - startMs < SCAN_TIMEOUT_MS
             ) {
                 delay(150L)
             }
         } finally {
-            runCatching { scanner.stopScan(scanCallback) }
+            FindMyScan.detach(scanCallback)
             if (activeScanCallback === scanCallback) activeScanCallback = null
         }
 
@@ -1160,12 +1168,8 @@ class CaseSoundPlayer(context: Context) {
     }
 
     private fun decodeFmnaState(dult: ByteArray?, mfg: ByteArray?): String {
-        if (dult != null && dult.size >= 2) {
-            return when (dult[1].toInt() and 0xFF) {
-                0x00 -> "NEAR_OWNER"
-                0x01 -> "SEPARATED"
-                else -> "UNKNOWN"
-            }
+        FindMyBeaconMatcher.isDultNearOwner(dult)?.let { nearOwner ->
+            return if (nearOwner) "NEAR_OWNER" else "SEPARATED"
         }
         if (mfg != null && mfg.size >= 4) {
             var offset = 0
@@ -1204,7 +1208,7 @@ class CaseSoundPlayer(context: Context) {
         scanJob?.cancel()
         scanJob = null
         activeScanCallback?.let { cb ->
-            runCatching { bluetoothManager?.adapter?.bluetoothLeScanner?.stopScan(cb) }
+            FindMyScan.detach(cb)
             activeScanCallback = null
         }
         teardownGattOnly()
@@ -1223,6 +1227,11 @@ class CaseSoundPlayer(context: Context) {
      * Checks whether the local Stage-2 Owner LTK bridge is armed (without ever logging any LTK).
      */
     private fun checkOwnerBridgeArmed(): Boolean {
+        if (OwnerConfigStore.isStage2Enabled()) {
+            android.util.Log.i("CaseSoundPlayer", "Owner bridge active from stage2 flag")
+            return true
+        }
+        if (OwnerConfigStore.ensureStage2Enabled()) return true
         if (!me.kavishdevar.librepods.utils.XposedState.isVendorIdHookEnabled) return false
         val directStage2 = File(STAGE2_FLAG_PATH).exists()
         val directConf = OwnerConfigStore.read()
