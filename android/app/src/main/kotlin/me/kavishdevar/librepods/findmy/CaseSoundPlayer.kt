@@ -369,13 +369,13 @@ class CaseSoundPlayer(context: Context) {
                 userMessage = "Triggering Case speaker…"
             )
 
-            // Fast 2s self-healing watchdog: if the pre-warmed GATT went silently stale or
-            // dropped the write, tear it down and immediately run a fresh reconnect + play.
+            // 4.5s self-healing watchdog: gives the Case enough time to reply (including
+            // Invalid_state retry), but auto-reconnects cleanly if the warm GATT went silently dead.
             timeoutJob?.cancel()
             timeoutJob = scope.launch {
-                delay(2_000L)
+                delay(4_500L)
                 if (token != sessionToken || _state.value.isPlaying) return@launch
-                appendLog("Pre-warmed Case GATT did not confirm start within 2s – reconnecting fresh…")
+                appendLog("Pre-warmed Case GATT did not confirm start within 4.5s – reconnecting fresh…")
                 teardownConnection(resetState = false)
                 startSound(
                     preferredDevice = preferredDevice,

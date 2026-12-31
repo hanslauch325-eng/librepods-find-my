@@ -273,10 +273,30 @@ fun FindMyLoginCard(
     }
 
     fun recoverKeys(passcode: String) {
-        val record = selectedRecord ?: escrowDevices.firstOrNull()?.optString("label")
         setStatus(R.string.find_my_login_recovering)
-        addLog("Recovering BeaconStore for ${record?.takeLast(10) ?: "(default)"}…")
         runStep {
+            var record = selectedRecord?.takeIf { it.isNotBlank() }
+                ?: escrowDevices.firstOrNull()?.optString("label")?.takeIf { it.isNotBlank() }
+            if (record == null) {
+                addLog("Fetching Escrow device list before key recovery…")
+                val optBody = withContext(Dispatchers.IO) { importer.exportBeacons("", null) }
+                val optJson = runCatching { JSONObject(optBody) }.getOrNull()
+                val fetched = parseArray(optJson?.optJSONArray("escrowDevices"))
+                if (fetched.isNotEmpty()) {
+                    escrowDevices = fetched
+                    record = fetched.first().optString("label").takeIf { it.isNotBlank() }
+                    selectedRecord = record
+                } else {
+                    addLog(redact(optBody))
+                    setStatus(
+                        optJson?.text("message").orEmpty()
+                            .ifBlank { context.getString(R.string.find_my_login_recover_failed) },
+                        isError = true
+                    )
+                    return@runStep
+                }
+            }
+            addLog("Recovering BeaconStore for ${record?.takeLast(10) ?: "(default)"}…")
             val body = withContext(Dispatchers.IO) { importer.exportBeacons(passcode, record) }
             val json = runCatching { JSONObject(body) }.getOrNull()
             val beacons = json?.optJSONArray("beacons")

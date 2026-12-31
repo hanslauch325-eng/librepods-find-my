@@ -81,8 +81,13 @@ class PythonFindMyCloudImporter(
                 anisette?.let { FindMyPython.setAnisetteHeaderSource(context, it) }
                 FindMyPython.callJson(context, function, *args)
             }.getOrElse { error ->
-                // Even CPython startup or module import failed.
-                """{"ok":false,"code":"bridge_failure","message":"${error.javaClass.simpleName}: ${error.message}"}"""
+                // Even CPython startup or module import failed. Build with JSONObject so
+                // quotes/newlines in exception messages never corrupt JSON parsing in the UI.
+                org.json.JSONObject()
+                    .put("ok", false)
+                    .put("code", "bridge_failure")
+                    .put("message", "${error.javaClass.simpleName}: ${error.message ?: "unknown error"}")
+                    .toString()
             }
         }
 

@@ -560,6 +560,29 @@ private fun ColorOsFindMyLoginScreen(
         // Step 3: Escrow Device Passcode & Key Recovery
         if (authenticated) {
             item(key = "step3_escrow") {
+                LaunchedEffect(authenticated) {
+                    if (escrowDevices.isEmpty() && !busy) {
+                        setStatus("Loading iCloud Escrow devices…")
+                        addLog("Auto-loading Escrow devices…")
+                        runStep {
+                            val body = withContext(Dispatchers.IO) { importer.exportBeacons("", null) }
+                            addLog(body.take(400))
+                            val json = runCatching { JSONObject(body) }.getOrNull()
+                            escrowDevices = parseArray(json?.optJSONArray("escrowDevices"))
+                            if (escrowDevices.isNotEmpty() && selectedRecord == null) {
+                                selectedRecord = escrowDevices.first().optString("label").takeIf { it.isNotBlank() }
+                            }
+                            if (escrowDevices.isNotEmpty()) {
+                                setStatus("Found ${escrowDevices.size} Escrow device(s). Enter your iPhone passcode.")
+                            } else {
+                                setStatus(
+                                    json?.optString("message").orEmpty().ifBlank { "No Escrow devices returned." },
+                                    isError = true
+                                )
+                            }
+                        }
+                    }
+                }
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -584,8 +607,8 @@ private fun ColorOsFindMyLoginScreen(
                                     addLog(body.take(400))
                                     val json = runCatching { JSONObject(body) }.getOrNull()
                                     escrowDevices = parseArray(json?.optJSONArray("escrowDevices"))
-                                    if (escrowDevices.size == 1) {
-                                        selectedRecord = escrowDevices.first().optString("label")
+                                    if (escrowDevices.isNotEmpty()) {
+                                        selectedRecord = escrowDevices.first().optString("label").takeIf { it.isNotBlank() }
                                     }
                                     if (escrowDevices.isNotEmpty()) {
                                         setStatus("Found ${escrowDevices.size} Escrow device(s). Select one and enter its passcode.")
@@ -631,7 +654,7 @@ private fun ColorOsFindMyLoginScreen(
                             showPasswordToggle = true,
                             initialPasswordVisible = false,
                             backgroundMode = TextFieldMode.Rectangle,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
@@ -642,11 +665,30 @@ private fun ColorOsFindMyLoginScreen(
                                     return@Button
                                 }
                                 passcode = ""
-                                val record = selectedRecord
-                                    ?: escrowDevices.firstOrNull()?.optString("label")
                                 setStatus("Recovering Find My keys from iCloud…")
-                                addLog("Recovering BeaconStore for ${record?.takeLast(10) ?: "(default)"}…")
                                 runStep {
+                                    var record = selectedRecord?.takeIf { it.isNotBlank() }
+                                        ?: escrowDevices.firstOrNull()?.optString("label")?.takeIf { it.isNotBlank() }
+                                    if (record == null) {
+                                        addLog("Fetching Escrow device list before key recovery…")
+                                        val optBody = withContext(Dispatchers.IO) { importer.exportBeacons("", null) }
+                                        val optJson = runCatching { JSONObject(optBody) }.getOrNull()
+                                        val fetched = parseArray(optJson?.optJSONArray("escrowDevices"))
+                                        if (fetched.isNotEmpty()) {
+                                            escrowDevices = fetched
+                                            record = fetched.first().optString("label").takeIf { it.isNotBlank() }
+                                            selectedRecord = record
+                                        } else {
+                                            addLog(optBody.take(400))
+                                            setStatus(
+                                                optJson?.optString("message").orEmpty()
+                                                    .ifBlank { "No iCloud Escrow devices found on this account." },
+                                                isError = true
+                                            )
+                                            return@runStep
+                                        }
+                                    }
+                                    addLog("Recovering BeaconStore for ${record?.takeLast(10) ?: "(default)"}…")
                                     val body = withContext(Dispatchers.IO) { importer.exportBeacons(pin, record) }
                                     val json = runCatching { JSONObject(body) }.getOrNull()
                                     val beacons = json?.optJSONArray("beacons")
