@@ -29,7 +29,7 @@
 LibrePods allows you to use AirPods features that are exclusive to Apple devices. It implements Apple's proprietary protocols (AACP, ATT, BLE proximity/case advertisements, and Find My / FMNA) to enable noise control modes, fast ear detection, accurate battery status, head gestures, conversational awareness, Find My tracking, Google Find Hub integration, high quality two-way VoIP audio, head-tracked spatial audio, heart rate monitoring, and native ColorOS integration on Android.
 
 > [!NOTE]
-> This fork (`hanslauch325-eng/librepods-find-my`) builds on top of the Android rewrite of [kavishdevar/librepods](https://github.com/kavishdevar/librepods) and adds full **Find My**, **Google Find Hub** integration, **Native ColorOS (15/16/17)** integration, **High Quality Two-Way Audio**, **Head-Tracked Spatial Audio**, **Heart Rate & Workouts**, **Camera Control**, and more.
+> This fork (`hanslauch325-eng/librepods-find-my`) builds on top of the Android rewrite of [kavishdevar/librepods](https://github.com/kavishdevar/librepods) and adds full **Find My**, **Google Find Hub** integration, **Native ColorOS (16/17)** integration, **High Quality Two-Way Audio**, **Head-Tracked Spatial Audio**, **Heart Rate & Workouts**, **Camera Control**, and more.
 
 # Feature availability
 
@@ -49,7 +49,7 @@ LibrePods allows you to use AirPods features that are exclusive to Apple devices
 | Camera Control (stem press / long press shutter on any device) | 🔴 | ✅                  |
 | [Find My (Map, Find Nearby, Instant Case & Bud Sound, Notify When Left Behind, Owner Keep-Alive, Charging Case Sounds)](#find-my) | 🔴 | ✅ / ⚪ |
 | [Google Find Hub Integration](#google-find-hub-integration) | ⛔     | ⚪                  |
-| [Native ColorOS Integration (15/16/17)](#native-coloros-integration) | ⛔ | ⚪             |
+| [Native ColorOS Integration (16/17)](#native-coloros-integration) | ⛔ | ⚪             |
 | [Head-tracked Spatial Audio](#spatial-audio)                | ❓     | ✅ (Shizuku / Root) |
 | [Heart Rate Monitoring & Workouts](#heart-rate-monitoring)  | ⛔     | ✅                  |
 | [High quality two-way audio (VoIP over A2DP + AACP mic)](#high-quality-two-way-audio) | 🔴 | ⚪ |
@@ -93,7 +93,7 @@ With the LSPosed scope enabled for **Google Find Hub** (`com.google.android.apps
 
 ## Native ColorOS Integration
 
-For OPPO / OnePlus / Realme devices running **ColorOS 15 / 16 / 17** (configurable under **Settings → Native Integration**):
+For OPPO / OnePlus / Realme devices running **ColorOS 16 / 17** (configurable under **Settings → Native Integration**):
 
 - **Fluid Cloud / Live Alert** connection & battery capsule
 - **ColorOS 17 Glassy Bottom Popup** with swipe-down-to-dismiss, one-shot open-lid handling, and automatic battery sync
