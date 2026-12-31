@@ -28,6 +28,7 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
 
     private var ring: VirtualMicRingWriter? = null
     private var pollJob: Job? = null
+    private var postCallStereoJob: Job? = null
 
     @Volatile
     private var device: AppleDevice? = null
@@ -66,6 +67,8 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
 
     private fun resetConnectionState(reason: String) {
         Log.i(TAG, "$reason; resetting cached Bluetooth profile and stream state")
+        postCallStereoJob?.cancel()
+        postCallStereoJob = null
         profileStateNeedsSync = true
         voipRouteActive = false
         isStreaming = false
@@ -91,6 +94,8 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
 
     fun shutdown() {
         pollJob?.cancel()
+        postCallStereoJob?.cancel()
+        postCallStereoJob = null
         val dev = device
         if (isStreaming) stop(dev, endStream = true)
         voipRouteActive = false
@@ -173,6 +178,8 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
     }
 
     private fun start(dev: AppleDevice) {
+        postCallStereoJob?.cancel()
+        postCallStereoJob = null
         val writer = openWriter() ?: return
         openFailureLogged = false
         synchronized(lock) {
@@ -191,6 +198,7 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun stop(dev: AppleDevice?, endStream: Boolean) {
         isStreaming = false
         if (endStream) {
@@ -199,12 +207,88 @@ class VirtualMicManager(private val context: Context, private val scope: Corouti
             } catch (t: Throwable) {
                 Log.e(TAG, "failed to end mic stream", t)
             }
+            if (dev != null) {
+                schedulePostCallStereoReconnect(dev)
+            }
         }
         synchronized(lock) {
             ring?.close()
             ring = null
         }
         Log.i(TAG, "virtual mic streaming stopped")
+    }
+
+    /**
+     * After AACP microphone teardown, AirPods can stay stuck in mono / single-bud A2DP
+     * until A2DP is reconnected (identical to manual voice recording teardown).
+     * Wait until the call and all VoIP audio handles have fully settled, and cancel
+     * immediately if another call starts, so A2DP is never disrupted mid-call or during SCO.
+     */
+    @Suppress("DEPRECATION")
+    private fun schedulePostCallStereoReconnect(dev: AppleDevice) {
+        postCallStereoJob?.cancel()
+        postCallStereoJob = scope.launch {
+            delay(2000)
+            val audio = context.getSystemService(android.media.AudioManager::class.java)
+            var attempts = 0
+            while (attempts < 10) {
+                if (isStreaming ||
+                    VoipCapture.allowed(context) ||
+                    device !== dev ||
+                    dev.connectionState.value != ConnectionState.CONNECTED ||
+                    dev.state.value.recordingState.isRecording
+                ) {
+                    Log.i(TAG, "Post-call stereo reconnect cancelled (new stream/state change)")
+                    return@launch
+                }
+                val mode = audio?.mode ?: android.media.AudioManager.MODE_NORMAL
+                val scoOn = audio?.isBluetoothScoOn == true
+                val voiceRec = runCatching {
+                    audio?.activeRecordingConfigurations?.any {
+                        it.clientAudioSource == android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                    } == true
+                }.getOrDefault(false)
+                if (mode == android.media.AudioManager.MODE_NORMAL && !scoOn && !voiceRec) {
+                    val wasMusicPlaying = audio?.isMusicActive == true
+                    Log.i(TAG, "Post-call stereo: reconnecting A2DP cleanly to restore both earbuds (wasMusicPlaying=$wasMusicPlaying)")
+                    runCatching { dev.reconnectA2dp() }
+                        .onFailure { Log.w(TAG, "Post-call A2DP reconnect failed", it) }
+                    if (wasMusicPlaying && audio != null) {
+                        // reconnectA2dp() briefly triggers AUDIO_BECOMING_NOISY which pauses active media.
+                        // Once A2DP is connected again (~1.8s), resume playback automatically if still paused.
+                        delay(1900)
+                        val stillIdle = !isStreaming &&
+                            !VoipCapture.allowed(context) &&
+                            device === dev &&
+                            dev.connectionState.value == ConnectionState.CONNECTED &&
+                            audio.mode == android.media.AudioManager.MODE_NORMAL &&
+                            !audio.isBluetoothScoOn
+                        if (stillIdle && !audio.isMusicActive) {
+                            Log.i(TAG, "Post-call stereo: resuming media playback after A2DP reconnect")
+                            val nowEvent = SystemClock.uptimeMillis()
+                            audio.dispatchMediaKeyEvent(
+                                android.view.KeyEvent(
+                                    nowEvent, nowEvent,
+                                    android.view.KeyEvent.ACTION_DOWN,
+                                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY, 0
+                                )
+                            )
+                            audio.dispatchMediaKeyEvent(
+                                android.view.KeyEvent(
+                                    nowEvent, nowEvent,
+                                    android.view.KeyEvent.ACTION_UP,
+                                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY, 0
+                                )
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                attempts++
+                delay(500)
+            }
+            Log.i(TAG, "Post-call stereo reconnect skipped after waiting for idle audio state")
+        }
     }
 
     /** Called from the microphone frame collector for every decoded PCM block. */

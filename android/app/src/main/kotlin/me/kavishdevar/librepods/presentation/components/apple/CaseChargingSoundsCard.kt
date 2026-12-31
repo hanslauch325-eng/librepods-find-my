@@ -76,6 +76,7 @@ fun CaseChargingSoundsSection(
     val design = LocalDesign.current
     val controller = remember(context) { CaseChargingSoundsController.getInstance(context) }
     val state by controller.state.collectAsState()
+    if (!state.hasBeaconKeys) return
     var showDebug by remember { mutableStateOf(false) }
     var didInitialSync by remember { mutableStateOf(false) }
 

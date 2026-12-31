@@ -209,6 +209,10 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         findPref.invoke(frag, "lp_cat_noise_off_inline")?.let {
             setVisible(it, connected && state?.allowOffMode == true)
         }
+        // Only show Charging Case Sounds toggle once Find My keys have been recovered from iCloud
+        findPref.invoke(frag, "lp_pref_case_sounds")?.let {
+            setVisible(it, state?.findMySignedIn == true)
+        }
         // Live 2-way sync of all main-page switches from LibrePods state
         if (state != null) {
             val mainSwitches = mapOf(
@@ -804,7 +808,15 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
             liveState?.caseChargingSounds != false, "case_sounds",
             requiresL2cap = false
         )
-        sendControl("case_sounds_refresh", true)
+        runCatching {
+            val findPref = frag.javaClass.getMethod("findPreference", CharSequence::class.java)
+            findPref.invoke(frag, "lp_pref_case_sounds")?.let {
+                setVisible(it, liveState?.findMySignedIn == true)
+            }
+        }
+        if (liveState?.findMySignedIn == true) {
+            sendControl("case_sounds_refresh", true)
+        }
         addJumpRow(catChargingAccess, "lp_sub_access", 3, "Accessibility", "Bedienungshilfen", requiresL2cap = true) {
             openInPlaceSubpage("accessibility")
         }

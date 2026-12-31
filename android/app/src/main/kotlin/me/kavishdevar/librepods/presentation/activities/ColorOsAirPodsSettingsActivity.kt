@@ -1009,7 +1009,7 @@ private fun ColorOsAirPodsSettingsScreen(
                             }
                         )
                     }
-                    if (vendorIdHook && (spec == null || spec.caseImageRes != null)) {
+                    if (vendorIdHook && caseSoundsState.hasBeaconKeys && (spec == null || spec.caseImageRes != null)) {
                         val casePrereqsOk = caseSoundsState.bluetoothEnabled &&
                             caseSoundsState.hasPermissions &&
                             caseSoundsState.hasBeaconKeys &&

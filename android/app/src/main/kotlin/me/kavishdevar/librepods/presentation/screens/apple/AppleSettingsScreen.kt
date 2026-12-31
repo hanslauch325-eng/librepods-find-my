@@ -215,6 +215,10 @@ fun AppleSettingsScreen(
     routingAddress: String? = null
 ) {
     val context = LocalContext.current
+    val caseSoundsController = remember(context) {
+        me.kavishdevar.librepods.findmy.CaseChargingSoundsController.getInstance(context)
+    }
+    val caseSoundsState by caseSoundsController.state.collectAsState()
 
     val state = uiState.state
 
@@ -611,9 +615,11 @@ fun AppleSettingsScreen(
             }
 
             if (spec.caseImageRes != null && uiState.vendorIdHook) {
-                item(key = "spacer_case_charging_sounds") { Spacer(modifier = Modifier.height(16.dp)) }
-                item(key = "case_charging_sounds") {
-                    CaseChargingSoundsSection()
+                if (caseSoundsState.hasBeaconKeys) {
+                    item(key = "spacer_case_charging_sounds") { Spacer(modifier = Modifier.height(16.dp)) }
+                    item(key = "case_charging_sounds") {
+                        CaseChargingSoundsSection()
+                    }
                 }
                 if (debugMode) {
                     item(key = "spacer_owner_keep_alive") { Spacer(modifier = Modifier.height(16.dp)) }

@@ -267,6 +267,22 @@ class LibrePodsService: Service() {
     private val reconnectBlocks = java.util.concurrent.ConcurrentHashMap<MacAddress, MutableStateFlow<Long>>()
     private fun reconnectBlock(mac: MacAddress) = reconnectBlocks.computeIfAbsent(mac) { MutableStateFlow(0L) }
 
+    /**
+     * Geräte, bei denen seit dem letzten Herausnehmen aus dem Case bereits BEIDE Buds
+     * im Ohr erkannt wurden (`EarPresence.FULL`). Erst danach trennt `disconnectWhenNotWearing`
+     * Audio beim Herausnehmen beider Buds – und bleibt aktiv, auch wenn danach nur ein Bud
+     * kurz eingesetzt und wieder herausgenommen wird, bis die Buds ins Case zurückgelegt werden.
+     */
+    private val armedForEarRemoval = java.util.concurrent.ConcurrentHashMap.newKeySet<MacAddress>()
+
+    /**
+     * Geräte, deren Audio wegen `disconnectWhenNotWearing` getrennt wurde, während beide Buds
+     * außerhalb der Ohren liegen und noch NICHT wieder ins Case gelegt wurden.
+     * Solange dieses Flag gesetzt ist, darf A2DP nicht automatisch wieder verbinden – erst wenn
+     * mindestens ein Bud wieder `IN_EAR` erkannt wird oder die Buds `IN_CASE` gelegt werden.
+     */
+    private val outOfEarA2dpBlocked = java.util.concurrent.ConcurrentHashMap.newKeySet<MacAddress>()
+
     /** Zählt Herzfrequenz-Samples, damit nicht jedes davon ins Log geht. */
     private var heartRateLogCounter: Long = 0L
 
@@ -861,6 +877,10 @@ class LibrePodsService: Service() {
         }
 
         for ((device, accessoryState) in candidates) {
+            if (outOfEarA2dpBlocked.contains(device.macAddress)) {
+                Log.d(TAG, "Skipping $trigger connect for ${device.macAddress.toRedactedString()}: buds out-of-ear (A2DP blocked until in-ear or in-case)")
+                continue
+            }
             val settings = device.settings.value
 
             val shouldConnect = when (trigger) {
@@ -1259,6 +1279,10 @@ class LibrePodsService: Service() {
      * multipoint hijack from a manual pause.
      */
     private fun scheduleA2dpSuspendRecovery(device: AppleDevice, reason: String) {
+        if (outOfEarA2dpBlocked.contains(device.macAddress)) {
+            Log.d(TAG, "A2DP suspend recovery skipped ($reason): out-of-ear A2DP block active")
+            return
+        }
         val audioManager = getSystemService(AudioManager::class.java) ?: return
         val mediaActive = hasActiveMediaPlayback(audioManager)
         val now = System.currentTimeMillis()
@@ -1582,6 +1606,7 @@ class LibrePodsService: Service() {
                     if (waitMs > 0L) delay(waitMs)
                     val now = System.currentTimeMillis()
                     if (!isActive || !device.settings.value.alwaysConnectWhenAccessoryDisconnected ||
+                        outOfEarA2dpBlocked.contains(device.macAddress) ||
                         now < suppressAutoConnectUntil.value || now < allowedAt ||
                         device.connectionState.value != ConnectionState.AVAILABLE
                     ) return@collectLatest
@@ -1836,7 +1861,17 @@ class LibrePodsService: Service() {
                         shownInCurrentOpen = false
                         pendingLidOpenForBattery = false
                     }
-                    if (opened || inEar || (seen > lastHandled && bleSilentOver3s)) {
+                    val inCase = state.componentState.any { it.status == ComponentStatus.IN_CASE }
+                    if (inCase) {
+                        outOfEarA2dpBlocked.remove(device.macAddress)
+                        armedForEarRemoval.remove(device.macAddress)
+                        reconnectBlock(device.macAddress).value = 0L
+                    } else if (inEar) {
+                        outOfEarA2dpBlocked.remove(device.macAddress)
+                        reconnectBlock(device.macAddress).value = 0L
+                    } else if (!outOfEarA2dpBlocked.contains(device.macAddress) &&
+                        (opened || (seen > lastHandled && bleSilentOver3s))
+                    ) {
                         reconnectBlock(device.macAddress).value = 0L
                     }
                     val ours = ownsPopup(device)
@@ -3160,15 +3195,37 @@ class LibrePodsService: Service() {
     ) {
         val old = earPresenceOf(previousComponentState)
         val new = earPresenceOf(newComponentState)
+
+        // Wenn mindestens ein Bud zurück ins Case gelegt wird, heben wir die Out-of-Ear-A2DP-Sperre
+        // und den „beide im Ohr“-Arm-Status sauber auf (auch wenn EarPresence NONE -> NONE bleibt!).
+        val anyInCase = newComponentState.any { it.status == ComponentStatus.IN_CASE }
+        if (anyInCase) {
+            if (outOfEarA2dpBlocked.remove(device.macAddress)) {
+                Log.d(TAG, "Bud placed in case -> clearing out-of-ear A2DP block for ${device.macAddress.toRedactedString()}")
+            }
+            armedForEarRemoval.remove(device.macAddress)
+            if (reconnectBlock(device.macAddress).value == Long.MAX_VALUE) {
+                reconnectBlock(device.macAddress).value = 0L
+            }
+        }
+
+        // Sobald beide Buds gleichzeitig im Ohr erkannt wurden, ist das automatische Trennen
+        // beim Herausnehmen scharf (und bleibt es auch nach erneutem 1-Bud-Einsetzen bis IN_CASE).
+        if (new == EarPresence.FULL) {
+            armedForEarRemoval.add(device.macAddress)
+        }
+
         if (old == new) return
 
-        Log.d(TAG, "earPresence: $old -> $new")
+        Log.d(TAG, "earPresence: $old -> $new (armed=${armedForEarRemoval.contains(device.macAddress)})")
 
 
 
         // new != NONE because old!=new
         if (old == EarPresence.NONE) {
+            outOfEarA2dpBlocked.remove(device.macAddress)
             reconnectBlock(device.macAddress).value = 0L
+            lastEarRemovalDisconnectAt = 0L
             me.kavishdevar.librepods.xposed.coloros.closeColorOsNativePopup()
                 if (device is AppleDevice &&
                     me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(this)) {
@@ -3188,7 +3245,7 @@ class LibrePodsService: Service() {
         when {
             old == EarPresence.NONE -> {
                 // Buds sind wieder im Ohr – ein eventuell laufendes „Trennen wegen
-                // nicht getragen“ abbrechen.
+                // nicht getragen“ abbrechen und Audio (A2DP) wieder verbinden.
                 earRemovalJob?.cancel()
                 Log.d(
                     TAG,
@@ -3214,11 +3271,8 @@ class LibrePodsService: Service() {
 
             new == EarPresence.NONE -> {
                 MediaController.sendPause(force = true)
-                if (disconnectWhenNotWearing) {
-                    // Nicht sofort trennen: ein einzelnes „nicht im Ohr“-Paket (Kopfbewegung,
-                    // Fehlmessung, Paket beim Verbindungsaufbau) hat die Verbindung sonst
-                    // direkt gekappt – das war der „random disconnect“ im 30-s-Takt.
-                    // Erst wenn der Zustand die Karenzzeit übersteht, wird getrennt.
+                if (disconnectWhenNotWearing && armedForEarRemoval.contains(device.macAddress)) {
+                    // Nicht sofort trennen: kurze Karenzzeit gegen Fehlmessungen beim Zurechtrücken.
                     earRemovalJob?.cancel()
                     earRemovalJob = serviceCoroutineScope.launch {
                         delay(earRemovalGraceMs)
@@ -3230,9 +3284,6 @@ class LibrePodsService: Service() {
                             return@launch
                         }
 
-                        // Höchstens einmal pro Karenzzeit trennen. Sonst entsteht ein
-                        // Sturmlauf, wenn das System die Buds sofort wieder verbindet:
-                        // „trennen → System verbindet → trennen …“ im Sekundentakt.
                         val now = System.currentTimeMillis()
                         if (now - lastEarRemovalDisconnectAt < earRemovalDisconnectCooldownMs) {
                             Log.d(
@@ -3243,14 +3294,20 @@ class LibrePodsService: Service() {
                         }
                         lastEarRemovalDisconnectAt = now
 
+                        val stillOutOfCase = currentComponents.none { it.status == ComponentStatus.IN_CASE }
                         Log.d(
                             TAG,
                             "Disconnecting audio for device ${device.macAddress.toRedactedString()} " +
-                                "because user took out all components and disconnectWhenNotWearing is true"
+                                "because user took out all components (disconnectWhenNotWearing=true, outOfCase=$stillOutOfCase)"
                         )
-                        // Nicht gleich wieder automatisch verbinden – sonst entsteht die
-                        // Schleife „verbinden → nicht getragen → trennen → verbinden …“.
-                        reconnectBlock(device.macAddress).value = System.currentTimeMillis() + autoConnectAfterEarRemovalMs
+                        if (stillOutOfCase) {
+                            // Solange beide Buds out-of-ear sind und nicht wieder ins Case gelegt wurden,
+                            // darf A2DP nicht automatisch wieder zu ihnen verbinden.
+                            outOfEarA2dpBlocked.add(device.macAddress)
+                            reconnectBlock(device.macAddress).value = Long.MAX_VALUE
+                        } else {
+                            reconnectBlock(device.macAddress).value = System.currentTimeMillis() + autoConnectAfterEarRemovalMs
+                        }
                         device.disableAudio()
                         device.disconnectAudio()
                     }

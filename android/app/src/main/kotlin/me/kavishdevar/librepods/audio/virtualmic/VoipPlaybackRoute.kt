@@ -36,7 +36,22 @@ internal object VoipPlaybackRoute {
         val expires = android.os.SystemClock.elapsedRealtime() + 90_000L
         @Volatile var port: Int? = null
     }
-    @Volatile private var ringing: RingRequest? = null
+    private val ringings = java.util.concurrent.ConcurrentHashMap<Caller, RingRequest>()
+
+    private fun activeRing(caller: Caller): RingRequest? {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val ring = ringings[caller] ?: return null
+        if (now >= ring.expires || !ring.token.isBinderAlive) {
+            ringings.remove(caller, ring)
+            return null
+        }
+        return ring
+    }
+
+    private fun hasActiveRinging(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        return ringings.values.any { now < it.expires && it.token.isBinderAlive }
+    }
     private val handler by lazy {
         Handler(HandlerThread("LibrePodsVoipWatch").apply { start() }.looper)
     }
@@ -83,14 +98,19 @@ internal object VoipPlaybackRoute {
             for (method in legacy) module.hook(method).intercept { chain ->
                 val caller = Caller(Binder.getCallingUid(), Binder.getCallingPid())
                 val first = chain.args.firstOrNull()
-                val ring = ringing?.takeIf { it.caller == caller &&
-                    android.os.SystemClock.elapsedRealtime() < it.expires }
+                val ring = activeRing(caller)
                 val call = mediaCall?.takeIf { it.caller == caller }
                 val token = call?.token ?: ring?.token
-                if (token == null || (first != true && first != token)) return@intercept chain.proceed()
+                val matchesActive = token != null && (first == true || first == token)
+                val preCallCandidate = token == null && caller.uid >= 10000 && (first == true || first is IBinder)
+                if (!matchesActive && !preCallCandidate) return@intercept chain.proceed()
                 val identity = Binder.clearCallingIdentity()
                 val keepMedia = try {
-                    handleLegacySco(module, caller, ring, call)
+                    if (matchesActive) {
+                        handleLegacySco(module, caller, ring, call)
+                    } else {
+                        handlePreCallLegacySco(module, caller)
+                    }
                 } catch (e: Throwable) {
                     Log.w(TAG, "Leaving legacy SCO to Android", e)
                     false
@@ -104,13 +124,12 @@ internal object VoipPlaybackRoute {
                 val beforeSelection = selection.get()
                 val requested = chain.args[0] as Int
                 val binder = chain.args[1] as? IBinder
-                val ring = ringing?.takeIf { it.caller == caller && it.token == binder &&
-                    android.os.SystemClock.elapsedRealtime() < it.expires }
+                val ring = activeRing(caller)?.takeIf { it.token == binder }
                 if (requested == AudioManager.MODE_RINGTONE && binder != null && caller.uid >= 10000 &&
                     getters.isNotEmpty()) {
-                    ringing = RingRequest(caller, binder)
-                } else if (ringing?.caller == caller || requested != AudioManager.MODE_NORMAL) {
-                    ringing = null
+                    ringings[caller] = RingRequest(caller, binder)
+                } else {
+                    ringings.remove(caller)
                 }
                 if (requested == AudioManager.MODE_IN_COMMUNICATION && caller.uid >= 10000 &&
                     binder != null && getters.isNotEmpty()
@@ -162,7 +181,7 @@ internal object VoipPlaybackRoute {
             for (select in selections) module.hook(select).intercept { chain ->
                 val caller = Caller(Binder.getCallingUid(), Binder.getCallingPid())
                 val request = chain.args[1]
-                if (request != null && request != 0 && ringing?.caller == caller) ringing = null
+                if (request != null && request != 0) ringings.remove(caller)
                 val handled = if (caller.uid < 10000 || caller != communication?.caller) false else {
                     val identity = Binder.clearCallingIdentity()
                     try {
@@ -181,8 +200,129 @@ internal object VoipPlaybackRoute {
                 if (handled) true else chain.proceed()
             }
             module.log(Log.INFO, TAG, "VoIP hooks installed: ${selections.map { it.parameterTypes[1].simpleName }}")
+            installProximityBlockHooks(module, loader)
         } catch (e: Throwable) {
             module.log(Log.WARN, TAG, "VoIP playback hooks unavailable: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Blocks PROXIMITY_SCREEN_OFF_WAKE_LOCK and DisplayPower(ProximityState)Controller's
+     * proximity sensor while High Quality Two-Way Audio is enabled and AirPods are the
+     * active A2DP audio output (or a VoIP call route is active).
+     *
+     * VoIP apps (e.g. WhatsApp / MBWhatsApp) often acquire PROXIMITY_SCREEN_OFF_WAKE_LOCK
+     * slightly *before* calling AudioManager.setMode(MODE_IN_COMMUNICATION). Checking both
+     * active call state AND "HQ Two-Way enabled + AirPods active A2DP output" ensures the
+     * screen never blanks when the front camera / proximity sensor is covered.
+     */
+    private fun isAirPodsVoipProximityBlocked(module: XposedModule): Boolean {
+        if (mediaCall != null) return true
+        if (hasActiveRinging()) return true
+        if (synchronized(lock) { active != null }) return true
+        if (communication != null) return true
+
+        return runCatching {
+            val prefs = module.getRemotePreferences(VirtualMicIpc.TARGET_PACKAGE)
+            if (!prefs.getBoolean("vendor_id_hook", false) ||
+                !prefs.getBoolean(VoipCapture.CENTRAL, false) ||
+                !prefs.getBoolean(VirtualMicPrefs.KEY_ENABLED, false) ||
+                !prefs.getBoolean(VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
+            ) return@runCatching false
+
+            val app = Class.forName("android.app.ActivityThread")
+                .getMethod("currentApplication").invoke(null) as? Context ?: return@runCatching false
+            val audio = app.getSystemService(AudioManager::class.java) ?: return@runCatching false
+            knownMediaPort(module, audio) != null
+        }.getOrDefault(false)
+    }
+
+    private fun installProximityBlockHooks(module: XposedModule, loader: ClassLoader) {
+        val proximityFlag = android.os.PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK
+        // 1) Block PROXIMITY_SCREEN_OFF_WAKE_LOCK acquisitions in PowerManagerService for user apps
+        runCatching {
+            val pms = loader.loadClass("com.android.server.power.PowerManagerService")
+            val acquireMethods = pms.declaredMethods.filter { m ->
+                m.name == "acquireWakeLockInternal" &&
+                    m.parameterTypes.size >= 2 &&
+                    m.parameterTypes[0] == IBinder::class.java &&
+                    m.parameterTypes[1] == Integer.TYPE
+            }
+            for (method in acquireMethods) {
+                module.hook(method).intercept { chain ->
+                    val flags = chain.args[1] as? Int ?: 0
+                    val callingUid = Binder.getCallingUid()
+                    if ((flags and proximityFlag) != 0 && callingUid >= 10000) {
+                        val identity = Binder.clearCallingIdentity()
+                        val block = try {
+                            isAirPodsVoipProximityBlocked(module)
+                        } finally {
+                            Binder.restoreCallingIdentity(identity)
+                        }
+                        if (block) {
+                            Log.i(TAG, "Blocked PROXIMITY_SCREEN_OFF_WAKE_LOCK uid=$callingUid during AirPods HQ Two-Way")
+                            return@intercept null
+                        }
+                    }
+                    chain.proceed()
+                }
+            }
+            module.log(Log.INFO, TAG, "Proximity WakeLock hook installed (${acquireMethods.size} method(s))")
+        }.onFailure {
+            module.log(Log.WARN, TAG, "Proximity WakeLock hook unavailable: ${it.javaClass.simpleName}")
+        }
+
+        // 2) Suppress proximity sensor enablement & positive events in DisplayPowerProximityStateController
+        //    (Android 14/15/16/17/ColorOS) and legacy DisplayPowerController(2)
+        for (className in listOf(
+            "com.android.server.display.DisplayPowerProximityStateController",
+            "com.android.server.display.DisplayPowerController",
+            "com.android.server.display.DisplayPowerController2"
+        )) {
+            runCatching {
+                val cls = loader.loadClass(className)
+                val enableMethods = cls.declaredMethods.filter { m ->
+                    m.name == "setProximitySensorEnabled" &&
+                        m.parameterTypes.size == 1 &&
+                        m.parameterTypes[0] == java.lang.Boolean.TYPE
+                }
+                for (method in enableMethods) {
+                    module.hook(method).intercept { chain ->
+                        val enable = chain.args[0] as? Boolean ?: false
+                        if (enable && isAirPodsVoipProximityBlocked(module)) {
+                            Log.i(TAG, "Suppressed $className.setProximitySensorEnabled(true) during AirPods HQ Two-Way")
+                            val args = chain.args.toTypedArray()
+                            args[0] = false
+                            return@intercept chain.proceed(args)
+                        }
+                        chain.proceed()
+                    }
+                }
+                val eventMethods = cls.declaredMethods.filter { m ->
+                    m.name == "handleProximitySensorEvent" &&
+                        m.parameterTypes.size == 2 &&
+                        m.parameterTypes[1] == java.lang.Boolean.TYPE
+                }
+                for (method in eventMethods) {
+                    module.hook(method).intercept { chain ->
+                        val positive = chain.args[1] as? Boolean ?: false
+                        if (positive && isAirPodsVoipProximityBlocked(module)) {
+                            Log.i(TAG, "Suppressed $className.handleProximitySensorEvent(positive=true) during AirPods HQ Two-Way")
+                            val args = chain.args.toTypedArray()
+                            args[1] = false
+                            return@intercept chain.proceed(args)
+                        }
+                        chain.proceed()
+                    }
+                }
+                if (enableMethods.isNotEmpty() || eventMethods.isNotEmpty()) {
+                    module.log(
+                        Log.INFO,
+                        TAG,
+                        "Display proximity hook installed on $className (enable=${enableMethods.size}, event=${eventMethods.size})"
+                    )
+                }
+            }
         }
     }
 
@@ -231,10 +371,29 @@ internal object VoipPlaybackRoute {
         if (call != null) {
             if (mediaCall !== call || call.port != port) return false
         } else {
-            if (ring == null || ringing !== ring || !ring.token.isBinderAlive) return false
+            if (ring == null || ringings[caller] !== ring || !ring.token.isBinderAlive) return false
             ring.port = port
         }
-        Log.i(TAG, "WhatsApp legacy SCO kept on A2DP port=$port ringing=${call == null}")
+        Log.i(TAG, "WhatsApp legacy SCO kept on A2DP port=$port ringing=${call == null} uid=${caller.uid}")
+        return true
+    }
+
+    /**
+     * Outgoing WhatsApp / MBWhatsApp calls invoke startBluetoothSco() ~50-100 ms BEFORE
+     * setMode(MODE_IN_COMMUNICATION), without any prior MODE_RINGTONE. Also handles a
+     * second WhatsApp variant ringing concurrently. Suppressing that early SCO request
+     * keeps A2DP active so beginMediaCall() takes over cleanly on A2DP.
+     */
+    private fun handlePreCallLegacySco(module: XposedModule, caller: Caller): Boolean {
+        val app = Class.forName("android.app.ActivityThread")
+            .getMethod("currentApplication").invoke(null) as? Context ?: return false
+        if (!isWhatsAppVariant(app.packageManager.getPackagesForUid(caller.uid))) return false
+        val audio = app.getSystemService(AudioManager::class.java) ?: return false
+        val mode = audio.mode
+        if (mode != AudioManager.MODE_NORMAL && mode != AudioManager.MODE_RINGTONE) return false
+        if (!eligible(app, module, caller, starting = true, ringtone = mode == AudioManager.MODE_RINGTONE)) return false
+        val port = knownMediaPort(module, audio) ?: return false
+        Log.i(TAG, "WhatsApp pre-call legacy SCO kept on A2DP port=$port mode=$mode uid=${caller.uid}")
         return true
     }
 
@@ -251,7 +410,8 @@ internal object VoipPlaybackRoute {
         }
         val known = module.getRemotePreferences(me.kavishdevar.librepods.xposed.coloros.PREFS)
             .getString(me.kavishdevar.librepods.xposed.coloros.KNOWN_AIRPODS, null).orEmpty().split(',')
-        if (target.address.isBlank() || known.none { it.trim().equals(target.address, true) }) {
+        val isNamedAirPods = target.productName?.toString()?.contains("AirPods", ignoreCase = true) == true
+        if (!isNamedAirPods && (target.address.isBlank() || known.none { it.trim().equals(target.address, true) })) {
             Log.i(TAG, "Central VoIP fallback: unknown A2DP device")
             return null
         }
@@ -268,7 +428,7 @@ internal object VoipPlaybackRoute {
         if ((!fromRing && audio.mode != AudioManager.MODE_NORMAL) ||
             !eligible(app, module, caller, starting = true, ringtone = fromRing)) return false
         val port = knownMediaPort(module, audio) ?: return false
-        if (fromRing && ring?.port != port) return false
+        if (fromRing && ring.port != port) return false
         synchronized(lock) {
             val current = mediaCall
             if (current != null) return current.caller == caller && current.port == port && current.token == binder
@@ -363,56 +523,23 @@ internal object VoipPlaybackRoute {
                     }
                 }
                 if (signalled && mediaCall == null) runCatching { signal(0L) }
-                Log.i(TAG, "Media call monitoring ended, playbackConfirmed=$confirmed")
-                if (confirmed && hadCapture && mediaCall == null) {
+                Log.i(TAG, "Media call monitoring ended, playbackConfirmed=$confirmed hadCapture=$hadCapture")
+                if ((confirmed || hadCapture) && mediaCall == null) {
                     refreshPostCallStream(module, app, audio, call)
                 }
             }
         })
     }
 
-    // The offloaded A2DP stream can survive the entire call. Refresh the transport
-    // once after VoIP teardown without sending media keys or disconnecting the profile.
-    @Suppress("DEPRECATION")
+    // Post-call stereo recovery is now performed via a clean A2DP profile reconnect in
+    // VirtualMicManager.stop() once the call and AACP mic teardown have fully settled.
     private fun refreshPostCallStream(
-        module: XposedModule, app: Context, audio: AudioManager, call: MediaCall
+        @Suppress("UNUSED_PARAMETER") module: XposedModule,
+        @Suppress("UNUSED_PARAMETER") app: Context,
+        @Suppress("UNUSED_PARAMETER") audio: AudioManager,
+        call: MediaCall
     ) {
-        handler.postDelayed({
-            try {
-                if (latestCall !== call || mediaCall != null || communication != null ||
-                    ringing != null || synchronized(lock) { active != null } ||
-                    audio.mode != AudioManager.MODE_NORMAL || audio.isBluetoothScoOn ||
-                    !eligible(app, module, call.caller, starting = true) ||
-                    knownMediaPort(module, audio) != call.port) return@postDelayed
-
-                val players = audio.activePlaybackConfigurations
-                if (players.any { it.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION } ||
-                    audio.activeRecordingConfigurations.any {
-                        it.clientAudioSource == android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION
-                    }) return@postDelayed
-                val hasMusic = players.any { player ->
-                    if (player.audioAttributes.usage != AudioAttributes.USAGE_MEDIA) return@any false
-                    val ids = runCatching {
-                        player.javaClass.getMethod("getDeviceIds").invoke(player)
-                    }.getOrNull() as? IntArray
-                    if (ids != null) ids.singleOrNull() == call.port
-                    else (player.javaClass.getMethod("getAudioDeviceInfo").invoke(player)
-                        as? AudioDeviceInfo)?.id == call.port
-                }
-                if (!hasMusic || latestCall !== call || mediaCall != null) return@postDelayed
-
-                val setSuspended = AudioManager::class.java.getMethod("setA2dpSuspended", Boolean::class.javaPrimitiveType)
-                try {
-                    setSuspended.invoke(audio, true)
-                    android.os.SystemClock.sleep(160L)
-                } finally {
-                    setSuspended.invoke(audio, false)
-                }
-                Log.i(TAG, "Post-call stereo: A2DP stream refreshed on port ${call.port}")
-            } catch (e: Throwable) {
-                Log.w(TAG, "Post-call stereo: A2DP refresh failed", e.cause ?: e)
-            }
-        }, 1600L)
+        Log.i(TAG, "Post-call stereo: delegated to VirtualMicManager A2DP reconnect (port=${call.port})")
     }
 
     private fun playback(audio: AudioManager, caller: Caller, id: Int): Playback = runCatching {
