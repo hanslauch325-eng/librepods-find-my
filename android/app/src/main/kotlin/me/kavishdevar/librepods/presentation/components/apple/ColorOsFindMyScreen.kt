@@ -29,6 +29,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -90,6 +91,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -264,55 +266,76 @@ private fun ColorOsFindMyLoginScreen(
         }
     }
 
-    CouiPage(
-        title = "Sign in with iCloud",
-        onBack = { if (!busy) onBack() },
-        topBarStyle = CouiTopBarStyle.Large
-    ) {
-        item(key = "intro_card") {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 14.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Locate your AirPods with Find My",
-                        style = COUITheme.textStyles.headlineXS,
-                        color = colors.labelPrimary
-                    )
-                    Text(
-                        text = "Sign in with your Apple Account, verify two-factor authentication, and enter your Apple device passcode to recover your Find My keys from iCloud Escrow.",
-                        style = COUITheme.textStyles.bodyS,
-                        color = colors.labelSecondary
-                    )
-                    statusMessage?.let { msg ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (statusIsError) Color(0xFFB3261E)
-                                    else colors.container4
-                                )
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            Text(
-                                text = msg,
-                                style = COUITheme.textStyles.bodyS,
-                                color = if (statusIsError) Color.White else colors.labelPrimary
-                            )
-                        }
-                    }
+    val step = when {
+        authenticated -> 3
+        methods.isNotEmpty() -> 2
+        else -> 1
+    }
+    val stepProgress by animateFloatAsState(
+        targetValue = step / 3f,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "couiLoginStepProgress"
+    )
+
+    suspend fun loadEscrowDevices() {
+        setStatus(context.getString(R.string.find_my_login_loading_devices))
+        addLog("Loading Escrow devices…")
+        val body = withContext(Dispatchers.IO) { importer.exportBeacons("", null) }
+        addLog(body.take(400))
+        val json = runCatching { JSONObject(body) }.getOrNull()
+        escrowDevices = parseArray(json?.optJSONArray("escrowDevices"))
+        if (escrowDevices.isNotEmpty()) {
+            selectedRecord = escrowDevices.first().optString("label").takeIf { it.isNotBlank() }
+            statusMessage = null
+            statusIsError = false
+        } else {
+            setStatus(
+                json?.optString("message").orEmpty()
+                    .ifBlank { context.getString(R.string.find_my_login_no_devices) },
+                isError = true
+            )
+        }
+    }
+
+    suspend fun onAuthenticated() {
+        authenticated = true
+        methods = emptyList()
+        requestedMethod = null
+        FindMyAccountManager.saveAccountSnapshot(context, importer)
+            .onSuccess { addLog("Account snapshot: $it") }
+            .onFailure { addLog("Account snapshot failed: ${it.message}") }
+        loadEscrowDevices()
+    }
+
+    fun submit2faCode(entered: String) {
+        val method = requestedMethod ?: selectedMethod
+        setStatus(context.getString(R.string.find_my_login_verifying))
+        addLog("Submitting 2FA code for #$method…")
+        runStep {
+            val body = withContext(Dispatchers.IO) { importer.submit2fa(method, entered) }
+            addLog(body.take(400))
+            val json = runCatching { JSONObject(body) }.getOrNull()
+            when {
+                json?.optBoolean("ok") != true -> setStatus(
+                    json?.optString("message").orEmpty()
+                        .ifBlank { context.getString(R.string.find_my_login_code_failed) },
+                    isError = true
+                )
+                json.optString("status") == "authenticated" -> onAuthenticated()
+                else -> {
+                    parseMethods(json.optJSONArray("methods")).takeIf { it.isNotEmpty() }?.let { methods = it }
+                    setStatus(context.getString(R.string.find_my_login_code_rejected), isError = true)
                 }
             }
         }
+    }
 
+    CouiPage(
+        title = "Find My",
+        onBack = { if (!busy) onBack() },
+        topBarStyle = CouiTopBarStyle.Large
+    ) {
+        // Quick Find Nearby card (no iCloud needed)
         item(key = "nearby_no_icloud_card") {
             Card(
                 modifier = Modifier
@@ -330,7 +353,7 @@ private fun ColorOsFindMyLoginScreen(
                         color = colors.labelPrimary
                     )
                     Text(
-                        text = "Locate your earbuds and open Charging Case using local Bluetooth signal strength (RSSI) and play Bud sounds without signing in.",
+                        text = "Locate your earbuds and open Charging Case using local Bluetooth signal strength (RSSI) and play Bud sounds without signing in to iCloud.",
                         style = COUITheme.textStyles.bodyS,
                         color = colors.labelSecondary
                     )
@@ -340,103 +363,8 @@ private fun ColorOsFindMyLoginScreen(
                         colors = ButtonDefaults.buttonColorsPrimary(),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Open Find Nearby")
-                    }
-                }
-            }
-        }
-
-        // Step 1: Apple Account Sign-In
-        item(key = "step1_login") {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 14.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "1 · Apple Account",
-                        style = COUITheme.textStyles.bodyL.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.labelPrimary
-                    )
-                    TextField(
-                        value = appleId,
-                        onValueChange = { appleId = it },
-                        label = "Apple Account (Email)",
-                        singleLine = true,
-                        enabled = !busy,
-                        showClearButton = true,
-                        backgroundMode = TextFieldMode.Rectangle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    TextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = "Password",
-                        singleLine = true,
-                        enabled = !busy,
-                        showPasswordToggle = true,
-                        initialPasswordVisible = false,
-                        backgroundMode = TextFieldMode.Rectangle,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            val id = appleId.trim().lowercase(Locale.ROOT)
-                            val secret = password
-                            if (id.isEmpty() || secret.isEmpty()) {
-                                setStatus("Please enter your Apple Account and password.", isError = true)
-                                return@Button
-                            }
-                            password = ""
-                            setStatus("Signing in with Apple Account…")
-                            addLog("Signing in…")
-                            runStep {
-                                val body = withContext(Dispatchers.IO) { importer.login(id, secret) }
-                                addLog("-> ${body.take(400)}")
-                                val json = runCatching { JSONObject(body) }.getOrNull()
-                                android.util.Log.w(
-                                    "FindMyLogin",
-                                    "login ok=${json?.optBoolean("ok")} status=${json?.optString("status")} code=${json?.optString("code")} msg=${json?.optString("message")}"
-                                )
-                                if (json?.optBoolean("ok") == true) {
-                                    val status = json.optString("status")
-                                    authenticated = status == "authenticated"
-                                    methods = parseMethods(json.optJSONArray("methods"))
-                                    selectedMethod = methods.firstOrNull()?.first ?: 0
-                                    if (authenticated) {
-                                        setStatus("Signed in. Load your Escrow device below to recover Find My keys.")
-                                        FindMyAccountManager.saveAccountSnapshot(context, importer)
-                                            .onSuccess { addLog("Account snapshot: $it") }
-                                            .onFailure { addLog("Account snapshot failed: ${it.message}") }
-                                    } else if (methods.isNotEmpty()) {
-                                        setStatus("Two-factor authentication required. Select a method and request a code.")
-                                    } else {
-                                        setStatus("Sign-in status: $status")
-                                    }
-                                } else {
-                                    val rawErr = json?.optString("message").orEmpty().ifBlank { "Sign-in failed." }
-                                    val formatted = if (rawErr.contains("ec=-20970") && rawErr.contains("beforePassword=True")) {
-                                        "$rawErr\n\nTip: Apple rejected the account lookup before checking your password. Make sure you entered your primary Apple Account email (try typing it manually without Autofill) and verify your account is active at account.apple.com."
-                                    } else {
-                                        rawErr
-                                    }
-                                    setStatus(formatted, isError = true)
-                                }
-                            }
-                        },
-                        enabled = !busy,
-                        colors = ButtonDefaults.buttonColorsPrimary(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
                         Text(
-                            text = if (busy) "Working…" else "Sign In",
+                            text = "Open Find Nearby",
                             color = colors.onPrimary
                         )
                     }
@@ -444,280 +372,375 @@ private fun ColorOsFindMyLoginScreen(
             }
         }
 
-        // Step 2: Two-Factor Authentication
-        if (methods.isNotEmpty()) {
-            item(key = "step2_2fa") {
-                Card(
+        // Section label matching FindMyLoginCard
+        item(key = "login_section_header") {
+            Text(
+                text = stringResource(R.string.find_my_login_title),
+                style = COUITheme.textStyles.bodyS.copy(fontWeight = FontWeight.Medium),
+                color = colors.primary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(top = 4.dp, bottom = 8.dp)
+            )
+        }
+
+        // Unified COUI 17 3-Step Wizard Card
+        item(key = "coui_login_wizard_card") {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp)
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 14.dp)
+                        .animateContentSize()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                    // Step header + COUI progress indicator
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "2 · Two-Factor Authentication",
-                            style = COUITheme.textStyles.bodyL.copy(fontWeight = FontWeight.SemiBold),
+                            text = stringResource(R.string.find_my_login_step, step, 3),
+                            style = COUITheme.textStyles.bodyS.copy(fontWeight = FontWeight.Medium),
+                            color = colors.primary
+                        )
+                        LinearProgressIndicator(
+                            progress = stepProgress,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = stringResource(
+                                when (step) {
+                                    1 -> R.string.find_my_login_account_title
+                                    2 -> R.string.find_my_login_2fa_title
+                                    else -> R.string.find_my_login_recover_title
+                                }
+                            ),
+                            style = COUITheme.textStyles.headlineXS,
                             color = colors.labelPrimary
                         )
-                        methods.forEach { (index, type, label) ->
-                            BasicComponent(
-                                title = "#$index $type",
-                                summary = label,
-                                selected = selectedMethod == index,
-                                enabled = !busy,
-                                onClick = { selectedMethod = index }
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                requestedMethod = selectedMethod
-                                setStatus("Requesting verification code…")
-                                addLog("Requesting 2FA code for #$selectedMethod…")
-                                runStep {
-                                    val body = withContext(Dispatchers.IO) { importer.request2fa(selectedMethod) }
-                                    addLog(body)
-                                    val json = runCatching { JSONObject(body) }.getOrNull()
-                                    if (json?.optBoolean("ok") == true) {
-                                        setStatus("Verification code sent. Enter the 6-digit code below.")
-                                    } else {
-                                        setStatus(
-                                            json?.optString("message").orEmpty().ifBlank { "Failed to request code." },
-                                            isError = true
-                                        )
-                                    }
+                        Text(
+                            text = stringResource(
+                                when (step) {
+                                    1 -> R.string.find_my_login_account_description
+                                    2 -> R.string.find_my_login_2fa_description
+                                    else -> R.string.find_my_login_recover_description
                                 }
-                            },
-                            enabled = !busy,
-                            colors = ButtonDefaults.buttonColors(),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Request Code", color = colors.labelPrimary)
-                        }
-                        TextField(
-                            value = code,
-                            onValueChange = { code = it },
-                            label = "6-Digit Verification Code",
-                            singleLine = true,
-                            enabled = !busy,
-                            showClearButton = true,
-                            backgroundMode = TextFieldMode.Rectangle,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.fillMaxWidth()
+                            ),
+                            style = COUITheme.textStyles.bodyS,
+                            color = colors.labelSecondary
                         )
-                        Button(
-                            onClick = {
-                                val entered = code.trim()
-                                if (entered.isEmpty()) {
-                                    setStatus("Please enter the 6-digit verification code.", isError = true)
-                                    return@Button
-                                }
-                                code = ""
-                                val method = requestedMethod ?: selectedMethod
-                                setStatus("Verifying code…")
-                                addLog("Submitting 2FA code for #$method…")
-                                runStep {
-                                    val body = withContext(Dispatchers.IO) { importer.submit2fa(method, entered) }
-                                    addLog(body.take(400))
-                                    val json = runCatching { JSONObject(body) }.getOrNull()
-                                    if (json?.optBoolean("ok") == true) {
-                                        authenticated = json.optString("status") == "authenticated"
-                                        if (authenticated) {
-                                            methods = emptyList()
-                                            requestedMethod = null
-                                            setStatus("Two-factor authentication verified. Load your Escrow device below.")
-                                            FindMyAccountManager.saveAccountSnapshot(context, importer)
-                                                .onSuccess { addLog("Account snapshot: $it") }
-                                                .onFailure { addLog("Account snapshot failed: ${it.message}") }
-                                        } else if (!json.optBoolean("accepted", true)) {
-                                            methods = parseMethods(json.optJSONArray("methods"))
-                                            setStatus("Verification code was not accepted. Request a new code and try again.", isError = true)
-                                        }
-                                    } else {
-                                        setStatus(
-                                            json?.optString("message").orEmpty().ifBlank { "Code verification failed." },
-                                            isError = true
-                                        )
-                                    }
-                                }
-                            },
-                            enabled = !busy,
-                            colors = ButtonDefaults.buttonColorsPrimary(),
-                            modifier = Modifier.fillMaxWidth()
+                    }
+
+                    // Inline status / error pill banner
+                    statusMessage?.let { msg ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (statusIsError) Color(0xFFB3261E)
+                                    else colors.container4
+                                )
+                                .padding(horizontal = 14.dp, vertical = 11.dp)
                         ) {
                             Text(
-                                text = if (busy) "Verifying…" else "Verify Code",
-                                color = colors.onPrimary
+                                text = msg,
+                                style = COUITheme.textStyles.bodyS,
+                                color = if (statusIsError) Color.White else colors.labelPrimary
                             )
                         }
                     }
-                }
-            }
-        }
 
-        // Step 3: Escrow Device Passcode & Key Recovery
-        if (authenticated) {
-            item(key = "step3_escrow") {
-                LaunchedEffect(authenticated) {
-                    if (escrowDevices.isEmpty() && !busy) {
-                        setStatus("Loading iCloud Escrow devices…")
-                        addLog("Auto-loading Escrow devices…")
-                        runStep {
-                            val body = withContext(Dispatchers.IO) { importer.exportBeacons("", null) }
-                            addLog(body.take(400))
-                            val json = runCatching { JSONObject(body) }.getOrNull()
-                            escrowDevices = parseArray(json?.optJSONArray("escrowDevices"))
-                            if (escrowDevices.isNotEmpty() && selectedRecord == null) {
-                                selectedRecord = escrowDevices.first().optString("label").takeIf { it.isNotBlank() }
-                            }
-                            if (escrowDevices.isNotEmpty()) {
-                                setStatus("Found ${escrowDevices.size} Escrow device(s). Enter your iPhone passcode.")
-                            } else {
-                                setStatus(
-                                    json?.optString("message").orEmpty().ifBlank { "No Escrow devices returned." },
-                                    isError = true
+                    // Active step body
+                    when (step) {
+                        1 -> {
+                            val canSignIn = !busy && appleId.isNotBlank() && password.isNotEmpty()
+                            TextField(
+                                value = appleId,
+                                onValueChange = { appleId = it },
+                                label = stringResource(R.string.find_my_login_account_field),
+                                singleLine = true,
+                                enabled = !busy,
+                                showClearButton = true,
+                                backgroundMode = TextFieldMode.Rectangle,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            TextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = stringResource(R.string.find_my_login_password_field),
+                                singleLine = true,
+                                enabled = !busy,
+                                showPasswordToggle = true,
+                                initialPasswordVisible = false,
+                                backgroundMode = TextFieldMode.Rectangle,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    val id = appleId.trim().lowercase(Locale.ROOT)
+                                    val secret = password
+                                    if (id.isEmpty() || secret.isEmpty()) return@Button
+                                    password = ""
+                                    setStatus(context.getString(R.string.find_my_login_signing_in))
+                                    addLog("Signing in…")
+                                    runStep {
+                                        val body = withContext(Dispatchers.IO) { importer.login(id, secret) }
+                                        addLog("-> ${body.take(400)}")
+                                        val json = runCatching { JSONObject(body) }.getOrNull()
+                                        android.util.Log.w(
+                                            "FindMyLogin",
+                                            "login ok=${json?.optBoolean("ok")} status=${json?.optString("status")} code=${json?.optString("code")} msg=${json?.optString("message")}"
+                                        )
+                                        if (json?.optBoolean("ok") == true) {
+                                            val status = json.optString("status")
+                                            methods = parseMethods(json.optJSONArray("methods"))
+                                            selectedMethod = methods.firstOrNull()?.first ?: 0
+                                            when {
+                                                status == "authenticated" -> onAuthenticated()
+                                                methods.isNotEmpty() -> {
+                                                    statusMessage = null
+                                                    statusIsError = false
+                                                }
+                                                else -> setStatus(
+                                                    context.getString(R.string.find_my_login_unexpected_status, status),
+                                                    isError = true
+                                                )
+                                            }
+                                        } else {
+                                            val rawErr = json?.optString("message").orEmpty()
+                                                .ifBlank { context.getString(R.string.find_my_login_failed) }
+                                            val formatted = if (rawErr.contains("ec=-20970") && rawErr.contains("beforePassword=True")) {
+                                                context.getString(R.string.find_my_login_account_rejected) + "\n\n" + rawErr
+                                            } else {
+                                                rawErr
+                                            }
+                                            setStatus(formatted, isError = true)
+                                        }
+                                    }
+                                },
+                                enabled = canSignIn,
+                                colors = ButtonDefaults.buttonColorsPrimary(),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.find_my_login_sign_in),
+                                    color = colors.onPrimary
                                 )
                             }
                         }
-                    }
-                }
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 14.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "3 · Recover Find My Keys (Escrow)",
-                            style = COUITheme.textStyles.bodyL.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.labelPrimary
-                        )
-                        Button(
-                            onClick = {
-                                setStatus("Loading iCloud Escrow devices…")
-                                addLog("Loading Escrow devices…")
-                                runStep {
-                                    val body = withContext(Dispatchers.IO) { importer.exportBeacons("", null) }
-                                    addLog(body.take(400))
-                                    val json = runCatching { JSONObject(body) }.getOrNull()
-                                    escrowDevices = parseArray(json?.optJSONArray("escrowDevices"))
-                                    if (escrowDevices.isNotEmpty()) {
-                                        selectedRecord = escrowDevices.first().optString("label").takeIf { it.isNotBlank() }
+
+                        2 -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                methods.forEach { (index, type, label) ->
+                                    val methodName = when {
+                                        type.contains("sms", ignoreCase = true) ->
+                                            stringResource(R.string.find_my_login_method_sms)
+                                        type.contains("trusted", ignoreCase = true) ->
+                                            stringResource(R.string.find_my_login_method_trusted_device)
+                                        else -> type
                                     }
-                                    if (escrowDevices.isNotEmpty()) {
-                                        setStatus("Found ${escrowDevices.size} Escrow device(s). Select one and enter its passcode.")
-                                    } else {
-                                        setStatus(
-                                            json?.optString("message").orEmpty().ifBlank { "No Escrow devices returned." },
-                                            isError = true
+                                    BasicComponent(
+                                        title = methodName,
+                                        summary = label,
+                                        selected = selectedMethod == index,
+                                        enabled = !busy,
+                                        onClick = { selectedMethod = index }
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    requestedMethod = selectedMethod
+                                    setStatus(context.getString(R.string.find_my_login_requesting_code))
+                                    addLog("Requesting 2FA code for #$selectedMethod…")
+                                    runStep {
+                                        val body = withContext(Dispatchers.IO) { importer.request2fa(selectedMethod) }
+                                        addLog(body)
+                                        val json = runCatching { JSONObject(body) }.getOrNull()
+                                        if (json?.optBoolean("ok") == true) {
+                                            statusMessage = null
+                                            statusIsError = false
+                                        } else {
+                                            setStatus(
+                                                json?.optString("message").orEmpty()
+                                                    .ifBlank { context.getString(R.string.find_my_login_code_request_failed) },
+                                                isError = true
+                                            )
+                                        }
+                                    }
+                                },
+                                enabled = !busy,
+                                colors = ButtonDefaults.buttonColors(),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (requestedMethod != null) R.string.find_my_login_resend_code
+                                        else R.string.find_my_login_send_code
+                                    ),
+                                    color = colors.labelPrimary
+                                )
+                            }
+                            TextField(
+                                value = code,
+                                onValueChange = { input ->
+                                    val digits = input.filter(Char::isDigit).take(6)
+                                    code = digits
+                                    if (digits.length == 6 && !busy) {
+                                        code = ""
+                                        submit2faCode(digits)
+                                    }
+                                },
+                                label = stringResource(R.string.find_my_login_code_field),
+                                singleLine = true,
+                                enabled = !busy,
+                                showClearButton = true,
+                                backgroundMode = TextFieldMode.Rectangle,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = stringResource(R.string.find_my_login_code_hint),
+                                style = COUITheme.textStyles.bodyXS,
+                                color = colors.labelSecondary
+                            )
+                        }
+
+                        else -> {
+                            val fallbackName = stringResource(R.string.find_my_login_apple_device)
+                            if (escrowDevices.isEmpty()) {
+                                if (!busy) {
+                                    Button(
+                                        onClick = { runStep { loadEscrowDevices() } },
+                                        colors = ButtonDefaults.buttonColorsPrimary(),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.find_my_login_retry_devices),
+                                            color = colors.onPrimary
                                         )
                                     }
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    escrowDevices.forEach { device ->
+                                        val label = device.optString("label")
+                                        val title = device.optString("deviceName").ifBlank { fallbackName }
+                                        val summary = listOf(
+                                            device.optString("deviceModel"),
+                                            device.optString("serial")
+                                        ).filter { it.isNotBlank() }
+                                            .joinToString(" · ")
+                                            .ifBlank { label.takeLast(12) }
+                                        BasicComponent(
+                                            title = title,
+                                            summary = summary,
+                                            selected = selectedRecord == label,
+                                            enabled = !busy,
+                                            onClick = { selectedRecord = label }
+                                        )
+                                    }
+                                }
+                                val selectedName = escrowDevices
+                                    .firstOrNull { it.optString("label") == selectedRecord }
+                                    ?.optString("deviceName").orEmpty().ifBlank { fallbackName }
+                                val canRecover = !busy && passcode.isNotBlank()
+                                TextField(
+                                    value = passcode,
+                                    onValueChange = { passcode = it },
+                                    label = stringResource(R.string.find_my_login_passcode_field, selectedName),
+                                    singleLine = true,
+                                    enabled = !busy,
+                                    showPasswordToggle = true,
+                                    initialPasswordVisible = false,
+                                    backgroundMode = TextFieldMode.Rectangle,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        val pin = passcode.trim()
+                                        if (pin.isEmpty()) return@Button
+                                        passcode = ""
+                                        setStatus(context.getString(R.string.find_my_login_recovering))
+                                        runStep {
+                                            val record = selectedRecord?.takeIf { it.isNotBlank() }
+                                                ?: escrowDevices.firstOrNull()?.optString("label")?.takeIf { it.isNotBlank() }
+                                            addLog("Recovering BeaconStore for ${record?.takeLast(10) ?: "(default)"}…")
+                                            val body = withContext(Dispatchers.IO) { importer.exportBeacons(pin, record) }
+                                            val json = runCatching { JSONObject(body) }.getOrNull()
+                                            val beacons = json?.optJSONArray("beacons")
+                                            if (json?.optBoolean("ok") == true && beacons != null) {
+                                                addLog("BeaconStore: ${beacons.length()} record(s)")
+                                                val result = FindMyAccountManager.saveRecoveredBeacons(context, importer, beacons)
+                                                result.logs.forEach { addLog(it) }
+                                                if (result.savedKeys) {
+                                                    statusMessage = null
+                                                    statusIsError = false
+                                                    onKeysRecovered()
+                                                } else {
+                                                    setStatus(
+                                                        result.error ?: context.getString(R.string.find_my_login_save_failed),
+                                                        isError = true
+                                                    )
+                                                }
+                                            } else {
+                                                addLog(body.take(400))
+                                                setStatus(
+                                                    json?.optString("message").orEmpty()
+                                                        .ifBlank { context.getString(R.string.find_my_login_recover_failed) },
+                                                    isError = true
+                                                )
+                                            }
+                                        }
+                                    },
+                                    enabled = canRecover,
+                                    colors = ButtonDefaults.buttonColorsPrimary(),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.find_my_login_recover),
+                                        color = colors.onPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Clean "Start over" button shown on Step 2 and Step 3
+                    if (step > 1) {
+                        Button(
+                            onClick = {
+                                methods = emptyList()
+                                authenticated = false
+                                escrowDevices = emptyList()
+                                selectedRecord = null
+                                requestedMethod = null
+                                password = ""
+                                code = ""
+                                passcode = ""
+                                statusMessage = null
+                                statusIsError = false
+                                addLog("Resetting session…")
+                                runStep {
+                                    val body = withContext(Dispatchers.IO) { importer.resetSession() }
+                                    addLog(body)
                                 }
                             },
                             enabled = !busy,
                             colors = ButtonDefaults.buttonColors(),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Load Escrow Devices", color = colors.labelPrimary)
-                        }
-                        escrowDevices.forEach { device ->
-                            val label = device.optString("label")
-                            val title = buildString {
-                                append(device.optString("deviceName", "Apple Device"))
-                                append(" · ").append(device.optString("deviceModel", "?"))
-                            }
-                            val summary = buildString {
-                                device.optString("serial").takeIf { it.isNotEmpty() }
-                                    ?.let { append(it).append(" · ") }
-                                append(label.takeLast(12))
-                            }
-                            BasicComponent(
-                                title = title,
-                                summary = summary,
-                                selected = selectedRecord == label,
-                                enabled = !busy,
-                                onClick = { selectedRecord = label }
-                            )
-                        }
-                        TextField(
-                            value = passcode,
-                            onValueChange = { passcode = it },
-                            label = "Device Passcode (iPhone PIN)",
-                            singleLine = true,
-                            enabled = !busy,
-                            showPasswordToggle = true,
-                            initialPasswordVisible = false,
-                            backgroundMode = TextFieldMode.Rectangle,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            onClick = {
-                                val pin = passcode.trim()
-                                if (pin.isEmpty()) {
-                                    setStatus("Please enter your device passcode.", isError = true)
-                                    return@Button
-                                }
-                                passcode = ""
-                                setStatus("Recovering Find My keys from iCloud…")
-                                runStep {
-                                    var record = selectedRecord?.takeIf { it.isNotBlank() }
-                                        ?: escrowDevices.firstOrNull()?.optString("label")?.takeIf { it.isNotBlank() }
-                                    if (record == null) {
-                                        addLog("Fetching Escrow device list before key recovery…")
-                                        val optBody = withContext(Dispatchers.IO) { importer.exportBeacons("", null) }
-                                        val optJson = runCatching { JSONObject(optBody) }.getOrNull()
-                                        val fetched = parseArray(optJson?.optJSONArray("escrowDevices"))
-                                        if (fetched.isNotEmpty()) {
-                                            escrowDevices = fetched
-                                            record = fetched.first().optString("label").takeIf { it.isNotBlank() }
-                                            selectedRecord = record
-                                        } else {
-                                            addLog(optBody.take(400))
-                                            setStatus(
-                                                optJson?.optString("message").orEmpty()
-                                                    .ifBlank { "No iCloud Escrow devices found on this account." },
-                                                isError = true
-                                            )
-                                            return@runStep
-                                        }
-                                    }
-                                    addLog("Recovering BeaconStore for ${record?.takeLast(10) ?: "(default)"}…")
-                                    val body = withContext(Dispatchers.IO) { importer.exportBeacons(pin, record) }
-                                    val json = runCatching { JSONObject(body) }.getOrNull()
-                                    val beacons = json?.optJSONArray("beacons")
-                                    if (json?.optBoolean("ok") == true && beacons != null) {
-                                        addLog("BeaconStore: ${beacons.length()} record(s)")
-                                        val result = FindMyAccountManager.saveRecoveredBeacons(context, importer, beacons)
-                                        result.logs.forEach { addLog(it) }
-                                        if (result.savedKeys) {
-                                            setStatus("Recovered ${result.recordCount} Find My key record(s).")
-                                            onKeysRecovered()
-                                        } else {
-                                            setStatus(result.error ?: "Failed to save recovered keys.", isError = true)
-                                        }
-                                    } else {
-                                        addLog(body.take(400))
-                                        setStatus(
-                                            json?.optString("message").orEmpty().ifBlank { "Key recovery failed. Check your passcode and try again." },
-                                            isError = true
-                                        )
-                                    }
-                                }
-                            },
-                            enabled = !busy,
-                            colors = ButtonDefaults.buttonColorsPrimary(),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
                             Text(
-                                text = if (busy) "Recovering Keys…" else "Recover Find My Keys",
-                                color = colors.onPrimary
+                                text = stringResource(R.string.find_my_login_start_over),
+                                color = colors.labelPrimary
                             )
                         }
                     }
@@ -725,33 +748,17 @@ private fun ColorOsFindMyLoginScreen(
             }
         }
 
-        // Session actions
-        item(key = "session_actions") {
-            CouiCardSection(title = "Session") {
-                item {
-                    BasicComponent(
-                        title = "Reset Session",
-                        summary = "Start the iCloud sign-in flow over",
-                        enabled = !busy,
-                        onClick = {
-                            methods = emptyList()
-                            authenticated = false
-                            escrowDevices = emptyList()
-                            selectedRecord = null
-                            requestedMethod = null
-                            password = ""
-                            code = ""
-                            passcode = ""
-                            setStatus("Session reset. You can sign in again.")
-                            addLog("Resetting session…")
-                            runStep {
-                                val body = withContext(Dispatchers.IO) { importer.resetSession() }
-                                addLog(body)
-                            }
-                        }
-                    )
-                }
-            }
+        // Privacy footnote matching FindMyLoginCard
+        item(key = "login_privacy_footer") {
+            Text(
+                text = stringResource(R.string.find_my_login_privacy),
+                style = COUITheme.textStyles.bodyXS,
+                color = colors.labelSecondary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 16.dp)
+            )
         }
 
         if (debugMode) {
