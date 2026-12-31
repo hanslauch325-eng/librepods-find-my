@@ -952,7 +952,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         }
         addPref(catUnpair, unpairPref)
 
-        Log.i(TAG, "Injected native ColorOS Stufe 1 + Bluetooth preferences")
+        Log.i(TAG, "Injected native ColorOS Stage 1 + Bluetooth preferences")
     }
 
     private fun oplusBluetoothDevice(device: BluetoothDevice): Any? = runCatching {

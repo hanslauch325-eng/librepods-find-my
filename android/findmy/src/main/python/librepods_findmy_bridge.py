@@ -1,19 +1,19 @@
-"""Bruecke zwischen LibrePods (Kotlin/Java) und dem eingebetteten CPython.
+"""Bridge between LibrePods (Kotlin/Java) and the embedded CPython runtime.
 
-Zwei Aufgaben:
+Two responsibilities:
 
-1. **Smoke-Test** - prueft auf dem Geraet, ob CPython und alle nativen Wheels laden,
-   bevor irgendetwas vom Login-Pfad abhaengt.
-2. **iCloud-Import** - `login` / `request_2fa` / `submit_2fa` / `export_beacons` /
-   `reset_session` als JSON-Ein-/Ausgaenge.
+1. **Smoke test** - verifies on-device that CPython and all native wheels load before
+   anything depends on the login path.
+2. **iCloud import** - `login` / `request_2fa` / `submit_2fa` / `export_beacons` /
+   `reset_session` with JSON inputs and outputs.
 
-Vertrag nach Kotlin: **nur JSON-Strings und Primitive**. Es wandert kein `PyObject`
-(kein `AppleAccount`, keine 2FA-Methode) ueber die Grenze; die laufende Sitzung lebt
-gekapselt in `_session` und wird von `reset_session()` verworfen.
+Contract toward Kotlin: **JSON strings and primitives only**. No `PyObject` (no
+`AppleAccount`, no 2FA method object) crosses the boundary; the active session lives
+encapsulated inside `_session` and is discarded by `reset_session()`.
 
-Anisette kommt ueber einen **Callback** (spaeter `:macadi`), nicht aus einem Emulator:
-`unicorn` ist hier bewusst nur ein Stub, jeder Versuch lokal zu emulieren liefe sofort
-dagegen. `BridgeAnisetteProvider` ist die Naht dafuer.
+Anisette comes via a **callback** (`:macadi`), not from an in-Python emulator: `unicorn`
+here is intentionally just a stub, so any attempt to emulate locally fails immediately.
+`BridgeAnisetteProvider` is the integration seam for it.
 """
 
 from __future__ import annotations
@@ -27,11 +27,11 @@ import threading
 import traceback
 
 # --------------------------------------------------------------------------------------
-# Fehlervertrag
+# Error contract
 # --------------------------------------------------------------------------------------
 
-# Codes, die Kotlin unterscheiden kann. Bewusst grob: die UI entscheidet, ob "nochmal
-# versuchen" oder "neu anmelden" hilft, und dafuer reichen diese Klassen.
+# Coarse error codes that Kotlin can distinguish: the UI decides whether "try again" or
+# "sign in again" helps, and these classes are enough for that.
 ERR_NOT_WIRED = "not_wired"
 ERR_NO_HEADER_SOURCE = "no_header_source"
 ERR_NO_SESSION = "no_session"
@@ -47,27 +47,27 @@ def _ok(**payload) -> str:
 
 
 def _fail(code: str, message: str) -> str:
-    # Kein Passwort, kein Code, kein Geraete-Passcode in Meldungen.
+    # Never include passwords, verification codes, or device passcodes in messages.
     return json.dumps(
         {"ok": False, "code": code, "message": message}, ensure_ascii=False
     )
 
 
 def _guard(fn):
-    """Faengt jeden Fehler und macht daraus den strukturierten Fehlervertrag."""
+    """Catches every error and turns it into the structured error contract."""
 
     def wrapper(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
         except _BridgeError as exc:
             return _fail(exc.code, exc.message)
-        except BaseException as exc:  # noqa: BLE001 - nie einen Python-Crash nach Kotlin
+        except BaseException as exc:  # noqa: BLE001 - never leak a Python crash to Kotlin
             first = "".join(
                 traceback.format_exception_only(type(exc), exc)
             ).strip().replace("\n", " ")
-            # Bei Apple's SRP-Ablehnungen ist der **Schritt** die eigentliche Information:
-            # `init` heisst, Apple hat Konto oder Maschine abgelehnt, bevor ein Passwort
-            # geprueft wurde; `complete` heisst, das Passwort war es.
+            # On Apple's SRP rejections, the **step** is the key piece of diagnostic info:
+            # `init` means Apple rejected the account or machine before checking the password;
+            # `complete` means the password itself failed.
             extra = ""
             step = getattr(exc, "step", None)
             ec = getattr(exc, "ec", None)
@@ -92,12 +92,12 @@ class _BridgeError(Exception):
 
 
 # --------------------------------------------------------------------------------------
-# Dauerhafter Event-Loop
+# Persistent event loop
 # --------------------------------------------------------------------------------------
-# FindMy.py arbeitet async (AsyncAppleAccount/aiohttp). Ein eigenes asyncio.run() pro
-# Kotlin-Aufruf wuerde die aiohttp-Session zwischen login() und submit_2fa() schliessen,
-# weil der Loop dazwischen stirbt. Deshalb genau ein Loop in einem Daemon-Thread, in den
-# jeder Aufruf per run_coroutine_threadsafe eintaucht.
+# FindMy.py works asynchronously (AsyncAppleAccount/aiohttp). Calling asyncio.run() per
+# Kotlin invocation would close the aiohttp session between login() and submit_2fa()
+# because the loop dies in between. So we keep a single loop on a daemon thread and submit
+# every call via run_coroutine_threadsafe.
 
 _loop: asyncio.AbstractEventLoop | None = None
 _loop_lock = threading.Lock()
@@ -116,14 +116,14 @@ def _event_loop() -> asyncio.AbstractEventLoop:
         return _loop
 
 
-# Bewusst nicht `_run`: diesen Namen benutzt weiter unten die Smoke-Test-Zeile
-# (`_run("Pruefung", fn)`), und die spaetere Moduldefinition wuerde die erste ueberschreiben.
+# Deliberately not named `_run`: that name is used below by the smoke-test helper
+# (`_run("check", fn)`), and the later module-level definition would overwrite this one.
 def _run_async(coro, timeout: float = 120.0):
-    """Fuehrt ein Coroutine-Objekt im Daemon-Loop aus.
+    """Runs a coroutine object on the daemon event loop.
 
-    Tolerant gegenueber Methoden, die doch synchron sind: `close()` und `request()`
-    koennen je nach Pfad `None` zurueckgeben, und `run_coroutine_threadsafe` wuerde daran
-    mit "object NoneType can't be used in 'await' expression" scheitern.
+    Tolerant of methods that turn out to be synchronous: `close()` and `request()` can
+    return `None` depending on the code path, which would otherwise fail inside
+    `run_coroutine_threadsafe` with "object NoneType can't be used in 'await' expression".
     """
     if coro is None:
         return None
@@ -133,14 +133,14 @@ def _run_async(coro, timeout: float = 120.0):
 
 
 # --------------------------------------------------------------------------------------
-# Anisette ueber Callback  (Naht fuer :macadi)
+# Anisette via callback (seam for :macadi)
 # --------------------------------------------------------------------------------------
 
-_header_source = None  # Java-Objekt mit headersJson(withClientInfo: bool, serial: String) -> String
+_header_source = None  # Java object with headersJson(withClientInfo: bool, serial: String) -> String
 
 
 def set_header_source(source) -> None:
-    """Registriert die Header-Quelle (Kotlin/Java). `None` entfernt sie wieder."""
+    """Registers the header source (Kotlin/Java). Passing `None` unregisters it."""
     global _header_source
     _header_source = source
 
@@ -159,17 +159,17 @@ def _headers_from_source(with_client_info: bool, serial: str) -> dict[str, str]:
 
 
 def _make_provider():
-    """Erzeugt den `BridgeAnisetteProvider`.
+    """Creates `BridgeAnisetteProvider`.
 
-    Bewusst lazy importiert: der Import von `findmy` zieht protobuf, cryptography und
-    aiohttp nach, und der Smoke-Test soll auch dann noch laufen, wenn davon etwas fehlt.
+    Deliberately lazy-imported: importing `findmy` pulls in protobuf, cryptography, and
+    aiohttp, and the smoke test should still run even if one of those is missing.
     """
     from findmy.reports.anisette import BaseAnisetteProvider
 
-    # **Die Identitaet der provisionierten Maschine uebernehmen.** Ohne sie setzt FindMy.py
-    # Client-Info, User-Agent und Serie aus seinen eigenen Voreinstellungen
-    # (CLIENT_SERIAL = "0FINDMYPY001"), waehrend die OTP von *unserer* Maschine kommt - Apple
-    # lehnt den Sign-in dann beim init-Schritt ab (ec=-22410), bevor es das Passwort prueft.
+    # **Adopt the identity of the provisioned machine.** Without it, FindMy.py populates
+    # client info, User-Agent, and serial from its own defaults
+    # (CLIENT_SERIAL = "0FINDMYPY001"), while the OTP comes from *our* machine—Apple then
+    # rejects sign-in at the `init` step (ec=-22410) before even checking the password.
     kwargs = {}
     info = _identity_info()
     if info:
@@ -186,14 +186,14 @@ def _make_provider():
             )
             if info.get("serial"):
                 kwargs["serial"] = info["serial"]
-        except BaseException:  # noqa: BLE001 - dann bleibt es bei den Voreinstellungen
+        except BaseException:  # noqa: BLE001 - fall back to defaults
             kwargs = {}
 
     class BridgeAnisetteProvider(BaseAnisetteProvider):
-        """Anisette-Header aus dem Callback (spaeter `:macadi`).
+        """Anisette headers served via the callback (`:macadi`).
 
-        Die Basisklasse ist abstrakt ueber `get_anisette_headers`, `otp` und `machine`;
-        alle drei beantwortet hier derselbe Callback, damit es nur eine Quelle gibt.
+        The base class requires `get_anisette_headers`, `otp`, and `machine`; all three are
+        answered from the same callback here so there is a single source of truth.
         """
 
         def get_anisette_headers(
@@ -203,22 +203,22 @@ def _make_provider():
 
         @property
         def otp(self) -> str:
-            """`X-Apple-I-MD` - der Einmalcode der Anisette-Maschine."""
+            """`X-Apple-I-MD` - the one-time password of the Anisette machine."""
             return self.get_anisette_headers().get("X-Apple-I-MD", "")
 
         @property
         def machine(self) -> str:
-            """`X-Apple-I-MD-M` - die Provisionierungs-Kennung der Maschine."""
+            """`X-Apple-I-MD-M` - the provisioning machine identifier."""
             return self.get_anisette_headers().get("X-Apple-I-MD-M", "")
 
         @property
         def router(self) -> str:
-            """`X-Apple-I-MD-RINFO` aus CoreADI statt statischem Fallback."""
+            """`X-Apple-I-MD-RINFO` from CoreADI rather than the static fallback."""
             return self.get_anisette_headers().get("X-Apple-I-MD-RINFO") or super().router
 
         @property
         def timestamp(self) -> str:
-            """Sauberes ISO-8601 UTC (`...Z` ohne doppeltes `+00:00Z`) aus dem selben Snapshot."""
+            """Clean ISO-8601 UTC (`...Z` without a duplicate `+00:00Z`) from the same snapshot."""
             return self.get_anisette_headers().get("X-Apple-I-Client-Time") or super().timestamp
 
         @property
@@ -232,30 +232,30 @@ def _make_provider():
 
         @classmethod
         def from_json(cls, val=None):
-            """Wiederherstellung: die Header kommen aus dem Callback, nicht aus JSON."""
+            """Restoration: headers come from the callback, not from serialized JSON."""
             return cls()
 
         def identity_json(self) -> dict:
             return {k: v for k, v in kwargs.get("identity").to_json().items()} if kwargs else {}
 
         async def close(self) -> None:
-            """`AsyncAppleAccount.close` macht `await provider.close()`.
+            """`AsyncAppleAccount.close` executes `await provider.close()`.
 
-            Ein synchrones `close()` wuerde dort als `await None` scheitern
-            ("object NoneType can't be used in 'await' expression"), auch wenn es
-            fachlich nichts zu schliessen gibt.
+            A synchronous `close()` would fail there as `await None`
+            ("object NoneType can't be used in 'await' expression"), even though there is
+            nothing to close here.
             """
             return None
 
         def to_json(self) -> dict:
             return {"type": "librepods-bridge"}
 
-    # Der Konstruktor ist keyword-only: serial/identity nur setzen, wenn sie bekannt sind.
+    # The constructor is keyword-only: only pass serial/identity when known.
     return BridgeAnisetteProvider(**kwargs)
 
 
 # --------------------------------------------------------------------------------------
-# Sitzungszustand
+# Session state
 # --------------------------------------------------------------------------------------
 
 _session: dict = {}
@@ -269,18 +269,18 @@ def _require_session() -> dict:
 
 @_guard
 def reset_session() -> str:
-    """Verwirft die Sitzung und schliesst den Account, falls vorhanden."""
+    """Discards the current session and closes the account if present."""
     global _session
     account = _session.get("account")
 
-    # Erst schliessen, dann vergessen: sonst bleiben aiohttp-Sockets offen und CPython
-    # meldet "Unclosed client session".
+    # Close first, then drop: otherwise aiohttp sockets stay open and CPython warns about
+    # "Unclosed client session".
     if account is not None:
         try:
             closer = getattr(account, "close", None)
             if closer is not None:
                 _run_async(closer(), timeout=10.0)
-        except BaseException:  # noqa: BLE001 - Aufraeumen darf nicht scheitern
+        except BaseException:  # noqa: BLE001 - cleanup must never fail
             pass
 
     _session = {}
@@ -288,22 +288,18 @@ def reset_session() -> str:
 
 
 # --------------------------------------------------------------------------------------
-# Login / 2FA / Export  -  Vertrag steht, Ablauf folgt
+# Login / 2FA / Export
 # --------------------------------------------------------------------------------------
-# Der eigentliche Ablauf liegt in `exporter/icloud.py` (AsyncAppleAccount, Escrow,
-# CloudKit) und wird als naechster Schritt angebunden. Bis dahin liefern die Einstiege
-# den strukturierten Fehler `not_wired` statt eines Crashes - damit ist der JSON-Vertrag
-# inklusive Fehlerform auf dem Geraet pruefbar.
 
 
 _storage_dir: str | None = None
 
 
 def set_storage_dir(path: str) -> None:
-    """Setzt das App-Storage-Verzeichnis (context.filesDir) fuer Identitaet und Caches.
+    """Sets the app storage directory (context.filesDir) for device identity and caches.
 
-    Auf dem Desktop leitet `exporter.device` seine Pfade aus dem Benutzerprofil ab; hier
-    gibt es kein sinnvolles Zuhause, also wird jeder Pfad explizit hierher geleitet.
+    On desktop `exporter.device` derives its paths from the user profile; on Android there
+    is no sensible home directory, so every path is explicitly directed here.
     """
     global _storage_dir
     _storage_dir = path or None
@@ -323,13 +319,13 @@ def _identity_path():
 
 
 def _login_state(value) -> str:
-    """`LoginState` als stabiler String - unabhaengig von der Enum-Darstellung."""
+    """`LoginState` as a stable lowercase string, independent of enum formatting."""
     name = getattr(value, "name", None)
     return str(name or value).lower()
 
 
 def _method_descriptor(index: int, method) -> dict:
-    """Beschreibt eine 2FA-Methode fuer die UI - ohne Rohobjekt nach Kotlin."""
+    """Describes a 2FA method for the UI without passing raw Python objects to Kotlin."""
     kind = type(method).__name__.lower()
     if "trusted" in kind or "device" in kind:
         style = "trusted_device"
@@ -349,7 +345,7 @@ def _method_descriptor(index: int, method) -> dict:
 
 
 def _authenticated_payload(account) -> dict:
-    """Was nach erfolgreichem Login bekannt ist, ohne Secrets im Klartext zu loggen."""
+    """Information known after a successful login, without logging secrets in plaintext."""
     payload = {"ok": True, "status": "authenticated"}
     for attribute in ("dsid", "_dsid"):
         value = getattr(account, attribute, None)
@@ -365,18 +361,18 @@ def login(apple_id: str, password: str) -> str:
     if not apple_id or not password:
         raise _BridgeError(ERR_BAD_ARGUMENT, "Apple Account and password required")
 
-    # Immer bei null anfangen: eine halbe Sitzung aus einem frueheren Versuch wuerde sonst
-    # denselben Account mit einer anderen Anisette-Maschine weiterbenutzen.
+    # Always start fresh: a half-finished session from an earlier attempt would otherwise
+    # reuse the same account with a different Anisette machine.
     reset_session()
-    _identity_path()  # stellt sicher, dass das Storage-Verzeichnis existiert
+    _identity_path()  # ensures the storage directory exists
 
     provider = _make_provider()
     info = _identity_info()
 
-    # **Nicht `icloud.make_account`.** Das uebergibt uid/devid nicht und FindMy erfindet dann
-    # eine zufaellige Device-UUID; zusammen mit unserer X-Apple-I-MD-M ergibt das eine Maschine,
-    # die es nicht gibt (Apple: ec=-22410 im init-Schritt). OpenTagViewer baut den Account aus
-    # demselben Grund direkt und reicht die IDs der Maschine durch.
+    # **Do not use `icloud.make_account`.** It does not pass uid/devid, so FindMy invents a
+    # random device UUID; combined with our X-Apple-I-MD-M that yields a nonexistent machine
+    # (Apple: ec=-22410 at the init step). OpenTagViewer constructs the account directly for
+    # the same reason and forwards the machine's IDs.
     from findmy.reports.account import AsyncAppleAccount
 
     account = AsyncAppleAccount(
@@ -427,7 +423,7 @@ def login(apple_id: str, password: str) -> str:
 
     _session["methods"] = []
     body = _authenticated_payload(account)
-    # Auch auf diesem Weg (Apple fragt nicht immer nach 2FA): PET und Account-Felder melden.
+    # On this path too (Apple does not always prompt for 2FA): report PET and account fields.
     body["pet"] = _pet_status(account)
     body["accountFields"] = _account_fields(account)
     return json.dumps(body, ensure_ascii=False)
@@ -435,11 +431,11 @@ def login(apple_id: str, password: str) -> str:
 
 @_guard
 def account_snapshot() -> str:
-    """`dsid`, `searchPartyToken` und der Export-Zustand - **nur fuer die Ablage**.
+    """`dsid`, `searchPartyToken`, and export state — **for encrypted storage only**.
 
-    Der Aufrufer verschluesselt das Ergebnis und gibt es nicht aus. `searchPartyToken` ist das
-    Basic-Auth-Passwort fuer `acsnservice/fetch`; der PET taugt dort **nicht**, er ist ein
-    anderes Credential.
+    The caller encrypts the result and never logs or displays it. `searchPartyToken` is the
+    HTTP Basic Auth password for `acsnservice/fetch`; PET does **not** work there as it is a
+    different credential.
     """
     session = _require_session()
     account = session["account"]
@@ -463,18 +459,17 @@ def account_snapshot() -> str:
 
 @_guard
 def refresh_tokens() -> str:
-    """Erneuert den `searchPartyToken` **ohne** Passwort und 2FA, solange die Sitzung lebt.
+    """Renews `searchPartyToken` **without** password or 2FA while the session is alive.
 
-    Das geht nur, wenn der Account in diesem App-Lauf angemeldet wurde - die Anmeldedaten
-    werden bewusst nicht gespeichert. Nach einem Neustart ist die Antwort deshalb
-    `needs_login`, und die UI sagt das statt es zu verschweigen.
+    This only works if the account signed in during this app run—credentials are deliberately
+    not persisted. After an app restart the response is therefore `needs_login`, and the UI
+    tells the user explicitly instead of hiding it.
     """
     session = _require_session()
     account = session["account"]
     try:
-        # `request_pet` authentifiziert mit den im Speicher liegenden Daten neu und legt die
-        # frischen Tokens in den Login-Zustand - genau der Weg, den auch FindMy.py bei einem
-        # 401 selbst geht.
+        # `request_pet` re-authenticates using the in-memory session state and populates fresh
+        # tokens in the login state—the exact same path FindMy.py takes internally on a 401.
         _run_async(account.request_pet(), timeout=60.0)
     except BaseException as exc:  # noqa: BLE001
         return _fail(
@@ -537,9 +532,9 @@ def submit_2fa(method_index: int, code: str) -> str:
         body["accountFields"] = _account_fields(account)
         return json.dumps(body, ensure_ascii=False)
 
-    # Nicht angemeldet heisst hier: der Code wurde nicht angenommen. Das ist **kein** Fehler
-    # im Ablauf - der Nutzer braucht nur einen neuen Code (oder die andere Methode). Deshalb
-    # bleibt `ok` wahr, aber `accepted` sagt es der UI klar.
+    # Not authenticated here means the code was rejected. That is **not** a flow error—the
+    # user just needs a new code (or another method). Therefore `ok` stays true while
+    # `accepted` makes the rejection clear to the UI.
     return _ok(
         status="needs_2fa",
         accepted=False,
@@ -548,7 +543,7 @@ def submit_2fa(method_index: int, code: str) -> str:
 
 
 def _identity_info() -> dict:
-    """Die Identitaet der provisionierten Maschine, wie die Java-Seite sie kennt."""
+    """Identity of the provisioned machine as known by the Java side."""
     try:
         if _header_source is None:
             return {}
@@ -562,7 +557,7 @@ def _identity_info() -> dict:
 
 
 def _pet_status(account) -> dict:
-    """Ob der Account ein PET (searchPartyToken) liefert - Laenge, nie der Wert."""
+    """Whether the account provides a PET (searchPartyToken)—length only, never the value."""
     try:
         state = account.to_json()
         data = ((state.get("login") or {}).get("data")) or {}
@@ -575,12 +570,12 @@ def _pet_status(account) -> dict:
     try:
         pet = _run_async(account.request_pet(), timeout=60.0)
         return {"available": bool(pet), "length": len(pet or "")}
-    except BaseException as exc:  # noqa: BLE001 - Status, kein Absturz
+    except BaseException as exc:  # noqa: BLE001 - report status, do not crash
         return {"available": False, "error": type(exc).__name__}
 
 
 def _account_fields(account) -> list:
-    """Feldnamen des Account-Exports - damit 3b weiss, was sich wiederherstellen laesst."""
+    """Top-level field names of the exported account state, showing what can be restored."""
     try:
         state = account.to_json()
         return sorted(state.keys()) if isinstance(state, dict) else []
@@ -589,10 +584,10 @@ def _account_fields(account) -> list:
 
 
 def _shape(value, depth: int = 0):
-    """Form eines Werts: Typ und Laenge, **kein Inhalt**.
+    """Shape of a value: type and length, **never content**.
 
-    Genau das braucht der Struktur-Dump: dass `privateKey` 57 Byte sind und `sharedSecret`
-    32, ohne dass ein Schluessel je im Log landet.
+    Used for structure dumps—e.g. confirming `privateKey` is 57 bytes and `sharedSecret` is
+    32 bytes without ever letting a key reach the logs.
     """
     if value is None:
         return "none"
@@ -628,12 +623,11 @@ def _shape(value, depth: int = 0):
 
 
 def _flatten_beacon(to_owned_beacon_plist, to_key_alignment_plist, group) -> dict:
-    """Ein Beacon-Record in der Form, die `FindMyKeyImport.parse` liest.
+    """Beacon record in the shape expected by `FindMyKeyImport.parse`.
 
-    `to_owned_beacon_plist` legt jeden Schluessel zwei Ebenen tief ab
-    (`{"key": {"data": ...}}`), ein Artefakt des Formats, aus dem es stammt - fuer uns ist das
-    nur eine Verpackung ohne Information. Hier wird sie abgezogen und alles als Base64/ISO
-    ausgegeben, damit Kotlin nichts doppelt parsen muss.
+    `to_owned_beacon_plist` nests every key two levels deep (`{"key": {"data": ...}}`), an
+    artifact of its source format that carries no extra information for us. Strip that
+    wrapper here and emit Base64/ISO strings so Kotlin does not have to parse it twice.
     """
     plist = to_owned_beacon_plist(group.beacon)
 
@@ -663,8 +657,8 @@ def _flatten_beacon(to_owned_beacon_plist, to_key_alignment_plist, group) -> dic
     pairing = plist.get("pairingDate")
     out["pairingDate"] = pairing.isoformat() if hasattr(pairing, "isoformat") else pairing
 
-    # Der Alignment-Record gehoert zu genau diesem Beacon. Ohne ihn startet die Suche bei
-    # Index 0 ab dem Pairing-Datum - bei einem alten Tag zehntausende Schluessel.
+    # The alignment record belongs to this exact beacon. Without it, key derivation starts at
+    # index 0 from the pairing date—tens of thousands of keys for an older tag.
     alignment = getattr(group, "alignment", None)
     if alignment is not None:
         alignment_plist = to_key_alignment_plist(alignment)
@@ -686,12 +680,11 @@ def _flatten_beacon(to_owned_beacon_plist, to_key_alignment_plist, group) -> dic
 
 
 def _account_block(account) -> dict:
-    """Was fuer spaetere Fetches gebraucht wird - **ohne jeden Geheimwert**.
+    """Metadata needed for later fetches — **without any secret values**.
 
-    `account.to_json()` enthaelt `searchPartyToken`, `cloudkitToken`, `mmeAuthToken` und
-    Geschwister, dazu Name und E-Mail des Nutzers. Nichts davon darf in einen Logbericht oder
-    auf einen Screenshot: ausgegeben werden nur **Feldnamen**, der Login-Zustand und die IDs,
-    an denen sich die Maschine wiedererkennt.
+    `account.to_json()` contains `searchPartyToken`, `cloudkitToken`, `mmeAuthToken`, and
+    siblings, plus the user's name and email. None of that may end up in a log report or
+    screenshot: only **field names**, login state, and the machine IDs are emitted.
     """
     block = {"ids": {}, "loginState": None, "dsid": None, "tokens": [], "pet": {}}
     try:
@@ -710,12 +703,11 @@ def _account_block(account) -> dict:
     block["dsid"] = data.get("dsid")
 
     tokens = ((data.get("mobileme_data") or {}).get("tokens")) or {}
-    # Nur die Namen: dass searchPartyToken existiert, ist die Information - der Wert nicht.
+    # Names only: whether searchPartyToken exists is the signal, never its value.
     block["tokens"] = sorted(tokens.keys())
 
-    # **Kein zweites `request_pet()`.** Es kostet eine Re-Authentifizierung und lief hier in
-    # einen Timeout; fuer die Frage "geht spaeter ein Fetch?" genuegt, ob der Token im
-    # Login-Zustand liegt.
+    # **No second `request_pet()`.** It triggers a re-authentication and timed out here; to
+    # answer "will a later fetch work?" checking whether the token is in the login state suffices.
     block["pet"] = {
         "available": bool(tokens.get("searchPartyToken")),
         "fromLoginState": True,
@@ -732,7 +724,7 @@ def _not_viable(options):
 
 
 def _escrow_summary(record) -> dict:
-    """Was die UI zum Auswaehlen braucht - ohne Schlusselmaterial."""
+    """What the UI needs for device selection—without any key material."""
     escrowed = getattr(record, "escrowed_at", None)
     return {
         "label": getattr(record, "label", None),
@@ -745,7 +737,7 @@ def _escrow_summary(record) -> dict:
 
 
 def _jsonable(value, depth: int = 0):
-    """Macht Recovery-Metadaten JSON-faehig, ohne ihre Form zu erfinden."""
+    """Makes recovery metadata JSON-serializable without inventing its schema."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, (bytes, bytearray)):
@@ -763,7 +755,7 @@ def _jsonable(value, depth: int = 0):
         if callable(method):
             try:
                 return _jsonable(method(), depth + 1)
-            except BaseException:  # noqa: BLE001 - Form unbekannt, weiter probieren
+            except BaseException:  # noqa: BLE001 - unknown shape, keep trying
                 pass
     if hasattr(value, "__dict__"):
         return {
@@ -776,31 +768,31 @@ def _jsonable(value, depth: int = 0):
 
 @_guard
 def export_beacons(device_passcode: str, escrow_record_id: str | None = None) -> str:
-    """Zweistufig: ohne `escrow_record_id` die Auswahl liefern, mit ihm die Keys.
+    """Two-stage: without `escrow_record_id` returns the device choices; with it, the keys.
 
-    Ohne Record-Id oeffnet die Funktion nur die Keychain-Sitzung und gibt zurueck, welche
-    Escrow-Geraete im Konto liegen - die UI kann dann gezielt nach *dessen* Passcode fragen.
+    Without a record ID this only opens the keychain session and returns which escrow
+    devices exist on the account so the UI can ask specifically for *that* device's passcode.
     """
     session = _require_session()
     account = session["account"]
-    # Identitaet auch hier: der CloudKit-Client bekommt Geraetename und Serie daraus, und ohne
-    # sie meldet sich ein zweites Geraet in der Liste des Nutzers an (Regel 11).
+    # Reuse identity here too: the CloudKit client takes device name and serial from it, and
+    # without them a second device registers in the user's device list.
     info = _identity_info()
 
     from findmy.keychain.session import AsyncKeychainSession
 
-    # **Ein Mac-Device-Id ist keine UUID.** FindMy's CloudKit-Client macht
-    # `uuid.UUID(account.device_uuid)`; unsere `devid` ist eine Provisioning-UDID
-    # (`00006000-` + 16 Hex), also scheitert das Oeffnen der Keychain-Sitzung mit
-    # "badly formed hexadecimal UUID string", **bevor** irgendetwas gesendet wird.
-    # OpenTagViewer loest das mit einer Ansicht, die `device_uuid` anders beantwortet und
-    # alles andere an den echten Account weiterreicht - dieselbe Funktion, hier importiert.
+    # **A Mac device ID is not a UUID.** FindMy's CloudKit client calls
+    # `uuid.UUID(account.device_uuid)`; our `devid` is a provisioning UDID
+    # (`00006000-` + 16 hex chars), so opening the keychain session fails with
+    # "badly formed hexadecimal UUID string" **before** anything is sent. OpenTagViewer solves
+    # this with a wrapper view that answers `device_uuid` differently while forwarding
+    # everything else to the real account—imported directly from there.
     account_for_cloudkit = account
     try:
         from exporter.icloud import _with_a_uuid_for_cloudkit
 
         account_for_cloudkit = _with_a_uuid_for_cloudkit(account)
-    except BaseException as exc:  # noqa: BLE001 - dann versuchen wir es unveraendert
+    except BaseException as exc:  # noqa: BLE001 - fall back to trying unchanged
         _session["cloudkit_view_error"] = type(exc).__name__
 
     async def _with_keychain():
@@ -808,8 +800,8 @@ def export_beacons(device_passcode: str, escrow_record_id: str | None = None) ->
         try:
             options = await keychain.recovery_options()
             if escrow_record_id is None:
-                # **Nur Metadaten.** Label/Name/Modell/Serie sind noetig, um das richtige
-                # Geraet zu waehlen; Schluessel und Salts bleiben im Prozess.
+                # **Metadata only.** Label/name/model/serial are needed to pick the right
+                # device; keys and salts stay inside the process.
                 return {
                     "ok": True,
                     "stage": "options",
@@ -818,10 +810,10 @@ def export_beacons(device_passcode: str, escrow_record_id: str | None = None) ->
                     "structure": _shape(options),
                 }
 
-            # **`label` ist der Schluessel, nicht `id`.** Ein Escrow-Record wird ueber
-            # `com.apple.icdp.record.<peerId>` adressiert (siehe EscrowRecord.label: "Every
-            # command addressing one specific record takes this"); `bottle_id` und die Peer-Kennung
-            # sind andere Strings und adressieren nichts.
+            # **`label` is the key, not `id`.** An escrow record is addressed via
+            # `com.apple.icdp.record.<peerId>` (see EscrowRecord.label: "Every command
+            # addressing one specific record takes this"); `bottle_id` and peer ID are
+            # different strings and address nothing.
             chosen = None
             for record in _recoverable(options) + _not_viable(options):
                 for attribute in ("label", "record_id", "id", "uuid"):
@@ -837,10 +829,10 @@ def export_beacons(device_passcode: str, escrow_record_id: str | None = None) ->
                     "message": "Escrow record not found in recovery_options()",
                 }
 
-            # **Der CloudKit-Client, nicht `keychain.recover` allein.** `unlock` legt die
-            # Keychain-Schluessel in den Client, und erst `zone_keys()` + `records()` +
-            # `decrypt_records()` liefern die Beacon-Records - `recover()` gibt nur die
-            # Peer-Identitaet und die Bottle zurueck.
+            # **Use the CloudKit client, not `keychain.recover` alone.** `unlock` loads the
+            # keychain keys into the client, and only `zone_keys()` + `records()` +
+            # `decrypt_records()` yield the beacon records—`recover()` only returns the peer
+            # identity and bottle.
             from findmy.cloudkit.beacons import (
                 AsyncBeaconStore,
                 decrypt_records,
@@ -885,8 +877,8 @@ def export_beacons(device_passcode: str, escrow_record_id: str | None = None) ->
                 "escrowDevices": [_escrow_summary(r) for r in _recoverable(options)],
                 "beacons": beacons,
                 "account": _account_block(_session.get("account")),
-                # Der rohe Beacon-Record als Feld/Typ/Laenge - fuer den Abgleich mit dem, was
-                # `beacons[]` oben tatsaechlich enthaelt.
+                # Raw beacon record as field/type/length—to cross-check against what
+                # `beacons[]` above actually contains.
                 "structure": structure,
             }
         finally:
@@ -896,12 +888,12 @@ def export_beacons(device_passcode: str, escrow_record_id: str | None = None) ->
 
 
 # --------------------------------------------------------------------------------------
-# Selbsttest fuer die Bridge (ohne Netz, ohne echten Login)
+# Bridge self-test (no network, no real login)
 # --------------------------------------------------------------------------------------
 
 
 def bridge_selftest() -> str:
-    """Prueft Provider, Fehlervertrag und Aufraeumen - alles ohne Netzwerk."""
+    """Checks provider, error contract, and cleanup—all without network calls."""
     lines = []
 
     def check(name, fn):
@@ -918,7 +910,7 @@ def bridge_selftest() -> str:
         global _header_source
 
         class Dummy:
-            def headersJson(self, with_client_info, serial):  # noqa: N802 - Java-Namen
+            def headersJson(self, with_client_info, serial):  # noqa: N802 - Java naming
                 return json.dumps(
                     {
                         "X-Apple-I-MD": "AAAAAA==",
@@ -932,9 +924,9 @@ def bridge_selftest() -> str:
         try:
             provider = _make_provider()
             headers = provider.get_anisette_headers(with_client_info=True)
-            assert headers["X-Apple-I-MD"] == "AAAAAA==", "Header nicht durchgereicht"
-            assert provider.serial, "Provider hat keine Seriennummer"
-            return "%s, %d Header" % (type(provider).__name__, len(headers))
+            assert headers["X-Apple-I-MD"] == "AAAAAA==", "Header was not passed through"
+            assert provider.serial, "Provider has no serial number"
+            return "%s, %d headers" % (type(provider).__name__, len(headers))
         finally:
             _header_source = previous
 
@@ -946,33 +938,33 @@ def bridge_selftest() -> str:
             provider = _make_provider()
             try:
                 provider.get_anisette_headers()
-            except Exception as exc:  # erwartet
-                return "strukturierter Fehler: %s" % type(exc).__name__
-            raise AssertionError("ohne Quelle haette der Provider werfen muessen")
+            except Exception as exc:  # expected
+                return "structured error: %s" % type(exc).__name__
+            raise AssertionError("provider should have raised without a source")
         finally:
             _header_source = previous
 
     def login_contract():
-        # **Bewusst ohne Netz.** Seit login() verdrahtet ist, wuerde ein Aufruf mit
-        # Dummy-Anisette-Headern wirklich bei Apple anfragen - mit ungueltigen Headern
-        # riskiert das 401/409-Sperren. Geprueft wird darum nur der Argument-Pfad.
+        # **Deliberately offline.** Now that login() is wired up, calling it with dummy
+        # Anisette headers would hit Apple's servers—sending invalid headers risks 401/409
+        # lockouts. Therefore only the argument validation path is tested here.
         payload = json.loads(login("", ""))
-        assert payload["ok"] is False, "login("") muss fehlschlagen"
-        assert payload["code"] == ERR_BAD_ARGUMENT, "unerwarteter Code: %s" % payload["code"]
+        assert payload["ok"] is False, "login() must fail"
+        assert payload["code"] == ERR_BAD_ARGUMENT, "unexpected code: %s" % payload["code"]
         text = json.dumps(payload)
-        assert "secret" not in text, "Passwort im Fehlertext!"
-        return "code=%s (ohne Netz)" % payload["code"]
+        assert "secret" not in text, "Password leaked in error text!"
+        return "code=%s (offline)" % payload["code"]
 
     def session_contract():
         payload = json.loads(reset_session())
-        assert payload["ok"] is True and payload["reset"] is True, "reset_session() fehlerhaft"
+        assert payload["ok"] is True and payload["reset"] is True, "reset_session() failed"
         payload = json.loads(request_2fa(0))
-        assert payload["code"] == ERR_NO_SESSION, "ohne Sitzung erwartet no_session"
+        assert payload["code"] == ERR_NO_SESSION, "expected no_session without active session"
         return "reset + no_session"
 
     def loop_is_alive():
         loop = _event_loop()
-        assert loop.is_running(), "Event-Loop laeuft nicht"
+        assert loop.is_running(), "Event loop is not running"
         return asyncio.run_coroutine_threadsafe(
             asyncio.sleep(0, result="ok"), loop
         ).result(5)
@@ -985,7 +977,7 @@ def bridge_selftest() -> str:
         import exporter.redact
         import exporter.terms
 
-        return "icloud/device/identity/terms/redact geladen"
+        return "icloud/device/identity/terms/redact loaded"
 
     def account_with_provider():
         import tempfile
@@ -1007,8 +999,8 @@ def bridge_selftest() -> str:
                 provider=_make_provider(),
                 identity_path=Path(_storage_dir) / "device-identity.json",
             )
-            assert account is not None, "make_account lieferte None"
-            # Schliessen ueber denselben Event-Loop wie alles andere.
+            assert account is not None, "make_account returned None"
+            # Close on the same event loop as everything else.
             _run_async(account.close(), timeout=10.0)
             return type(account).__name__
         finally:
@@ -1037,22 +1029,22 @@ def bridge_selftest() -> str:
         assert len(base64.b64decode(beacon["sharedSecret"])) == 32, "sharedSecret != 32 B"
         datetime.fromisoformat(beacon["pairingDate"].replace("Z", "+00:00"))
         datetime.fromisoformat(beacon["alignmentDate"].replace("Z", "+00:00"))
-        return "Beacon-JSON passt zu FindMyKeyImport"
+        return "Beacon JSON matches FindMyKeyImport"
 
     def live_provider():
-        """Die **registrierte** Quelle muss echte Header liefern, nicht die Dummy-Werte."""
+        """The **registered** source must deliver real headers, not dummy placeholders."""
         if _header_source is None:
-            raise AssertionError("keine Anisette-Quelle registriert")
+            raise AssertionError("no Anisette source registered")
         headers = _headers_from_source(True, "")
         otp = headers.get("X-Apple-I-MD", "")
         machine = headers.get("X-Apple-I-MD-M", "")
         device_id = headers.get("X-Mme-Device-Id", "")
         client_info = headers.get("X-MMe-Client-Info", "")
-        assert otp and otp != "AAAAAA==", "X-Apple-I-MD fehlt oder ist der Platzhalter"
-        assert machine and machine != "BBBBBB==", "X-Apple-I-MD-M fehlt oder ist der Platzhalter"
-        assert device_id, "X-Mme-Device-Id fehlt"
+        assert otp and otp != "AAAAAA==", "X-Apple-I-MD is missing or still a placeholder"
+        assert machine and machine != "BBBBBB==", "X-Apple-I-MD-M is missing or still a placeholder"
+        assert device_id, "X-Mme-Device-Id is missing"
         assert "Mac OS X" in client_info or "macOS" in client_info, (
-            "X-MMe-Client-Info nennt kein macOS: %r" % client_info
+            "X-MMe-Client-Info does not report macOS: %r" % client_info
         )
         return "MD len=%d MD-M len=%d deviceId len=%d" % (
             len(otp),
@@ -1060,20 +1052,20 @@ def bridge_selftest() -> str:
             len(device_id),
         )
 
-    check("BridgeAnisetteProvider (Dummy-Header)", provider_with_dummy_headers)
-    check("BridgeAnisetteProvider ohne Quelle", provider_without_source)
-    check("login() JSON-Vertrag", login_contract)
+    check("BridgeAnisetteProvider (dummy headers)", provider_with_dummy_headers)
+    check("BridgeAnisetteProvider without source", provider_without_source)
+    check("login() JSON contract", login_contract)
     check("reset_session()/request_2fa()", session_contract)
-    check("Event-Loop", loop_is_alive)
+    check("Event loop", loop_is_alive)
     def provider_identity():
-        """Der Login muss die Identitaet der provisionierten Maschine behaupten."""
+        """Login must claim the identity of the provisioned machine."""
         provider = _make_provider()
         identity = provider.identity
         serial = provider.serial
-        assert serial and serial.startswith("0PENTAGV"), "Serie ist nicht unsere: %r" % serial
+        assert serial and serial.startswith("0PENTAGV"), "Serial is not ours: %r" % serial
         assert identity.model and identity.model.startswith("MacBookPro"), identity.model
         assert identity.os_name == "Mac OS X", (
-            "OS-Token muss 'Mac OS X' sein (Apple's eigene Schreibweise), ist: %r"
+            "OS token must be 'Mac OS X' (Apple's own spelling), got: %r"
             % identity.os_name
         )
         return "serial=%s model=%s os=%s %s build=%s" % (
@@ -1084,30 +1076,30 @@ def bridge_selftest() -> str:
             identity.os_build,
         )
 
-    check("registrierte Anisette-Quelle (live)", live_provider)
-    check("Provider-Identitaet = provisionierte Maschine", provider_identity)
+    check("registered Anisette source (live)", live_provider)
+    check("Provider identity = provisioned machine", provider_identity)
     check("Imports: exporter.icloud + device/identity", exporter_imports)
-    check("make_account mit BridgeAnisetteProvider", account_with_provider)
-    check("Beacon-JSON-Vertrag", beacon_contract)
+    check("make_account with BridgeAnisetteProvider", account_with_provider)
+    check("Beacon JSON contract", beacon_contract)
 
     failures = sum(1 for line in lines if line.startswith("FAIL"))
-    lines.append("%d Bridge-Pruefung(en) fehlgeschlagen" % failures if failures else "Bridge-Vertrag erfuellt")
+    lines.append("%d bridge check(s) failed" % failures if failures else "Bridge contract satisfied")
     return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------------------
-# Smoke-Test (CPython + Wheels)
+# Smoke test (CPython + wheels)
 # --------------------------------------------------------------------------------------
 
 
 def _run(name: str, fn) -> str:
-    """Fuehrt eine Einzelpruefung aus und liefert eine Statuszeile."""
+    """Runs a single check and returns a formatted status line."""
     try:
         detail = fn()
         if isinstance(detail, str) and detail:
             return "OK   %s  (%s)" % (name, detail)
         return "OK   %s" % name
-    except BaseException as exc:  # noqa: BLE001 - jeder Fehler soll sichtbar werden
+    except BaseException as exc:  # noqa: BLE001 - surface every failure
         first = "".join(
             traceback.format_exception_only(type(exc), exc)
         ).strip().replace("\n", " ")
@@ -1119,7 +1111,7 @@ def _opentagviewer_export() -> str:
     from opentagviewer_export import bundle, hardware, keyfiles, passcode
 
     checked = [opentagviewer_export, bundle, hardware, keyfiles, passcode]
-    return "%d Module, %s" % (
+    return "%d modules, %s" % (
         len(checked),
         " ".join(sorted(getattr(m, "__name__", "?").rsplit(".", 1)[-1] for m in checked)),
     )
@@ -1140,7 +1132,7 @@ def _yaml() -> str:
     parsed = yaml.safe_load("ok: true")
     return "v%s, CSafeLoader=%s, safe_load=%s" % (
         getattr(yaml, "__version__", "?"),
-        "ja" if loader is not None else "nein",
+        "yes" if loader is not None else "no",
         parsed.get("ok"),
     )
 
@@ -1173,7 +1165,7 @@ def _protobuf() -> str:
 
 
 def run_smoke_test() -> str:
-    """Liefert einen mehrzeiligen Statusbericht fuer den Debug-Screen."""
+    """Returns a multi-line status report for the debug screen."""
     lines = [
         "python %s" % sys.version.split()[0],
         "machine=%s  sys.platform=%s  executable=%s"
@@ -1189,7 +1181,7 @@ def run_smoke_test() -> str:
         _run("aiohttp", _module("aiohttp")),
         _run("google.protobuf", _protobuf),
         _run("findmy (bleak/dbus-fast)", _findmy),
-        _run("unicorn (Stub)", _unicorn),
+        _run("unicorn (stub)", _unicorn),
         "-" * 48,
         "Bridge:",
         bridge_selftest(),
@@ -1198,7 +1190,7 @@ def run_smoke_test() -> str:
     failures = sum(1 for line in lines if line.startswith("FAIL"))
     lines.append("-" * 48)
     if failures:
-        lines.append("%d Pruefung(en) fehlgeschlagen" % failures)
+        lines.append("%d check(s) failed" % failures)
     else:
-        lines.append("alle Pruefungen bestanden")
+        lines.append("all checks passed")
     return "\n".join(lines)

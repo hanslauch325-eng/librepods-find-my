@@ -1,28 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Auto-Backup-Regeln für Android bis API 30 (`android:fullBackupContent`).
-   Ab API 31 gilt zusätzlich data_extraction_rules.xml – beide Dateien müssen dasselbe
-   ausschließen, sonst greift der Schutz nur auf der einen Gerätehälfte.
+   Auto Backup rules for Android up to API 30 (`android:fullBackupContent`).
+   From API 31 onwards, data_extraction_rules.xml also applies — both files must exclude
+   the same items, otherwise protection only covers half of devices.
 
-   Siehe https://developer.android.com/guide/topics/data/autobackup
+   See https://developer.android.com/guide/topics/data/autobackup
 -->
 <full-backup-content>
     <!--
-        Der emulierte Mac: CoreADI, identity.json und store/ unter filesDir/findmy/adi/.
+        The emulated Mac: CoreADI, identity.json, and store/ under filesDir/findmy/adi/.
 
-        **Warum das ausgeschlossen sein muss.** Apple provisioniert eine Device-ID genau
-        einmal; ein zweiter Versuch antwortet mit HTTP 433 / -29002. Ein Restore auf einem
-        neuen Gerät würde den Zustand mitbringen, das neue Gerät aber eine *andere* Maschine
-        sein lassen (Host-UUID, Emulator-Instanz) – der Store gehört dann zu einer Identität,
-        die dieses Gerät nicht mehr ist. Der Nutzer bekommt einen neuen Eintrag in seiner
-        Geräteliste, den er nicht zuordnen kann, und die alte Sitzung ist tot.
+        **Why this must be excluded.** Apple provisions a device ID exactly once; a second
+        attempt replies with HTTP 433 / -29002. Restoring on a new device would carry over
+        the state while leaving the new device as a *different* machine (host UUID, emulator
+        instance) — the store would then belong to an identity this device no longer is.
+        The user gets an unrecognized entry in their device list, and the old session is dead.
 
-        Eine Neuprovisionierung ist billig (ein Klick, ein Download); ein duplizierter
-        Zustand ist es nicht. Deshalb: nicht mitsichern.
+        Re-provisioning is cheap (one click, one download); duplicated state is not.
+        Therefore: do not back it up.
     -->
-    <!-- `findmy` als Ganzes: darunter liegen `adi/` (provisionierte Geraeteidentitaet) und
-         `secrets/` (verschluesselte Beacon-Schluessel). Beide gehoeren nicht in ein Backup -
-         die Identitaet nicht, weil Apple sie nur einmal vergibt, und die Schluessel nicht, weil
-         der Keystore-Schluessel das Geraet nie verlaesst und die Datei anderswo wertlos ist. -->
+    <!-- `findmy` as a whole: contains `adi/` (provisioned device identity) and
+         `secrets/` (encrypted beacon keys). Neither belongs in a backup — the identity
+         because Apple only issues it once, and the keys because the Keystore key never
+         leaves the device so the file is useless elsewhere. -->
     <exclude
         domain="file"
         path="findmy" />

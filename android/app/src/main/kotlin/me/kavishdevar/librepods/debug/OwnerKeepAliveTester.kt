@@ -138,7 +138,7 @@ class OwnerKeepAliveTester(private val context: Context) {
         val adapter = context.getSystemService(BluetoothManager::class.java).adapter
         val scanner = adapter?.bluetoothLeScanner
         if (adapter == null || !adapter.isEnabled || scanner == null) {
-            log("Bluetooth/Scanner nicht verfügbar")
+            log("Bluetooth/scanner unavailable")
             return
         }
         if (slot == Slot.PUBLIC) {
@@ -149,19 +149,19 @@ class OwnerKeepAliveTester(private val context: Context) {
         scanning = true
         seenAddresses.clear()
         scanCandidates.clear()
-        log("Owner-Scan gestartet: slot=${slot.name.lowercase()} records=${materials.size} " +
+        log("Owner scan started: slot=${slot.name.lowercase()} records=${materials.size} " +
             "caseRecords=${materials.count { isCaseMaterial(it) }} timeout=${SCAN_MS / 1000}s")
         candidateMaterials().forEachIndexed { index, material ->
             log(
                 "record#$index name=${materialName(material)} productId=${material.productId ?: 0} " +
-                    "hasAlignmentDate=${if (material.alignmentDateEpochMs != null) "ja" else "nein"}"
+                    "hasAlignmentDate=${if (material.alignmentDateEpochMs != null) "yes" else "no"}"
             )
         }
         handler.postDelayed({
             stopScan()
             if (connectionStarted) return@postDelayed
             val captured = scanCandidates.values.toList()
-            log("Scan beendet; prüfe ${captured.size} eindeutige BLE-Kandidaten …")
+            log("Scan finished; checking ${captured.size} unique BLE candidate(s) …")
             configExecutor.execute { matchCapturedCandidates(captured) }
         }, SCAN_MS)
         scanner.startBudgetedScan(
@@ -279,7 +279,7 @@ class OwnerKeepAliveTester(private val context: Context) {
 
         handler.post {
             if (matches.isEmpty()) {
-                log("keine passende Ratchet-MAC gefunden")
+                log("no matching ratchet MAC found")
                 return@post
             }
 
@@ -296,7 +296,7 @@ class OwnerKeepAliveTester(private val context: Context) {
             if (connectionStarted) return@post
             val caseMatches = matches.filter { isCaseMaterial(it.material) }
             if (caseMatches.isEmpty()) {
-                log("nur Nicht-Case-Matches gefunden; Case bleibt unverbunden")
+                log("only non-case matches found; leaving case disconnected")
                 return@post
             }
 
@@ -305,7 +305,7 @@ class OwnerKeepAliveTester(private val context: Context) {
             connectionStarted = true
             pendingAddress = address
             log(
-                "Owner-Ziel gewählt: ${materialName(selected.material)} $address " +
+                "Owner target selected: ${materialName(selected.material)} $address " +
                     "preState=${selected.candidate.dult?.fmnaState() ?: "UNKNOWN"}"
             )
             configExecutor.execute {
@@ -524,7 +524,7 @@ class OwnerKeepAliveTester(private val context: Context) {
         controlScanLastState = null
         seenAddresses.clear()
         scanCandidates.clear()
-        log("Kontrollscan nach Owner-Trennung gestartet: ${HOLD_MS / 1000}s")
+        log("Control scan started after owner disconnect: ${HOLD_MS / 1000}s")
         scanner.startBudgetedScan(
             null,
             ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
@@ -535,7 +535,7 @@ class OwnerKeepAliveTester(private val context: Context) {
             connectionStarted = false
             controlScanActive = false
             log(
-                "Kontrollscan beendet; stateBefore=${controlScanFirstState ?: "UNKNOWN"} " +
+                "Control scan finished; stateBefore=${controlScanFirstState ?: "UNKNOWN"} " +
                     "stateAfter=${controlScanLastState ?: "UNKNOWN"}"
             )
         }, HOLD_MS)

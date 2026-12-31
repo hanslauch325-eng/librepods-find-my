@@ -13,15 +13,14 @@ data class RenamePacket(
     override val opcode = MessageOpcode.RENAME
 
     /**
-     * Nutzlast: `01 <Länge in Bytes> <UTF-8-Name> 00`.
+     * Payload: `01 <length in bytes> <UTF-8 name> 00`.
      *
-     * Wichtig: Die Länge bezog sich vorher auf `name.length` – also auf die Anzahl der
-     * **Zeichen**. Gesendet wird aber `name.toByteArray()` (UTF-8). Bei Umlauten, Akzenten
-     * oder Emoji weichen beide Werte voneinander ab, die AirPods lesen dann eine falsche
-     * Länge und verwerfen die Verbindung.
+     * Important: the length previously used `name.length` — the **character** count — even
+     * though `name.toByteArray()` (UTF-8) is transmitted. With umlauts, accents, or emoji,
+     * the two differ, causing the AirPods to read the wrong length and drop the connection.
      *
-     * Zusätzlich auf 255 Byte begrenzt: ein `toByte()` auf einen größeren Wert würde
-     * negativ werden und den Rahmen zerstören.
+     * Also capped at 255 bytes: calling `toByte()` on a larger value would overflow into a
+     * negative byte and corrupt the frame.
      */
     override val payload: ByteArray = run {
         val nameBytes = name.toByteArray(Charsets.UTF_8).let {

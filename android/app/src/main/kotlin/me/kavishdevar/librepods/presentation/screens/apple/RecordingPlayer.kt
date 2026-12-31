@@ -11,27 +11,27 @@ import androidx.compose.runtime.setValue
 import me.kavishdevar.librepods.core.data.recording.Recording
 
 /**
- * In-App-Wiedergabe der eigenen Aufnahmen.
+ * In-app playback of local recordings.
  *
- * Die Dateien sind PCM-WAV (siehe `WavWriter`), dafür genügt `MediaPlayer` – keine
- * zusätzliche Abhängigkeit und kein externer Player mehr. Die Klasse hält genau eine
- * Aufnahme gleichzeitig; ein Wechsel auf eine andere Datei gibt den alten Player frei.
+ * The files are PCM WAV (see `WavWriter`), so `MediaPlayer` is sufficient—no extra
+ * dependency and no external player needed. The class holds at most one recording at
+ * a time; switching to another file releases the previous player.
  *
- * Die Zustände sind Compose-State, damit die Liste ohne Umweg über einen ViewModel-State
- * auf Play/Pause und den Fortschritt reagiert.
+ * The states are Compose states so the list reacts to play/pause and progress directly
+ * without routing through ViewModel state.
  */
 class RecordingPlayer {
     private companion object {
         private const val TAG = "RecordingPlayer"
 
-        /** Abstand der Fortschritts-Updates; 200 ms reichen für eine schmale Fortschrittslinie. */
+        /** Interval for progress updates; 200 ms is enough for a slim progress bar. */
         private const val TICK_MS = 200L
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
 
-    /** Die aktuell geladene Aufnahme, oder `null`. */
+    /** The currently loaded recording, or `null`. */
     var current by mutableStateOf<Recording?>(null)
         private set
 
@@ -44,7 +44,7 @@ class RecordingPlayer {
     var durationMs by mutableLongStateOf(0L)
         private set
 
-    /** Letzter Fehler beim Öffnen/Abspielen, oder `null`. */
+    /** Last error while opening/playing, or `null`. */
     var error by mutableStateOf<String?>(null)
         private set
 
@@ -56,7 +56,7 @@ class RecordingPlayer {
         }
     }
 
-    /** Startet [recording], oder pausiert/setzt fort, wenn sie bereits geladen ist. */
+    /** Starts [recording], or pauses/resumes it if already loaded. */
     fun toggle(recording: Recording) {
         error = null
 
@@ -71,7 +71,7 @@ class RecordingPlayer {
 
     private fun startFresh(recording: Recording) {
         if (!recording.file.exists()) {
-            error = "Datei nicht gefunden"
+            error = "File not found"
             return
         }
 
@@ -84,13 +84,13 @@ class RecordingPlayer {
                 handler.removeCallbacks(tick)
             }
             mp.setOnErrorListener { _, what, extra ->
-                Log.w(TAG, "MediaPlayer-Fehler beim Abspielen: what=$what extra=$extra")
-                error = "Wiedergabe fehlgeschlagen ($what/$extra)"
+                Log.w(TAG, "MediaPlayer playback error: what=$what extra=$extra")
+                error = "Playback failed ($what/$extra)"
                 isPlaying = false
                 handler.removeCallbacks(tick)
                 true
             }
-            // Lokale Datei, wenige MB – synchrones prepare() ist hier unkritisch.
+            // Local file, only a few MB—synchronous prepare() is fine here.
             mp.prepare()
             mp.start()
 
@@ -101,7 +101,7 @@ class RecordingPlayer {
             durationMs = runCatching { mp.duration.toLong() }.getOrDefault(0L)
             handler.post(tick)
         } catch (t: Throwable) {
-            Log.e(TAG, "Konnte Aufnahme nicht öffnen: ${recording.file.name}", t)
+            Log.e(TAG, "Could not open recording: ${recording.file.name}", t)
             runCatching { mp.release() }
             error = t.message ?: t.javaClass.simpleName
             current = null
@@ -123,12 +123,12 @@ class RecordingPlayer {
         handler.post(tick)
     }
 
-    /** Stoppt die Wiedergabe, falls genau diese Aufnahme läuft (z. B. vor dem Löschen). */
+    /** Stops playback if this exact recording is playing (e.g., before deleting). */
     fun stopIfPlaying(recording: Recording) {
         if (current?.uuid == recording.uuid) releaseCurrent()
     }
 
-    /** Gibt den Player frei; muss beim Verlassen des Screens aufgerufen werden. */
+    /** Releases the player; must be called when leaving the screen. */
     fun release() {
         handler.removeCallbacks(tick)
         releaseCurrent()

@@ -76,14 +76,14 @@ fun RecordingScreenRoute(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    // Beim Öffnen des Screens immer frisch laden: die Liste kann durch Löschen,
-    // Aufnehmen oder Änderungen von außen veraltet sein.
+    // Always reload when opening the screen: the list can be stale due to deletions,
+    // new recordings, or external changes.
     LaunchedEffect(Unit) {
         viewModel.refreshRecordings()
     }
 
-    // Nach dem Stoppen patcht der WavWriter erst die Header-Größen in die Datei –
-    // deshalb nicht sofort, sondern kurz danach neu einlesen.
+    // After stopping, WavWriter first patches the header sizes into the file —
+    // so reload shortly afterward rather than immediately.
     LaunchedEffect(uiState.state.recordingState.isRecording) {
         if (!uiState.state.recordingState.isRecording) {
             delay(1_500)
@@ -118,7 +118,7 @@ fun RecordingScreen(
         "yMMMd"
     )
 
-    // Kompakt halten: die Zeile trägt zusätzlich drei Aktions-Buttons.
+    // Keep compact: the row also holds three action buttons.
     val timePattern = DateFormat.getBestDateTimePattern(
         locale,
         "Hm"
@@ -152,14 +152,14 @@ fun RecordingScreen(
         }
     }
 
-    // In-App-Wiedergabe: ersetzt das Öffnen eines externen Players über einen Intent.
+    // In-app playback: replaces opening an external player via an Intent.
     val player = remember { RecordingPlayer() }
     DisposableEffect(player) {
         onDispose { player.release() }
     }
 
-    // Dauer und Größe einmalig im Hintergrund lesen, damit die Liste sie anzeigen kann,
-    // ohne bei jeder Recomposition Dateien zu öffnen.
+    // Read duration and size once in the background so the list can display them
+    // without opening files on every recomposition.
     var infos by remember { mutableStateOf<Map<String, RecordingInfo>>(emptyMap()) }
     LaunchedEffect(recordings) {
         infos = withContext(Dispatchers.IO) {
@@ -259,11 +259,11 @@ fun RecordingScreen(
                                 modifier = Modifier.padding(vertical = 16.dp)
                             )
                         } else {
-                            // Wichtig: innerhalb von StyledList nur die Scope-Funktion
-                            // `styledListItem` verwenden. Der Scope sammelt die Items ein und
-                            // rendert sie später (`item { index, count -> … }`); ein direkt
-                            // emittiertes `StyledListItem` landet dagegen sofort in der
-                            // Composition und überlappt die Liste.
+                            // Important: inside StyledList only use the scope function
+                            // `styledListItem`. The scope collects the items and renders
+                            // them later (`item { index, count -> ... }`); emitting a
+                            // `StyledListItem` directly enters composition immediately
+                            // and overlaps the list.
                             StyledList(title = stringResource(R.string.recordings)) {
                                 recordings.forEach { item ->
                                     val active = player.current?.uuid == item.uuid
@@ -294,10 +294,10 @@ fun RecordingScreen(
                                         },
                                         orientation = StyledListItemOrientation.Vertical,
                                         trailingContent = {
-                                            // Bewusst keine StyledIconButton: deren Glas-Hülle legt sich
-                                            // über das Icon, wodurch Play/Teilen/Löschen fast unsichtbar
-                                            // wurden. Hier einfache, weiß gefärbte Icons mit
-                                            // ausreichend großem Touch-Ziel.
+                                            // Deliberately not using StyledIconButton: its glass shell
+                                            // layers over the icon, making Play/Share/Delete nearly
+                                            // invisible. Use simple white-tinted icons with a
+                                            // sufficiently large touch target instead.
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
@@ -370,7 +370,7 @@ fun RecordingScreen(
         dismissText = stringResource(R.string.cancel),
         onConfirm = {
             pendingDelete?.let { item ->
-                // Erst die Wiedergabe stoppen, sonst hält der Player die Datei.
+                // Stop playback first, otherwise the player holds the file open.
                 player.stopIfPlaying(item)
                 deleteRecording(item)
             }
@@ -386,11 +386,11 @@ fun RecordingScreen(
 }
 
 /**
- * Dauer und Größe einer Aufnahme, im Hintergrund gelesen.
+ * Duration and size of a recording, read in the background.
  *
- * Die Dauer kommt aus dem WAV-Header (Byte-Rate und Data-Chunk), damit die Liste sie ohne
- * Player kennt. Ist die Datei noch offen (frisch aufgenommen), steht dort ein Platzhalter –
- * dann bleibt [durationMs] 0 und die Liste zeigt `--:--`.
+ * The duration comes from the WAV header (byte rate and data chunk) so the list knows it
+ * without a player. If the file is still open (freshly recorded), a placeholder is stored
+ * there — then [durationMs] stays 0 and the list displays `--:--`.
  */
 private data class RecordingInfo(
     val durationMs: Long,
@@ -424,10 +424,10 @@ private data class RecordingInfo(
 }
 
 /**
- * Eine Aktionsfläche in einer Aufnahme-Zeile: großes Touch-Ziel, weißes Symbol.
+ * An action area in a recording row: large touch target, white icon.
  *
- * Absichtlich ein einfaches `Icon` statt `StyledIconButton` – dessen Glas-Hintergrund
- * zeichnet über den Inhalt und machte die Symbole kaum sichtbar.
+ * Intentionally a plain `Icon` instead of `StyledIconButton` — its glass background
+ * draws over the content and made the icons barely visible.
  */
 @Composable
 private fun RecordingAction(
@@ -448,10 +448,10 @@ private fun RecordingAction(
 }
 
 /**
- * Öffnet den System-Teilen-Dialog für eine Aufnahme.
+ * Opens the system share sheet for a recording.
  *
- * Die Datei liegt im app-eigenen Verzeichnis, deshalb muss sie über den FileProvider
- * freigegeben werden – inklusive Lese-URI-Berechtigung für die Ziel-App.
+ * The file lives in app-private storage, so it must be shared via FileProvider —
+ * including read URI permission for the target app.
  */
 private fun shareRecording(context: Context, recording: Recording) {
     val uri = runCatching {
@@ -465,8 +465,8 @@ private fun shareRecording(context: Context, recording: Recording) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "audio/wav"
         putExtra(Intent.EXTRA_STREAM, uri)
-        // ClipData zusätzlich zur EXTRA_STREAM-URI: damit gilt die Lese-Freigabe
-        // auch für Vorschauen im System-Teilen-Dialog.
+        // ClipData in addition to the EXTRA_STREAM URI: ensures the read grant
+        // also applies to previews in the system share dialog.
         clipData = ClipData.newRawUri(recording.file.name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }

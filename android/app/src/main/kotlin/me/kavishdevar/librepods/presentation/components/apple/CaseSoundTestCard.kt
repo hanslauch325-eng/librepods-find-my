@@ -50,10 +50,10 @@ import me.kavishdevar.librepods.presentation.components.primitives.StyledButton
 import me.kavishdevar.librepods.presentation.components.primitives.StyledList
 
 /**
- * Debug-Karte für den Case-Ton.
+ * Debug card for testing the case sound.
  *
- * Steht bewusst direkt unter der Find-My-Enrollment-Karte: beide sprechen dieselbe
- * BLE-Verbindung (`0xFD44`) an, und für den Ton-Test braucht man dieselbe Adresse.
+ * Intentionally placed right below the Find My enrollment card: both talk to the same
+ * BLE connection (`0xFD44`), and the sound test needs the same address.
  */
 @SuppressLint("MissingPermission")
 @Composable
@@ -68,10 +68,10 @@ fun CaseSoundTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
     }
 
     StyledList(
-        title = "Case-Ton testen (Debug)",
-        description = "Verbindet sich per LE mit dem Case, aktiviert Indications auf 4f860002 " +
-            "und schreibt 01 04 02. Voraussetzung: der GattService-Hook läuft und " +
-            "librepods_stage2 liegt in /data/misc/bluetooth."
+        title = "Test Case Sound (Debug)",
+        description = "Connects to the case over LE, enables indications on 4f860002, " +
+            "and writes 01 04 02. Prerequisites: GattService hook running and " +
+            "librepods_stage2 present in /data/misc/bluetooth."
     ) {
         item { _, _ ->
             Column(
@@ -82,7 +82,7 @@ fun CaseSoundTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Ziel: ${CaseSoundTester.TARGET_MAC} · Service 0xFD44 · " +
+                    text = "Target: ${CaseSoundTester.TARGET_MAC} · Service 0xFD44 · " +
                         "4f860002 (Write) / 0x0017 (CCCD)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -100,7 +100,7 @@ fun CaseSoundTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = "Case suchen & Ton",
+                            text = "Scan Case & Sound",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimary,
                             textAlign = TextAlign.Center
@@ -113,7 +113,7 @@ fun CaseSoundTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = "Trennen",
+                            text = "Disconnect",
                             style = MaterialTheme.typography.labelLarge,
                             textAlign = TextAlign.Center
                         )
@@ -126,7 +126,7 @@ fun CaseSoundTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Nur feste Adresse (${CaseSoundTester.TARGET_MAC})",
+                        text = "Fixed address only (${CaseSoundTester.TARGET_MAC})",
                         style = MaterialTheme.typography.labelMedium,
                         textAlign = TextAlign.Center
                     )
@@ -141,14 +141,14 @@ fun CaseSoundTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                         backdrop = backdrop
                     ) {
                         Text(
-                            text = "Log leeren",
+                            text = "Clear log",
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
                 }
 
                 val logText = if (logLines.isEmpty()) {
-                    "Noch keine Logs. Tippe auf „Case-Ton testen“."
+                    "No logs yet. Tap \"Test Case Sound\"."
                 } else {
                     logLines.joinToString("\n")
                 }

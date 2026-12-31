@@ -11,15 +11,15 @@
 package me.kavishdevar.librepods.core.findmy
 
 /**
- * Ein Standort, den Apples Netzwerk zu einem Beacon gemeldet hat.
+ * A location reported by Apple's network for a beacon.
  *
- * Das ist die Entschlüsselung eines `LocationReport` aus `acsnservice/fetch`. Es gibt
- * **keine** Live-Position: die Reports sind Momentaufnahmen, die ein fremdes Apple-Gerät
- * in der Nähe des Trackers hochgeladen hat. Zwischen Aufnahme und Abruf können Stunden
- * liegen, und die Zahl der Reports hängt davon ab, wie viele Fremdgeräte vorbeikamen.
+ * This is the decrypted result of a `LocationReport` from `acsnservice/fetch`. There is
+ * **no** live position: reports are snapshots uploaded by a nearby third-party Apple device.
+ * Hours can pass between sighting and retrieval, and the number of reports depends on how
+ * many third-party devices passed by.
  *
- * @param confidence Wie viele Fremdgeräte den Beacon im selben Zeitfenster gesehen haben.
- *   Erst ab 2 ist ein Report brauchbar; bei 1 ist der Punkt reines Rauschen.
+ * @param confidence How many third-party devices observed the beacon in the same time window.
+ *   Reports are only usable starting at 2; at 1 the point is effectively noise.
  */
 data class SeekPoint(
     val latitude: Double,
@@ -31,35 +31,34 @@ data class SeekPoint(
 )
 
 /**
- * Der Schlüsselsatz, mit dem sich die Advertisement-Beacons eines Trackers entschlüsseln
- * lassen.
+ * The key set used to decrypt a tracker's advertisement beacons.
  *
- * Ein Tracker sendet alle ~15 Minuten einen anderen öffentlichen Schlüssel `Pᵢ`, abgeleitet
- * aus dem Master-Beacon-Key `(d₀, SK₀)`. Ohne `d₀` lässt sich aus einem empfangenen
- * `LocationReport` nichts rekonstruieren — die Koordinaten sind mit dem Shared Secret
- * verschlüsselt, das nur der Besitzer kennt.
+ * A tracker broadcasts a different public key `Pᵢ` every ~15 minutes, derived from the
+ * master beacon key `(d₀, SK₀)`. Without `d₀`, nothing can be reconstructed from a received
+ * `LocationReport` — the coordinates are encrypted with the shared secret known only to
+ * the owner.
  *
- * Deshalb ist [BeaconKeySource] der einzige Engpass des ganzen Features: die Karte selbst
- * ist trivial, die Schlüssel sind es nicht.
+ * That makes [BeaconKeySource] the single bottleneck of the entire feature: the map itself
+ * is trivial, the keys are not.
  */
 data class BeaconKeyMaterial(
-    /** Privater P-224-Schlüssel `d₀`, 28 Byte. */
+    /** Private P-224 key `d₀`, 28 bytes. */
     val privateKey: ByteArray,
-    /** Symmetrischer Master-Key `SK₀`, 32 Byte. */
+    /** Symmetric master key `SK₀`, 32 bytes. */
     val sharedSecret: ByteArray,
     /**
-     * Zusätzlicher 24-Stunden-Ratchet (`secondarySharedSecret`), 32 Byte, optional.
+     * Additional 24-hour ratchet (`secondarySharedSecret`), 32 bytes, optional.
      *
-     * Im Separated-Modus wechseln Apple-Geräte je nach Trennungsdauer zwischen dem
-     * Primary- (15 Minuten) und dem Secondary-Key (24 Stunden). Ohne diesen Pfad kann ein
-     * Live-Beacon trotz korrekter Krypto nicht matchen.
+     * In separated mode, Apple devices alternate between the primary (15-minute) and
+     * secondary (24-hour) keys depending on separation duration. Without this path, a live
+     * beacon may fail to match despite valid cryptography.
      */
     val secondarySharedSecret: ByteArray? = null,
 
-    /** Enrollment-Zeitpunkt; Anker für die Berechnung des aktuellen Zeitfensters. */
+    /** Enrollment timestamp; anchor for computing the current time window. */
     val pairingDateEpochMs: Long? = null,
 
-    /** Optionaler Alignment-Zeitpunkt aus dem Export (`KeyAlignmentRecord`). */
+    /** Optional alignment timestamp from the export (`KeyAlignmentRecord`). */
     val alignmentDateEpochMs: Long? = null,
 
     /** Optional accessory product identifier from the BeaconStore export. */
@@ -70,7 +69,7 @@ data class BeaconKeyMaterial(
     val label: String? = null,
     val model: String? = null
 ) {
-    /** Bezugspunkt für das Ratchet: Alignment, sonst Pairing. */
+    /** Reference anchor for the ratchet: alignment date if present, otherwise pairing date. */
     val ratchetAnchorEpochMs: Long? get() = alignmentDateEpochMs ?: pairingDateEpochMs
 
     override fun equals(other: Any?): Boolean {
@@ -100,38 +99,37 @@ data class BeaconKeyMaterial(
 }
 
 /**
- * Woher die Schlüssel kommen.
+ * Source of beacon keys.
  *
- * Zwei Implementierungen sind vorgesehen:
+ * Two implementations are planned:
  *
- * 1. [CloudKitBeaconKeySource] — liest den `BeaconStore` der angemeldeten Apple-ID über
- *    CloudKit. Das ist der einzige Weg, der ohne Reverse-Engineering der Enrollment-Opcodes
- *    funktioniert, weil die Schlüssel dort bereits liegen: das iPhone hat sie beim
- *    Erst-Pairing erzeugt und in der iCloud-Keychain abgelegt.
+ * 1. [CloudKitBeaconKeySource] — reads the signed-in Apple ID's `BeaconStore` over CloudKit.
+ *    This is the only path that works without reverse-engineering the enrollment opcodes,
+ *    because the keys are already stored there: the iPhone generated them during initial
+ *    pairing and saved them to iCloud Keychain.
  *
- * 2. [SelfProvisionedBeaconKeySource] — eigene Schlüssel, die per BLE auf die AirPods
- *    geschrieben wurden. Blockiert, solange der `4a`-Block nicht vollständig bekannt ist
- *    (dort stecken ~270 Byte Material, deren Aufbau wir nicht kennen).
+ * 2. [SelfProvisionedBeaconKeySource] — custom keys written to the AirPods over BLE.
+ *    Blocked until the `4a` block is fully understood (it contains ~270 bytes of material
+ *    whose format is still unknown).
  */
 interface BeaconKeySource {
-    /** `true`, wenn diese Quelle aktuell Schlüssel liefern kann. */
+    /** `true` if this source can currently supply keys. */
     suspend fun isAvailable(): Boolean
 
     /**
-     * Liefert die Schlüssel für den Tracker mit [deviceId] — oder eine leere Liste, wenn
-     * die Quelle nichts hat. Eine leere Liste ist **kein** Fehler: ohne angemeldete
-     * Apple-ID ist das der Normalfall.
+     * Returns the keys for the tracker with [deviceId] — or an empty list if this source has
+     * none. An empty list is **not** an error: without a signed-in Apple ID, that is expected.
      */
     suspend fun keysFor(deviceId: String): List<BeaconKeyMaterial>
 }
 
 /**
- * Platzhalter für den CloudKit-Pfad.
+ * Placeholder for the CloudKit path.
  *
- * Nicht implementiert, und das ist Absicht: der Abruf braucht eine Anisette-gestützte
- * Anmeldung, die Apple seit Oktober 2026 nur noch für Client-Strings akzeptiert, die zur
- * Plattform der Anisette-Machine-ID passen. Ein Android-Client-String wird abgewiesen.
- * Ohne diese Anmeldung gibt es kein `searchPartyToken` und damit keinen Abruf.
+ * Intentionally unimplemented: fetching requires an Anisette-backed login that, as of
+ * October 2026, Apple only accepts for client strings matching the Anisette machine ID's
+ * platform. An Android client string is rejected. Without that login there is no
+ * `searchPartyToken` and therefore no fetch.
  */
 class CloudKitBeaconKeySource : BeaconKeySource {
     override suspend fun isAvailable(): Boolean = false
@@ -140,11 +138,11 @@ class CloudKitBeaconKeySource : BeaconKeySource {
 }
 
 /**
- * Platzhalter für selbst provisionierte Schlüssel.
+ * Placeholder for self-provisioned keys.
  *
- * Würde funktionieren, sobald der `4a`-Block vollständig nachgebaut werden kann. Bis dahin
- * liefert die Quelle nichts — sie ist der Ort, an dem der BLE-Pfad später andockt, ohne
- * dass die Karte selbst angefasst werden muss.
+ * Will work once the `4a` block can be reconstructed completely. Until then this source
+ * returns nothing — it serves as the attachment point for the BLE path later without
+ * needing to modify the map UI.
  */
 class SelfProvisionedBeaconKeySource : BeaconKeySource {
     override suspend fun isAvailable(): Boolean = false

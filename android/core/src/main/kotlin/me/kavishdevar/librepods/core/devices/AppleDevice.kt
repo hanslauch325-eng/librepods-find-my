@@ -92,9 +92,9 @@ class AppleDevice(
 
     @Synchronized
     fun loadInitialState(state: AppleState, settings: AppleSettings, metadata: AppleMetadata) {
-        // Loud Sound Reduction und Transparency liegen auf der ATT-Ebene und tauchen im
-        // `AppleCache` nicht auf. Der zuletzt vom Nutzer gesetzte Wunschzustand kommt
-        // deshalb aus den Settings, sonst zeigt die App nach jedem Start „aus“.
+        // Loud Sound Reduction and Transparency live on the ATT layer and do not appear in
+        // `AppleCache`. The user's last desired state therefore comes from settings, otherwise
+        // the app would display "off" after every restart.
         val restoredTransparency = runCatching {
             Base64.decode(settings.transparencyCustomization, Base64.NO_WRAP)
         }.getOrNull()?.takeIf { it.isNotEmpty() } ?: state.transparencyData
@@ -210,26 +210,18 @@ class AppleDevice(
             false
         }
 
-        // Bewusst **keine** ATT-Reads mehr beim Verbinden.
+        // Deliberately no ATT reads on connect anymore.
         //
-        // Jeder ATT-Request öffnet einen eigenen L2CAP-Kanal auf PSM 31. Auf diesem
-        // Telefon lässt sich der Kanal nicht aufbauen (Fluoride: "Rcvd conn req for
-        // unknown PSM: 31"); der Socket hängt bis zum Timeout im Stack und die AirPods
-        // trennen daraufhin die komplette ACL-Verbindung – A2DP und HFP inklusive.
-        // Die App hat danach sofort neu verbunden, was denselben Zyklus erneut
-        // ausgelöst hat (Abbrüche im 11–31-Sekunden-Takt).
+        // Every ATT request opens its own L2CAP channel on PSM 31. On some phones this channel
+        // cannot be established (Fluoride: "Rcvd conn req for unknown PSM: 31"); the socket hangs
+        // in the stack until timeout and the AirPods then tear down the entire ACL link —
+        // including A2DP and HFP. The app immediately reconnected afterwards, triggering the same
+        // cycle repeatedly (drops every 11–31 seconds).
         //
-        // Gelesen wird beim Verbinden nichts mehr (das kostete die Verbindung). Die zuletzt
-        // vom Nutzer gesetzten Wünsche für Loud Sound Reduction und Transparency werden
-        // nach dem Verbinden erneut geschrieben – aber **nur**, wenn der ATT-Kanal auf
-        // diesem Gerät nachweislich funktioniert (`att.hasEverSucceeded`). Sonst kostet
-        // jeder Versuch die Verbindung, weil die AirPods die komplette ACL trennen, sobald
-        // der Kanalaufbau scheitert. Die Einstellungen selbst bleiben davon unberührt:
-        // sie liegen in den Settings und werden beim nächsten erfolgreichen Kontakt
-        // bzw. bei jeder Änderung durch den Nutzer übertragen.
-        // Kein automatischer ATT-Write-Burst beim Verbinden: mehrfache PSM-31-Transaktionen
-        // direkt nach dem Connect können bei AirPods Pro 3 ein HCI_ERR_PEER_USER (19) auslösen.
-        // Die lokal gespeicherten Werte werden im UI sofort geladen und bei Nutzeränderung geschrieben.
+        // Nothing is read on connect anymore (that tore down the connection). Similarly, there is
+        // no automatic ATT write burst on connect: multiple PSM 31 transactions right after connect
+        // can trigger HCI_ERR_PEER_USER (19) on AirPods Pro 3. Locally stored settings are loaded
+        // immediately in the UI and written when the user changes them.
 
         val failedState = if (onlyIfAvailable) ConnectionState.AVAILABLE else ConnectionState.DISCONNECTED
         if (!_connectionState.compareAndSet(
@@ -320,12 +312,11 @@ class AppleDevice(
     }
 
     suspend fun writeATTCharacteristic(handle: ATTHandle, value: ByteArray): Boolean {
-        // Wunschzustand **vor** dem ATT-Schreibvorgang übernehmen und merken.
+        // Apply and persist the desired state **before** the ATT write.
         //
-        // Der ATT-Kanal (PSM 31) lässt sich auf manchen Geräten gar nicht aufbauen. Ein
-        // erfolgreicher Write darf deshalb keine Voraussetzung dafür sein, dass die
-        // Einstellung erhalten bleibt: sie wird beim nächsten Verbinden erneut übertragen,
-        // und die Screens initialisieren sich daraus statt auf den Gerätewert zu warten.
+        // The ATT channel (PSM 31) cannot be opened on some devices. A successful write must
+        // therefore not be a prerequisite for preserving the setting: screens initialize from
+        // the persisted value instead of waiting for a device read.
         when (handle) {
             ATTHandle.LOUD_SOUND_REDUCTION -> {
                 val enabled = value.getOrNull(0)?.toInt() == 1
@@ -334,8 +325,8 @@ class AppleDevice(
             }
 
             ATTHandle.TRANSPARENCY -> {
-                // Gleiches Layout wie die Geräteantwort (siehe parseTransparencySettingsResponse),
-                // daher kann der Screen die Bytes direkt wieder einlesen.
+                // Same layout as the device response (see parseTransparencySettingsResponse),
+                // so the screen can read these bytes back directly.
                 _state.update { it.copy(transparencyData = value) }
                 updateSettings {
                     it.copy(transparencyCustomization = Base64.encodeToString(value, Base64.NO_WRAP))
@@ -470,23 +461,22 @@ class AppleDevice(
     }
 
     /**
-     * Benennt die AirPods um.
+     * Renames the AirPods.
      *
-     * Der Name wird **nur** übernommen, wenn das AACP-Paket tatsächlich rausgegangen ist.
-     * Vorher wurde `sendRename` ohne Rückgabeprüfung aufgerufen und der Name trotzdem
-     * gesetzt – bei fehlender Verbindung stand er kurz in der App, wurde nie übertragen und
-     * sprang beim nächsten Verbindungsaufbau auf den Gerätenamen zurück.
+     * The name is **only** applied locally if the AACP packet actually went out.
+     * Previously, `sendRename` was called without checking its return value and the name was
+     * updated anyway — when disconnected, it briefly appeared in the app, was never transmitted,
+     * and reverted to the device name on the next connect.
      */
     /**
-     * Umbenennen ist vorerst **deaktiviert**.
+     * Renaming is **disabled** for now.
      *
-     * Messung am Gerät: ~1 s nach dem Senden des `0x001A`-Pakets bricht die AACP-Verbindung
-     * ab. Die AirPods verwerfen das Paket also nicht still, sondern beenden den Kanal – das
-     * Verhalten eines **falschen Opcodes**. Jeder weitere Versuch trennt die Kopfhörer.
+     * On-device measurement: ~1 s after sending the `0x001A` packet, the AACP link drops.
+     * The AirPods do not silently ignore the packet; they tear down the channel — typical
+     * behavior for an **incorrect opcode**. Every attempt disconnects the earbuds.
      *
-     * Der korrekte Aufbau lässt sich nur aus einem Mitschnitt einer Umbenennung vom iPhone
-     * bestimmen. Bis dahin wird nichts gesendet; der Name bleibt lokal unverändert, damit
-     * App und Gerät nicht auseinanderlaufen.
+     * The exact wire format can only be determined from an iPhone rename capture. Until then,
+     * nothing is sent and the local name remains unchanged so the app and device stay in sync.
      */
     private val renameOverAacpEnabled = false
 
@@ -494,7 +484,7 @@ class AppleDevice(
         if (!renameOverAacpEnabled) {
             android.util.Log.w(
                 "AppleDevice",
-                "Umbenennen deaktiviert: AACP-Rename trennt die Verbindung (Opcode 0x001A unbestätigt)"
+                "Rename disabled: AACP rename drops the connection (opcode 0x001A unconfirmed)"
             )
             return
         }
@@ -502,7 +492,7 @@ class AppleDevice(
         if (!sent) {
             android.util.Log.w(
                 "AppleDevice",
-                "Umbenennen nicht gesendet: AACP-Verbindung steht nicht (Name '$newName')"
+                "Rename not sent: AACP connection is not active (name '$newName')"
             )
             return
         }

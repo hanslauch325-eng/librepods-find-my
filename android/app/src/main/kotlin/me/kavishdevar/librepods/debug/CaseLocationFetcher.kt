@@ -40,21 +40,21 @@ import java.util.Locale
 enum class FindMyRefreshResult { UPDATED, NO_SIGHTINGS, NO_KEYS, SIGN_IN_REQUIRED, FAILED }
 
 /**
- * Holt den Standort eines importierten Beacons aus Apples Netzwerk.
+ * Fetches the location of an imported beacon from Apple's network.
  *
- * <p><b>Der Ablauf.</b> Fuer das gewaehlte Zeitfenster werden alle Ratchet-Schritte abgeleitet
- * (Primary: 15 Minuten, Secondary: 24 Stunden), jede Kennung `SHA256(advKey)` mit ihrem `dᵢ` in
- * einer Tabelle gemerkt, und die Kennungen in Bloecken von hoechstens 256 an
- * `acsnservice/fetch` geschickt. Jeder zurueckkommende Report wird mit genau dem `dᵢ`
- * entschluesselt, dessen Kennung er traegt - ohne diese Zuordnung waere er unlesbar.
+ * <p><b>How it works.</b> All ratchet steps for the selected time window are derived
+ * (primary: 15 minutes, secondary: 24 hours), each identifier `SHA256(advKey)` is stored
+ * alongside its `dᵢ` in a lookup table, and the identifiers are sent to `acsnservice/fetch`
+ * in batches of at most 256. Each returned report is decrypted with the exact `dᵢ` matching
+ * its identifier — without that mapping it would be unreadable.
  *
- * <p><b>Warum ein weites Fenster.</b> Ein enges Fenster um „jetzt" liefert legitim
- * `results: []`, solange der Beacon in Reichweite des eigenen iPhones ist: dann gibt es keine
- * Fremdgeraete-Sichtungen. Erst ueber 24 Stunden - oder besser 7 Tage - kommen die Momente
- * mit hinein, in denen er unterwegs war.
+ * <p><b>Why a wide window.</b> A narrow window around "now" legitimately returns
+ * `results: []` as long as the beacon is within range of the owner's iPhone, since no
+ * third-party sightings are generated then. Only across 24 hours — or better, 7 days — are
+ * the moments when it was away included.
  *
- * <p><b>Keine Tokens im Log.</b> Ausgegeben werden Status, Anzahlen, Zeitstempel und
- * Koordinaten. `searchPartyToken` und die Anisette-Header bleiben in der Anfrage.
+ * <p><b>No tokens in logs.</b> Only status codes, counts, timestamps, and coordinates are
+ * logged. `searchPartyToken` and the Anisette headers stay inside the request.
  */
 class CaseLocationFetcher(
     private val context: Context,
@@ -63,10 +63,10 @@ class CaseLocationFetcher(
     private val locationVault: FindMyKeyVault,
     private val anisette: AnisetteHeaders?,
     /**
-     * Holt bei einem 401 einen frischen Token - oder `null`, wenn eine neue Anmeldung noetig ist.
+     * Fetches a fresh token on HTTP 401 — or returns `null` if a fresh sign-in is required.
      *
-     * Ohne diesen Haken muesste der Nutzer nach Ablauf des Tokens den ganzen Weg neu gehen,
-     * obwohl die Sitzung im selben App-Lauf noch lebt.
+     * Without this hook, the user would have to repeat the full sign-in flow when a token
+     * expires, even while the session is still alive in the same app run.
      */
     private val refreshToken: (suspend () -> String?)? = null
 ) {
@@ -74,8 +74,8 @@ class CaseLocationFetcher(
     private val iso = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 
     /**
-     * @param hours Zeitfenster in Stunden (24 oder 168)
-     * @param preferredName Recordname, der bevorzugt wird - „Case" beim AirPods-Case
+     * @param hours time window in hours (24 or 168)
+     * @param preferredName preferred record name — "Case" for the AirPods case
      */
     suspend fun run(
         hours: Long,
@@ -100,17 +100,17 @@ class CaseLocationFetcher(
             log("iCloud session is incomplete - sign in again")
             return@withContext FindMyRefreshResult.SIGN_IN_REQUIRED
         }
-        log("Konto: dsid ok, Token len=${token.length}")
+        log("Account: dsid ok, token len=${token.length}")
 
         val entries = materials(keysPayload)
         if (entries.isEmpty()) {
             log("No usable Find My keys stored")
             return@withContext FindMyRefreshResult.NO_KEYS
         }
-        // **Alle Records abfragen, nicht nur einen.** Case, linke und rechte Bud werden
-        // unabhaengig voneinander gesehen; nur der Case zu fragen laesst zwei Drittel der
-        // moeglichen Reports liegen. Der iPhone-Record bleibt aussen vor - das ist das
-        // eigene Geraet und liefert per Definition keine Fremdsichtung.
+        // **Query all records, not just one.** Case, left bud, and right bud are sighted
+        // independently; querying only the case leaves two-thirds of possible reports behind.
+        // The iPhone record is excluded — it is the owner's own device and by definition
+        // never produces third-party sightings.
         val targets = entries.filterNot { it.second.equals("iPhone", true) }
 
         val now = System.currentTimeMillis()
@@ -118,8 +118,8 @@ class CaseLocationFetcher(
 
         val ids = LinkedHashMap<String, BeaconRatchet.DerivedKey>()
         val namesById = HashMap<String, String>()
-        // **Ein Eintrag pro Zubehoer**, nicht alle Kennungen in einem: die Referenz schickt
-        // `for device_keys in devices`. Case, links und rechts sind dort drei Eintraege.
+        // **One entry per accessory**, not all IDs combined: the reference sends
+        // `for device_keys in devices`. Case, left, and right are three entries there.
         val deviceSets = ArrayList<FindMyFetcher.DeviceKeySet>()
         var primaryTotal = 0
         var secondaryTotal = 0
@@ -127,12 +127,12 @@ class CaseLocationFetcher(
         targets.forEach { (material, name) ->
             val anchor = material.ratchetAnchorEpochMs
             if (anchor == null) {
-                log("$name: ohne Zeitanker - übersprungen")
+                log("$name: no time anchor — skipped")
                 return@forEach
             }
-            // Kleiner Puffer auf beiden Seiten: die Uhr des Geraets und Apples Zeitfenster sind
-            // nicht dieselbe, und ein Report genau an der Kante waere sonst nicht zuordenbar.
-            // Vor dem Anker gibt es keine Schluessel - deshalb die untere Grenze bei 0.
+            // Small buffer on both sides: the device clock and Apple's time window do not
+            // match exactly, so a report right on the boundary might otherwise go unmatched.
+            // No keys exist before the anchor — hence the lower bound at 0.
             val primaryFrom = (((start - anchor) / PRIMARY_STEP_MS).toInt() - 1).coerceAtLeast(0)
             val primaryTo = (((now - anchor) / PRIMARY_STEP_MS).toInt() + 1).coerceAtLeast(0)
             val secondaryFrom = (((start - anchor) / SECONDARY_STEP_MS).toInt() - 1).coerceAtLeast(0)
@@ -147,7 +147,7 @@ class CaseLocationFetcher(
             secondary.forEach {
                 ids[idOf(it)] = it; namesById[idOf(it)] = name
             }
-            // Bei mehr als 256 Kennungen muss geteilt werden; jedes Teil behaelt den Namen.
+            // Split when there are more than 256 IDs; every chunk keeps the same name.
             primary.chunked(MAX_IDS_PER_REQUEST).forEach { chunk ->
                 deviceSets += FindMyFetcher.DeviceKeySet(
                     primary = chunk.map { it.idHash },
@@ -157,7 +157,7 @@ class CaseLocationFetcher(
             primaryTotal += primary.size
             secondaryTotal += secondary.size
             log(
-                "$name: Anker ${iso.format(Date(anchor))} · primary $primaryFrom..$primaryTo " +
+                "$name: anchor ${iso.format(Date(anchor))} · primary $primaryFrom..$primaryTo " +
                     "(${primary.size}) · secondary $secondaryFrom..$secondaryTo (${secondary.size})"
             )
         }
@@ -167,20 +167,19 @@ class CaseLocationFetcher(
             return@withContext FindMyRefreshResult.FAILED
         }
         log(
-            "Fenster: $hours h · ${targets.size} Record(s) · primary $primaryTotal · " +
-                "secondary $secondaryTotal · IDs ${ids.size} · ${deviceSets.size} Eintrag/Einträge"
+            "Window: $hours h · ${targets.size} record(s) · primary $primaryTotal · " +
+                "secondary $secondaryTotal · IDs ${ids.size} · ${deviceSets.size} entry/entries"
         )
 
-        // **Ohne Anisette-Header antwortet Apple mit 401 und leerem Body.** Das sieht wie ein
-        // abgelaufener Token aus, ist aber ein fehlender Maschinen-Nachweis - deshalb bricht
-        // der Abruf hier ab, statt eine Anfrage zu schicken, die scheitern muss.
-        // **Die Anisette-Quelle existiert erst, wenn die Bridge einmal benutzt wurde.** Sie
-        // entsteht in `FindMyPython.ensureStarted`, und das rief bisher nur der Login auf -
-        // deshalb war nach einem Neustart „keine Anisette-Quelle" zu sehen und der Abruf
-        // brach ab, obwohl der gespeicherte Token gueltig war. Hier wird sie bei Bedarf
-        // geweckt, statt den Nutzer erneut anmelden zu lassen.
+        // **Without Anisette headers, Apple returns 401 with an empty body.** That looks like an
+        // expired token, but is actually missing machine attestation — so abort here instead of
+        // sending a request guaranteed to fail.
+        // **The Anisette source only exists once the bridge has been used.** It is created in
+        // `FindMyPython.ensureStarted`, which previously was only called during login — so after
+        // a restart, "no Anisette source" appeared and the fetch aborted even though the stored
+        // token was valid. Initialize it on demand here instead of forcing the user to sign in again.
         val source = anisette ?: run {
-            log("Anisette-Quelle wird initialisiert …")
+            log("Initializing Anisette source …")
             FindMyPython.ensureStarted(context)
             FindMyPython.anisette()
         }
@@ -194,9 +193,9 @@ class CaseLocationFetcher(
         var received = 0
         val sightings = mutableListOf<FindMySighting>()
 
-        // Ein einzelner Retry nach einer Token-Erneuerung. Als Zustand statt als Rekursion:
-        // ein Selbstaufruf im `withContext`-Block hat die Typinferenz in die Kniee gezwungen,
-        // und ein Flag sagt ausserdem genau, was gemeint ist - "hoechstens einmal erneuern".
+        // Single retry after refreshing the token. Kept as state rather than recursion:
+        // a self-call inside `withContext` tripped up type inference, and a flag makes the
+        // intent explicit — "refresh at most once".
         var tokenRenewed = false
         var authorizationHeader = authorization
 
@@ -211,7 +210,7 @@ class CaseLocationFetcher(
 
             if (result.httpStatus == 401 && !tokenRenewed && refreshToken != null) {
                 tokenRenewed = true
-                log("HTTP 401 - Token wird erneuert …")
+                log("HTTP 401 - refreshing token …")
                 val renewed = runCatching { refreshToken.invoke() }.getOrNull()
                 val freshHeader = renewed?.let { newSnapshot ->
                     val json = runCatching { JSONObject(newSnapshot) }.getOrNull()
@@ -228,7 +227,7 @@ class CaseLocationFetcher(
                 }
                 if (freshHeader != null) {
                     authorizationHeader = freshHeader
-                    log("Token erneuert - Abruf wird wiederholt")
+                    log("Token refreshed - retrying fetch")
                     result = FindMyFetcher.fetch(
                         authorizationHeader = authorizationHeader,
                         devices = deviceSets,
@@ -240,13 +239,13 @@ class CaseLocationFetcher(
             }
 
             httpStatus = result.httpStatus
-            // **Immer zeigen, was zurueckkam** - auch bei 0 Treffern. Sonst ist "niemand hat
-            // ihn gesehen" nicht von "Parser sucht am falschen Schluessel" zu unterscheiden.
-            result.summary?.let { log("Antwort: $it") }
+            // **Always show what came back** — even with 0 hits. Otherwise "nobody saw it"
+            // cannot be distinguished from "parser is looking at the wrong JSON key".
+            result.summary?.let { log("Response: $it") }
             if (result.error != null) {
-                // 401 mit **gesetzten** Headern heisst: der gespeicherte Token gilt nicht mehr.
-                // Das ist die eine Lage, in der ein neuer Login wirklich noetig ist - und der
-                // Log soll sie von „Header fehlten" unterscheiden.
+                // HTTP 401 with headers **present** means the stored token is no longer valid.
+                // That is the one case where a new sign-in is truly needed — and the log should
+                // distinguish it from "missing headers".
                 val hint = if (httpStatus == 401) {
                     " - token expired, sign in again"
                 } else {
@@ -263,17 +262,17 @@ class CaseLocationFetcher(
 
             result.reports.forEach { report ->
                 if (report.statusCode != 0) {
-                    log("Report mit statusCode=${report.statusCode} - übersprungen")
+                    log("Report with statusCode=${report.statusCode} — skipped")
                     return@forEach
                 }
 
                 val key = ids[report.id]
                 if (key == null) {
-                    // Die Kennung passt zu keinem abgeleiteten Schluessel. Das kann an der
-                    // Base64-Schreibweise liegen (Padding, URL-safe) - deshalb mit Laenge
-                    // und Anfang im Log, statt still zu verwerfen.
+                    // The identifier does not match any derived key. That can be caused by
+                    // Base64 formatting (padding, URL-safe) — log its length and prefix
+                    // instead of silently dropping it.
                     log(
-                        "Kennung nicht zugeordnet: len=${report.id.length} " +
+                        "Unmatched ID: len=${report.id.length} " +
                             "id=${report.id.take(12)}…"
                     )
                     return@forEach
@@ -283,19 +282,19 @@ class CaseLocationFetcher(
                     Base64.decode(report.payloadBase64, Base64.DEFAULT)
                 }.getOrNull()
                 if (payload == null) {
-                    log("Payload nicht dekodierbar (len=${report.payloadBase64.length})")
+                    log("Payload could not be decoded (len=${report.payloadBase64.length})")
                     return@forEach
                 }
 
                 val clear = FindMyReportDecryptor.decrypt(key.privateKeyD, payload)
                 if (clear == null) {
-                    // Layout-Diagnose: stimmt die Laenge, und steht das 0x04 an der erwarteten
-                    // Stelle? Bei 89 Byte liegt das Zusatzbyte hinter dem Zeitstempel.
+                    // Layout diagnostic: does the length match, and is 0x04 at the expected
+                    // offset? In 89-byte payloads the extra byte sits right after the timestamp.
                     val b4 = payload.getOrNull(4)?.toInt()?.and(0xFF)
                     val b5 = payload.getOrNull(5)?.toInt()?.and(0xFF)
                     val b6 = payload.getOrNull(6)?.toInt()?.and(0xFF)
                     log(
-                        "nicht entschlüsselbar: payload=${payload.size} B " +
+                        "could not decrypt: payload=${payload.size} B " +
                             "data[4]=0x%02X data[5]=0x%02X data[6]=0x%02X".format(b4, b5, b6)
                     )
                     return@forEach
@@ -316,32 +315,32 @@ class CaseLocationFetcher(
 
         log(
             "HTTP $httpStatus · $primaryTotal primary + $secondaryTotal secondary in " +
-                "${deviceSets.size} Eintrag/Einträgen · $received Report(s), " +
-                "${sightings.size} entschlüsselt"
+                "${deviceSets.size} entry/entries · $received report(s), " +
+                "${sightings.size} decrypted"
         )
 
         val newest = sightings.maxByOrNull { it.publishedAtEpochMs }
         if (newest == null) {
-            log("kein Report im Fenster - bei $hours h durchaus normal, wenn er in iPhone-Nähe war")
+            log("no report in window — normal for $hours h if it stayed near an iPhone")
             return@withContext FindMyRefreshResult.NO_SIGHTINGS
         }
         log(
-            "neuester: ${iso.format(Date(newest.publishedAtEpochMs))} · " +
+            "newest: ${iso.format(Date(newest.publishedAtEpochMs))} · " +
                 "${"%.6f".format(Locale.US, newest.latitude)}, " +
                 "${"%.6f".format(Locale.US, newest.longitude)} · " +
                 "±${newest.accuracyMeters} m · confidence ${newest.confidence} · " +
                 "${newest.record}, step ${newest.step}" +
-                if (newest.extended) " · 89-Byte" else ""
+                if (newest.extended) " · 89-byte" else ""
         )
 
-        // **Fuer die Anzeige sichern.** Der Bericht oben verschwindet mit dem Log; der
-        // Standort soll einen Neustart ueberleben, ohne dass neu abgerufen werden muss.
+        // **Persist for display.** The report above disappears with the log; the
+        // location should survive a restart without needing to fetch again.
         // Merged with earlier sightings, so a component without a new report keeps its last location.
         val saved = runCatching {
             locationVault.save(serialise(hours, mergeSightings(storedSightings(), sightings)))
         }
-            .onSuccess { log("Standort gesichert (" + FindMyKeyVault.LOCATION_PATH + ")") }
-            .onFailure { log("Standort nicht sicherbar: " + it.javaClass.simpleName) }
+            .onSuccess { log("Location saved (" + FindMyKeyVault.LOCATION_PATH + ")") }
+            .onFailure { log("Could not save location: " + it.javaClass.simpleName) }
         if (saved.isSuccess) FindMyRefreshResult.UPDATED else FindMyRefreshResult.FAILED
     }
 
@@ -361,7 +360,7 @@ class CaseLocationFetcher(
         }
     }.getOrDefault(emptyList())
 
-    /** Die gefundenen Punkte als JSON - neueste zuerst. */
+    /** Found sightings as JSON — newest first. */
     private fun serialise(hours: Long, sightings: List<FindMySighting>): String {
         val array = org.json.JSONArray()
         sightings.forEach { sighting ->
@@ -372,8 +371,8 @@ class CaseLocationFetcher(
                     .put("longitude", sighting.longitude)
                     .put("accuracy", sighting.accuracyMeters)
                     .put("confidence", sighting.confidence)
-                    // Welcher Record es war, getrennt vom Ratchet-Schritt: die Anzeige gruppiert
-                    // danach (Case / links / rechts), der Schritt ist nur Diagnose.
+                    // Which record it belonged to, kept separate from the ratchet step: the UI
+                    // groups by record (Case / left / right), while the step is diagnostic only.
                     .put("record", sighting.record)
                     .put("step", sighting.step)
                     .put("extended", sighting.extended)
@@ -389,7 +388,7 @@ class CaseLocationFetcher(
     private fun idOf(key: BeaconRatchet.DerivedKey): String =
         Base64.encodeToString(key.idHash, Base64.NO_WRAP)
 
-    /** Namen aus der Ablage lesen, weil [BeaconKeyMaterial] selbst keinen traegt. */
+    /** Reads record names from the vault payload since [BeaconKeyMaterial] carries none. */
     private fun materials(payload: String): List<Pair<BeaconKeyMaterial, String>> {
         val parsed = FindMyKeyImport.parse(payload)
         if (parsed.isEmpty()) return emptyList()
@@ -398,8 +397,8 @@ class CaseLocationFetcher(
             (0 until (array?.length() ?: 0)).mapNotNull { array?.optJSONObject(it) }
         }.getOrDefault(emptyList())
 
-        // Die Reihenfolge von Material und Records ist dieselbe: der Import verwirft nur
-        // Records ohne Schluesselmaterial, und solche gibt es in der Ablage nicht.
+        // Material and record ordering match: import only drops records without key
+        // material, and none of those exist in the vault.
         return parsed.mapIndexed { index, material ->
             val name = records.getOrNull(index)?.optString("name").orEmpty()
             material to name.ifEmpty { "#" + index }
@@ -407,11 +406,11 @@ class CaseLocationFetcher(
     }
 
     /**
-     * Holt einen frischen Anisette-Satz - oder meldet, warum es keinen gibt.
+     * Fetches a fresh set of Anisette headers — or reports why none are available.
      *
-     * <p>Der fruehere `getOrNull()`-Weg war die Ursache eines 401: ein Fehler beim Emulator
-     * wurde zu einer leeren Map, und der Request ging ohne `X-Apple-I-MD` hinaus. Ein
-     * fehlender Header ist kein Zustand, den man stillschweigend weiterreichen darf.
+     * <p>The earlier `getOrNull()` path caused HTTP 401s: an emulator failure turned into
+     * an empty map, and the request went out without `X-Apple-I-MD`. Missing headers must
+     * not be silently ignored.
      */
     private fun anisetteHeaders(
         source: AnisetteHeaders?,
@@ -439,7 +438,7 @@ class CaseLocationFetcher(
             return null
         }
         log(
-            "Anisette: ${map.size} Header (MD len=${map["X-Apple-I-MD"]?.length ?: 0}, " +
+            "Anisette: ${map.size} headers (MD len=${map["X-Apple-I-MD"]?.length ?: 0}, " +
                 "MD-M len=${map["X-Apple-I-MD-M"]?.length ?: 0})"
         )
         return map

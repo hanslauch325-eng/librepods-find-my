@@ -380,4 +380,22 @@
     <string name="left_behind_place_saved">Ort als Safe Zone „%1$s“ gespeichert</string>
     <string name="left_behind_no_saved_place">Kein gespeicherter Ort vorhanden</string>
     <string name="left_behind_no_current_location">Kein aktueller Standort verfügbar. Bitte Standortberechtigung und GPS prüfen.</string>
+
+    <!-- COUI 17 Custom Widgets -->
+    <string name="widget_battery_label">AirPods Akku</string>
+    <string name="widget_noise_control_label">Geräuschkontrolle</string>
+    <string name="widget_coui_battery_label">COUI AirPods Akku</string>
+    <string name="widget_coui_noise_control_label">COUI Geräuschkontrolle</string>
+    <string name="widget_control_center_label">COUI AirPods Kontrollzentrum</string>
+    <string name="widget_control_center_description">COUI-All-in-One-Karte mit Live-Akkuständen, Produktansicht und schneller Geräuschkontrolle.</string>
+    <string name="widget_compact_label">COUI AirPods Karte</string>
+    <string name="widget_compact_description">Kompakte 2×2-COUI-Karte mit AirPods-Akkustand und Ein-Tipp-Geräuschkontrolle.</string>
+    <string name="widget_status_connected">Verbunden</string>
+    <string name="widget_status_disconnected">Getrennt</string>
+    <string name="widget_status_in_case">Im Case</string>
+    <string name="widget_short_anc">ANC</string>
+    <string name="widget_short_adaptive">Adaptiv</string>
+    <string name="widget_short_transparency">Transp.</string>
+    <string name="widget_short_off">Aus</string>
+    <string name="widget_phone_label">Handy</string>
 </resources>

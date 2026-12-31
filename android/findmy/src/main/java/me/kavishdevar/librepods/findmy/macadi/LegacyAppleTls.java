@@ -34,41 +34,39 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509ExtendedTrustManager;
 
 /**
- * TLS fuer Apple's Grand-Slam-Endpunkte, die noch mit SHA-1 signierte Zertifikate vorlegen.
+ * TLS for Apple's Grand Slam endpoints that still present SHA-1-signed certificates.
  *
- * <p><b>Warum es das braucht.</b> Der Provisioning-Handshake geht gegen
- * {@code gsa.apple.com/grandslam/GsService2/lookup}. Apple legt dort eine Kette vor, deren
- * Signaturalgorithmus {@code sha1WithRSAEncryption} ist (OID 1.2.840.113549.1.1.5). Android
- * (17, auf diesem Geraet) lehnt das ueber {@code ChainStrengthAnalyzer} ab:
- * {@code CertificateException: Signature uses an insecure hash function}. Zusaetzlich fuehrt
- * es den zugehoerigen Wurzel-Anker nicht mehr, sodass auch eine geprüfte Kette nicht mehr
- * "vertraut" waere. Beides zusammen verhindert, dass ein einziges Byte bei Apple ankommt.
+ * <p><b>Why this is needed.</b> The provisioning handshake talks to
+ * {@code gsa.apple.com/grandslam/GsService2/lookup}. Apple presents a chain whose signature
+ * algorithm is {@code sha1WithRSAEncryption} (OID 1.2.840.113549.1.1.5). Android (17, on this
+ * device) rejects it via {@code ChainStrengthAnalyzer}:
+ * {@code CertificateException: Signature uses an insecure hash function}. In addition, it no
+ * longer carries the corresponding root trust anchor, so even a verified chain would no longer be
+ * considered trusted. Together, these prevent a single byte from reaching Apple.
  *
- * <p><b>Was hier NICHT passiert.</b> Es wird nicht blind vertraut. Die Kette wird Glied fuer
- * Glied kryptografisch geprueft, jedes Zertifikat muss im Gueltigkeitszeitraum liegen, und das
- * oberste muss ein Anker des <b>System-Trust-Stores</b> sein. Offen ist ausschliesslich, mit
- * welchem Verfahren <em>signiert</em> wurde - und das auch nur fuer Zertifikate, nicht fuer
- * TLS-Cipher oder Protokollversionen. Die Hostnamen-Pruefung des {@code HttpsURLConnection}
- * bleibt unberuehrt.
+ * <p><b>What does NOT happen here.</b> Nothing is trusted blindly. The chain is cryptographically
+ * verified link by link, every certificate must be within its validity period, and the top
+ * certificate must be a <b>system trust store</b> anchor (or the pinned Apple Root CA below). Only
+ * the certificate <em>signature</em> algorithm policy is relaxed—not TLS ciphers or protocol
+ * versions. {@code HttpsURLConnection} hostname verification remains untouched.
  *
- * <p><b>Und nur hier.</b> Diese Fabrik wird an genau einer Stelle gesetzt
- * ({@link MacProvisioning#request}), damit nicht jeder HTTP-Aufruf der App die Ausnahme erbt.
+ * <p><b>And only here.</b> This factory is set in exactly one place
+ * ({@link MacProvisioning#request}) so other HTTP calls in the app do not inherit the exception.
  */
 final class LegacyAppleTls {
 
     /**
-     * Wurzelzertifikate, die Apple fuer GSA vorlegt und die das System nicht mehr kennt.
+     * Root certificates that Apple presents for GSA and that the system no longer trusts.
      *
-     * <p>Der {@code Apple Root CA} von 2006 ist mit SHA-1 signiert und wird von Android 17
-     * nicht mehr als Anker gefuehrt (auf diesem Geraet nachgemessen: die Kette endet in
-     * keinem System-Anker mehr, obwohl die Verbindung zu {@code gsa.apple.com} genau diesen
-     * Anker verlangt). Gepinnt wird <b>genau dieser eine Fingerprint</b> - nicht "jede Kette" -,
-     * und der Rest der Pruefung (Glied-fuer-Glied-Signatur, Gueltigkeit, Hostname) bleibt
-     * bestehen.
+     * <p>The 2006 {@code Apple Root CA} is signed with SHA-1 and is no longer included as a system
+     * trust anchor on Android 17 (verified on this device: the chain no longer terminates in any
+     * system anchor even though connecting to {@code gsa.apple.com} requires this exact anchor).
+     * We pin <b>only this single fingerprint</b>—not "any chain"—and keep all remaining checks
+     * (link-by-link signatures, validity periods, hostname verification).
      *
-     * <p>Der Wert ist aus dem laufenden Handshake entnommen, nicht aus einer Liste kopiert;
-     * er aendert sich nur, wenn Apple ein anderes Wurzelzertifikat vorlegt - dann muss hier
-     * bewusst ein neuer Wert stehen und nicht stillschweigend jeder Anker akzeptiert werden.
+     * <p>The fingerprint was extracted from a live handshake rather than copied from a list; it
+     * only changes if Apple switches to a different root certificate, in which case a new value
+     * must be deliberately pinned here instead of silently accepting arbitrary anchors.
      */
     private static final Set<String> PINNED_ROOTS = Set.of(
             "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024");
@@ -102,7 +100,7 @@ final class LegacyAppleTls {
         }
     }
 
-    /** Prueft die Kette selbst, statt die Signaturverfahrens-Politik des Systems zu fragen. */
+    /** Validates the chain directly instead of delegating to the system's signature-algorithm policy. */
     private static final class ManualChainCheck extends X509ExtendedTrustManager {
 
         private final Set<String> anchors = systemAnchors();
@@ -163,8 +161,8 @@ final class LegacyAppleTls {
                 }
             }
 
-            // Jedes Glied muss vom naechsten signiert sein. `verify` prueft die Signatur mit dem
-            // Verfahren, das im Zertifikat steht - SHA-1 inklusive, ohne Politik-Schicht.
+            // Every link must be signed by the next one. `verify` checks the signature using the
+            // algorithm declared in the certificate—SHA-1 included, bypassing the policy layer.
             for (int i = 0; i < chain.length - 1; i++) {
                 try {
                     chain[i].verify(chain[i + 1].getPublicKey());
@@ -174,13 +172,13 @@ final class LegacyAppleTls {
                 }
             }
 
-            // Das oberste Glied muss ein Anker des Systems sein - sonst koennte sich jede Kette
-            // selbst beglaubigen.
+            // The top certificate must be a trusted anchor—otherwise any chain could vouch for
+            // itself.
             final X509Certificate top = chain[chain.length - 1];
             final String topPrint = fingerprint(top);
             if (!anchors.contains(topPrint) && !PINNED_ROOTS.contains(topPrint)) {
-                // Der Fingerprint gehoert ins Log: ohne ihn laesst sich nicht entscheiden, ob
-                // hier ein neuer Anker gepinnt werden muss oder eine fremde Kette vorliegt.
+                // Log the fingerprint: without it there is no way to tell whether a new anchor
+                // needs to be pinned or an unexpected chain was presented.
                 android.util.Log.w("LegacyAppleTls", "untrusted root " + top.getSubjectDN()
                         + " sha256=" + topPrint);
                 throw new CertificateException(
@@ -188,7 +186,7 @@ final class LegacyAppleTls {
             }
         }
 
-        /** Die Anker des Systems, verglichen ueber den SHA-256 der Kodierung. */
+        /** System trust anchors, compared by the SHA-256 of their DER encoding. */
         private static Set<String> systemAnchors() {
             final Set<String> out = new HashSet<>();
             try {

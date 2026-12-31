@@ -46,7 +46,7 @@ object VoiceCallCaptureTest {
             try {
                 grantPermissions(context)
 
-                _lastResult.value = "Diagnose-Test läuft..."
+                _lastResult.value = "Diagnostic test running..."
                 Log.i(TAG, "=== starting capture test, ${sourcesToTest.size} sources x 5s ===")
                 val results = mutableListOf<String>()
 
@@ -56,7 +56,7 @@ object VoiceCallCaptureTest {
                         results.add("$name: $verdict")
                     } catch (t: Throwable) {
                         Log.e(TAG, "$name: failed - ${t.message}")
-                        results.add("$name: Fehler (${t.message})")
+                        results.add("$name: Error (${t.message})")
                     }
                 }
 
@@ -75,7 +75,7 @@ object VoiceCallCaptureTest {
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
         if (minBuf <= 0) {
-            return "NICHT UNTERSTÜTZT (getMinBufferSize failed $minBuf)"
+            return "NOT SUPPORTED (getMinBufferSize failed $minBuf)"
         }
 
         val record = try {
@@ -84,12 +84,12 @@ object VoiceCallCaptureTest {
                 AudioFormat.ENCODING_PCM_16BIT, minBuf * 4
             )
         } catch (t: Throwable) {
-            return "KEINE BERECHTIGUNG (${t.message})"
+            return "NO PERMISSION (${t.message})"
         }
 
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             record.release()
-            return "NICHT INITIALISIERT (Quelle nicht freigegeben)"
+            return "NOT INITIALIZED (source unavailable)"
         }
 
         val buf = ShortArray(minBuf)
@@ -100,7 +100,7 @@ object VoiceCallCaptureTest {
         record.startRecording()
         if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
             record.release()
-            return "AUFNAHME NICHT GESTARTET (Quelle blockiert)"
+            return "RECORDING NOT STARTED (source blocked)"
         }
 
         val endAt = System.currentTimeMillis() + 5000
@@ -120,10 +120,10 @@ object VoiceCallCaptureTest {
 
         val rms = if (samples > 0) sqrt(sumSquares / samples) else 0.0
         return when {
-            samples == 0L -> "KEINE DATEN (read = 0)"
-            peak < 50 -> "STILLE (Peak=$peak, RMS=${"%.1f".format(rms)})"
-            peak < 500 -> "NUR RAUSCHEN (Peak=$peak, RMS=${"%.1f".format(rms)})"
-            else -> "ECHTES ANRUF-SIGNAL! (Peak=$peak, RMS=${"%.1f".format(rms)})"
+            samples == 0L -> "NO DATA (read = 0)"
+            peak < 50 -> "SILENCE (Peak=$peak, RMS=${"%.1f".format(rms)})"
+            peak < 500 -> "NOISE ONLY (Peak=$peak, RMS=${"%.1f".format(rms)})"
+            else -> "REAL CALL SIGNAL! (Peak=$peak, RMS=${"%.1f".format(rms)})"
         }
     }
 }

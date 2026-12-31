@@ -39,16 +39,15 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Prüft importiertes Schlüsselmaterial live gegen die Advertisements des Geräts.
+ * Verifies imported key material live against the device's BLE advertisements.
  *
- * Zwei Wege, je nach Zustand des Trackers:
+ * Two paths, depending on the tracker's state:
  *
- * - **Separated** (`0x004C`, Subtyp `12 19`): 25-Byte-Payload, daraus wird zusammen mit der
- *   MAC der 28-Byte-`advKey` rekonstruiert und mit [BeaconRatchet.matchAdvertisementKey]
- *   verglichen.
- * - **Near-Owner** (DULT-Service `0xFCB2`): die MAC-Adresse selbst enthält die ersten
- *   6 Byte des aktuellen Keys (`(advKey[0] | 0xC0) ‖ advKey[1..5]`) – damit lässt sich das
- *   Ratchet sofort prüfen, ohne auf den Separated-Modus zu warten.
+ * - **Separated** (`0x004C`, subtype `12 19`): 25-byte payload; combined with the MAC to
+ *   reconstruct the 28-byte `advKey` and matched via [BeaconRatchet.matchAdvertisementKey].
+ * - **Near-Owner** (DULT service `0xFCB2`): the MAC address itself carries the first
+ *   6 bytes of the current key (`(advKey[0] | 0xC0) ‖ advKey[1..5]`) — allowing the
+ *   ratchet to be verified immediately without waiting for separated mode.
  */
 class FindMyKeyTester(private val context: Context) {
 
@@ -61,7 +60,7 @@ class FindMyKeyTester(private val context: Context) {
 
         val UUID_DULT: UUID = UUID.fromString("0000fcb2-0000-1000-8000-00805f9b34fb")
 
-        /** `ScanRecord.getServiceData` erwartet eine [ParcelUuid]. */
+        /** `ScanRecord.getServiceData` expects a [ParcelUuid]. */
         private val DULT_PARCEL: ParcelUuid = ParcelUuid.fromString(UUID_DULT.toString())
     }
 
@@ -84,26 +83,26 @@ class FindMyKeyTester(private val context: Context) {
     }
 
     /**
-     * Importiert den eingefügten Export-Text und meldet klar, wenn nichts Brauchbares
-     * dabei war – statt nur „0 Record(s)“ zu zeigen.
+     * Imports the pasted export text and reports clearly when nothing usable was found —
+     * instead of only showing "0 record(s)".
      */
     fun importFrom(text: String) {
         if (text.isBlank()) {
-            log("FEHLER: kein Text eingefügt")
+            log("ERROR: no text pasted")
             return
         }
         val parsed = me.kavishdevar.librepods.core.findmy.FindMyKeyImport.parse(text)
         if (parsed.isEmpty()) {
             log(
-                "FEHLER: keine vollständigen Records – erwartet privateKey (28 B, auch als " +
-                    "Public-Key-Präfix) und sharedSecret (32 B)"
+                "ERROR: no complete records — expected privateKey (28 B, also as " +
+                    "public-key prefix) and sharedSecret (32 B)"
             )
             return
         }
         setMaterials(parsed)
     }
 
-    /** Haengt einen mehrzeiligen Fremdbericht (z. B. Python-Smoke-Test) an das Log an. */
+    /** Appends a multi-line external report (e.g. Python smoke test) to the log. */
     fun appendReport(title: String, report: String) {
         val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
         val block = mutableListOf("$stamp  $title")
@@ -113,14 +112,14 @@ class FindMyKeyTester(private val context: Context) {
 
     fun setMaterials(list: List<BeaconKeyMaterial>) {
         materials = list
-        log("Material hinterlegt: ${list.size} Record(s)")
+        log("Material loaded: ${list.size} record(s)")
         list.forEachIndexed { index, material ->
             val anchor = material.ratchetAnchorEpochMs
             log(
                 "  #$index d₀=${material.privateKey.hexHead()} " +
                     "SK₀=${material.sharedSecret.hexHead()} " +
-                    "secondary=${if (material.secondarySharedSecret != null) "ja" else "nein"} " +
-                    "anchor=${if (anchor != null) isoDate(anchor) else "fehlt"}"
+                    "secondary=${if (material.secondarySharedSecret != null) "yes" else "no"} " +
+                    "anchor=${if (anchor != null) isoDate(anchor) else "missing"}"
             )
         }
     }
@@ -128,25 +127,25 @@ class FindMyKeyTester(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun scanAndCompare() {
         if (materials.isEmpty()) {
-            log("FEHLER: kein Schlüsselmaterial – zuerst Export einfügen und importieren")
+            log("ERROR: no key material — paste and import an export first")
             return
         }
         stop()
 
         val adapter = context.getSystemService(BluetoothManager::class.java).adapter
         if (adapter == null || !adapter.isEnabled) {
-            log("FEHLER: Bluetooth ist aus")
+            log("ERROR: Bluetooth is off")
             return
         }
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
-            log("FEHLER: kein LE-Scanner verfügbar")
+            log("ERROR: no LE scanner available")
             return
         }
 
         alreadyLogged.clear()
         scanning = true
-        log("Scan (${SCAN_DURATION_MS / 1000} s) – suche 0x004C/0x12 und DULT 0xFCB2 …")
+        log("Scan (${SCAN_DURATION_MS / 1000} s) — looking for 0x004C/0x12 and DULT 0xFCB2 …")
 
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -156,9 +155,9 @@ class FindMyKeyTester(private val context: Context) {
         handler.postDelayed({
             stop()
             if (!_log.value.any { it.contains("MATCH") }) {
-                log("Scan-Ende ohne MATCH – Material/Zeitanker prüfen (Log oben)")
+                log("Scan finished without MATCH — check key material/time anchor (log above)")
             } else {
-                log("Scan-Ende (Treffer gefunden)")
+                log("Scan finished (match found)")
             }
         }, SCAN_DURATION_MS)
 
@@ -166,7 +165,7 @@ class FindMyKeyTester(private val context: Context) {
             scanner.startBudgetedScan(null, settings, scanCallback)
         } catch (t: Throwable) {
             scanning = false
-            log("FEHLER beim startScan: ${t.message}")
+            log("ERROR in startScan: ${t.message}")
         }
     }
 
@@ -195,7 +194,7 @@ class FindMyKeyTester(private val context: Context) {
                 if (alreadyLogged.add("0x12:$macText")) {
                     log(
                         "0x12 $macText rssi=${result.rssi} status=${payload[0].hex()} " +
-                            "advKey=${advKey.hexHead()}…${advKey.hexTail()} erwartet step=${expectedStep(now)}"
+                            "advKey=${advKey.hexHead()}…${advKey.hexTail()} expected step=${expectedStep(now)}"
                     )
                 }
 
@@ -212,13 +211,13 @@ class FindMyKeyTester(private val context: Context) {
             if (dult != null) {
                 if (alreadyLogged.add("dult:$macText")) {
                     log(
-                        "DULT $macText rssi=${result.rssi} data=${dult.hex()} erwartet step=${expectedStep(now)}"
+                        "DULT $macText rssi=${result.rssi} data=${dult.hex()} expected step=${expectedStep(now)}"
                     )
                 }
                 val match = BeaconRatchet.matchMacPrefix(materials, mac, now)
                 if (match != null) {
                     log(
-                        "MATCH primary (MAC-Prefix) step=${match.step} (delta=${match.delta}) " +
+                        "MATCH primary (MAC prefix) step=${match.step} (delta=${match.delta}) " +
                             "material#${match.materialIndex} mac=$macText"
                     )
                 }
@@ -232,12 +231,12 @@ class FindMyKeyTester(private val context: Context) {
     }
 
     /**
-     * Läuft die Apple-TLVs durch statt Index 0 anzunehmen.
+     * Walks the Apple TLVs instead of assuming index 0.
      *
-     * `getManufacturerSpecificData(0x004C)` liefert die Bytes **nach** `4C 00` und kann
-     * mehrere Continuity-Subframes enthalten. Typ `0x12` existiert sowohl als `12 02`
-     * (Near-Owner, ohne Key) als auch als `12 19` (Separated, 25 Byte mit Key) – der
-     * Längen-Check trennt beide Fälle.
+     * `getManufacturerSpecificData(0x004C)` returns the bytes **after** `4C 00` and may
+     * contain multiple Continuity subframes. Type `0x12` exists both as `12 02`
+     * (Near-Owner, without key) and as `12 19` (Separated, 25 bytes with key) — the
+     * length check separates both cases.
      */
     internal fun extractOfflineFindingPayload(mfgData: ByteArray): ByteArray? {
         var index = 0
@@ -255,16 +254,16 @@ class FindMyKeyTester(private val context: Context) {
     }
 
     /**
-     * Setzt den 28-Byte-Key aus MAC und 25-Byte-Payload zusammen.
+     * Reconstructs the 28-byte key from the MAC address and 25-byte payload.
      *
-     * `advKey[0]` kombiniert die unteren 6 Bit der MAC mit den oberen 2 Bit aus `p[23]`,
-     * `advKey[1..5]` kommt aus der MAC, `advKey[6..27]` aus `p[1..22]` (p[0] ist das
-     * Status-Byte).
+     * `advKey[0]` combines the lower 6 bits of the MAC with the upper 2 bits from `p[23]`,
+     * `advKey[1..5]` come from the MAC, and `advKey[6..27]` come from `p[1..22]` (`p[0]` is
+     * the status byte).
      */
     internal fun reconstructAdvertisementKey(mac: ByteArray, payload: ByteArray): ByteArray {
-        require(mac.size == 6) { "MAC muss 6 Byte haben" }
+        require(mac.size == 6) { "MAC must be 6 bytes" }
         require(payload.size == OFFLINE_FINDING_PAYLOAD_LEN) {
-            "Payload muss $OFFLINE_FINDING_PAYLOAD_LEN Byte haben"
+            "Payload must be $OFFLINE_FINDING_PAYLOAD_LEN bytes"
         }
 
         val advKey = ByteArray(BeaconRatchet.ADV_KEY_BYTES)
@@ -274,7 +273,7 @@ class FindMyKeyTester(private val context: Context) {
         return advKey
     }
 
-    /** Erwartetes Zeitfenster für das erste Material – nur fürs Log. */
+    /** Expected time window for the first key material — for logging only. */
     private fun expectedStep(now: Long): String {
         val anchor = materials.firstOrNull()?.ratchetAnchorEpochMs ?: return "n/a"
         return ((now - anchor) / (15 * 60 * 1000L)).toString()

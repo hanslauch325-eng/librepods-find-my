@@ -1,4 +1,4 @@
-// GPL-3.0 – Authentic COUI 17 Compose UI for Stufe 3 LibrePods feature screens.
+// GPL-3.0 – Authentic COUI 17 Compose UI for Stage 3 LibrePods feature screens.
 package me.kavishdevar.librepods.presentation.activities
 
 import android.content.Context

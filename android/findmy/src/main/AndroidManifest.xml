@@ -2,15 +2,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-        Der emulierte Mac: Apple's macOS-CoreADI laeuft unter Unicorn in libmacadi.so.
+        The emulated Mac: Apple's macOS CoreADI runs under Unicorn in libmacadi.so.
 
-        **Eigener Prozess, und das ist keine Vorsicht, sondern Notwendigkeit.** Unicorn ist
-        GPL-2.0 und bleibt damit ein getrenntes Programm; ausserdem ist ein Absturz im Emulator
-        oder in Apple's Code ein nativer Absturz, den kein `catch` sieht. Im eigenen Prozess
-        kostet er nur diesen - LibrePodsService (Bluetooth/Audio) laeuft weiter.
+        **Dedicated process—not just a precaution, but a necessity.** Unicorn is GPL-2.0 and thus
+        remains a separate program; moreover, a crash in the emulator or in Apple's code is a
+        native crash that no `catch` can intercept. In its own process it only takes that process
+        down, while LibrePodsService (Bluetooth/audio) keeps running.
 
-        **`android:exported="false"`**: der Prozess haelt eine provisionierte Geraeteidentitaet.
-        Keine fremde App darf ihn ansprechen.
+        **`android:exported="false"`**: this process holds a provisioned device identity. No
+        external app may talk to it.
     -->
     <application>
         <service

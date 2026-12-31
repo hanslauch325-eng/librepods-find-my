@@ -174,9 +174,9 @@ final class MacProvisioning {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(url).openConnection();
-            // Apple's GSA-Kette ist mit SHA-1 signiert; der Standard-Trust-Manager lehnt sie ab.
-            // Siehe LegacyAppleTls - die Kette wird weiterhin vollstaendig gegen den
-            // System-Trust-Store geprueft, nur ohne das Verbot des Signaturverfahrens.
+            // Apple's GSA chain is signed with SHA-1; the default TrustManager rejects it.
+            // See LegacyAppleTls - the chain is still fully verified against the system
+            // trust store, only without rejecting the signature algorithm.
             if (connection instanceof javax.net.ssl.HttpsURLConnection) {
                 ((javax.net.ssl.HttpsURLConnection) connection)
                         .setSSLSocketFactory(LegacyAppleTls.socketFactory());

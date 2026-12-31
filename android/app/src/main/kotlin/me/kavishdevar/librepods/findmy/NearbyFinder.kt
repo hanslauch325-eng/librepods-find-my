@@ -105,7 +105,7 @@ data class NearbyTargetReading(
     val isOutOfCase: Boolean = false,
     val componentStatus: ComponentStatus? = null,
     val proximity: NearbyProximityLevel = NearbyProximityLevel.NO_SIGNAL,
-    /** Normierte Balkenstärke 0f..1f für die visuelle Anzeige (keine Prozentzahl). */
+    /** Normalized bar strength 0f..1f for the visual indicator (not a percentage). */
     val signalLevel: Float = 0f,
     val isStale: Boolean = false,
     val source: NearbySignalSource = NearbySignalSource.NONE,
@@ -137,15 +137,15 @@ data class NearbyFinderState(
 )
 
 /**
- * BLE-basierte RSSI-Näherungssuche für AirPods (Case, linker Bud, rechter Bud).
+ * BLE-based RSSI proximity finder for AirPods (Case, Left Bud, Right Bud).
  *
- * Kombiniert drei Signalpfade mit sauberer Priorität:
- * 1. **Find My (`0x004C` Typ `0x12` kurz/lang + DULT `0xFCB2`)** über vorberechnete rotierende
- *    P-224-MACs für Case, linken und rechten Bud – inkl. `pairingDate`, `alignmentDate`,
- *    `lastIndexObserved`, `sharedSecret`, `secondarySharedSecret` & `secureLocationsSharedSecret`
- *    sowie automatischer Hintergrund-Nachsuche (Wide-Window) bei unerwartetem Step-Drift.
- * 2. **Continuity (`0x004C` Typ `0x07` + IRK-verifizierte RPAs)** über `ENC_KEY` und `verifyRPA`.
- * 3. **Connected-RSSI-Fallback (`BluetoothGatt.readRemoteRssi()`)** für aktiv verbundene Buds.
+ * Combines three signal paths with clean priority:
+ * 1. **Find My (`0x004C` type `0x12` short/long + DULT `0xFCB2`)** via precomputed rotating
+ *    P-224 MACs for Case, Left Bud, and Right Bud — including `pairingDate`, `alignmentDate`,
+ *    `lastIndexObserved`, `sharedSecret`, `secondarySharedSecret` & `secureLocationsSharedSecret`,
+ *    plus automatic background fallback search (wide window) on unexpected step drift.
+ * 2. **Continuity (`0x004C` type `0x07` + IRK-verified RPAs)** via `ENC_KEY` and `verifyRPA`.
+ * 3. **Connected RSSI fallback (`BluetoothGatt.readRemoteRssi()`)** for actively connected buds.
  */
 class NearbyFinder(context: Context) {
 
@@ -155,27 +155,27 @@ class NearbyFinder(context: Context) {
         private const val APPLE_COMPANY_ID = 0x004C
         private const val SUBTYPE_PROXIMITY_PAIRING = 0x07
         private const val SUBTYPE_OFFLINE_FINDING = 0x12
-        private const val OFFLINE_FINDING_LONG_LEN = 0x19 // 25 Byte (Separated)
+        private const val OFFLINE_FINDING_LONG_LEN = 0x19 // 25 bytes (Separated)
         private const val OFFLINE_FINDING_SHORT_MIN_LEN = 2 // 0x12 0x02 (Nearby)
 
         private val DULT_PARCEL: ParcelUuid =
             ParcelUuid.fromString("0000fcb2-0000-1000-8000-00805f9b34fb")
 
-        /** Primary-Fenster-Halbbreite in 15-Min-Schritten (±10 = ±2,5h um jeden Anker; sehr schnell). */
+        /** Primary window half-width in 15-min steps (±10 = ±2.5 h around each anchor; very fast). */
         private const val PRIMARY_HALF_WINDOW = 10
-        /** Secondary-Fenster-Halbbreite in 24h-Schritten (±10 Tage; plus 0..45 bei frischem Pairing). */
+        /** Secondary window half-width in 24 h steps (±10 days; plus 0..45 for fresh pairings). */
         private const val SECONDARY_HALF_WINDOW = 10
-        /** Gestaffelte Nachsuch-Fenster bei unerwartetem Step-Offset auf live empfangenen 0xFCB2/0x12-MACs. */
+        /** Staged fallback search windows for unexpected step offsets on live 0xFCB2/0x12 MACs. */
         private const val WIDE_PRIMARY_FAST_HALF_WINDOW = 60
         private const val WIDE_PRIMARY_HALF_WINDOW = 240
         private const val WIDE_SECONDARY_HALF_WINDOW = 30
-        /** Schlüssel-Tabelle alle 3 Minuten neu ableiten. */
+        /** Re-derive key table every 3 minutes. */
         private const val KEY_REFRESH_INTERVAL_MS = 3 * 60 * 1000L
 
-        /** Ab 12 s ohne Paket leicht ausgrauen; erst nach 30 s gilt das Signal als verloren. */
+        /** Slightly gray out after 12 s without a packet; signal is only considered lost after 30 s. */
         private const val STALE_AFTER_MS = 12_000L
         private const val LOST_AFTER_MS = 30_000L
-        /** Fallback-Quellen greifen ein, sobald FindMy 0x12/0xFCB2 länger als 2,5 s pausiert. */
+        /** Fallback sources step in once Find My 0x12/0xFCB2 pauses for more than 2.5 s. */
         private const val FALLBACK_GRACE_MS = 2_500L
         private const val SCAN_RESTART_COOLDOWN_MS = 10_000L
         private const val DUPLICATE_SAMPLE_WINDOW_MS = 180L
@@ -187,21 +187,21 @@ class NearbyFinder(context: Context) {
         private const val KEY_ENC_KEY_HEX = "persisted_enc_key_hex"
 
         /**
-         * Schnelle, direkte EMA-Glättung ohne Median-Totzeit:
-         * reagiert sofort beim allerersten neuen Paket (~1 s).
+         * Fast, direct EMA smoothing without median dead time:
+         * reacts immediately to the very first new packet (~1 s).
          */
         private const val EMA_ALPHA_STEADY = 0.72f
         private const val EMA_ALPHA_FAST = 0.88f
         private const val FAST_JUMP_THRESHOLD_DBM = 5f
 
-        /** Realistischer Nahbereich für AirPods (in nRF Connect bis -6 dBm gemessen). */
+        /** Realistic near-field range for AirPods (measured up to -6 dBm in nRF Connect). */
         private const val RSSI_MIN_DBM = -95f
         private const val RSSI_MAX_DBM = -15f
         private const val CONNECTED_RSSI_POLL_MS = 1_500L
 
         private const val OFFSET_PREFS = "nearby_ratchet_offsets"
 
-        /** Prozessweiter Cache, damit erneutes Öffnen von Find Nearby in 0 ms startklar ist. */
+        /** Process-wide cache so reopening Find Nearby is ready in 0 ms. */
         private data class DerivedCache(
             val vaultHash: Int,
             val bucket15m: Long,
@@ -268,10 +268,10 @@ class NearbyFinder(context: Context) {
     @Volatile
     private var lastGattCloseMs = 0L
 
-    /** O(1)-Lookup: MAC ("AA:BB:CC:DD:EE:FF") -> Kandidaten. */
+    /** O(1) lookup: MAC ("AA:BB:CC:DD:EE:FF") -> candidates. */
     private val macLookup = ConcurrentHashMap<String, MutableList<DerivedTarget>>()
 
-    /** Voller 28-Byte-advKey-Lookup (Hex) für Separated `0x12 0x19` Pakete. */
+    /** Full 28-byte advKey lookup (hex) for Separated `0x12 0x19` packets. */
     private val advKeyLookup = ConcurrentHashMap<String, DerivedTarget>()
 
     @Volatile
@@ -289,15 +289,15 @@ class NearbyFinder(context: Context) {
     private var firstPacketLogged = false
     private val pendingEarlyPackets = ConcurrentHashMap<String, Triple<Int, Boolean, Long>>()
 
-    /** Tracking für ungematchte starke 0xFCB2/0x12-MACs (für einmalige Wide-Nachsuche & Debug). */
+    /** Tracking for unmatched strong 0xFCB2/0x12 MACs (for one-time wide search & debug). */
     private val wideCheckedMacs = ConcurrentHashMap<String, Boolean>()
     private val unmatchedDultMacs = ConcurrentHashMap<String, Pair<Int, Long>>()
 
-    /** Cache für zuletzt gesehene BluetoothDevices (inkl. LE-Adresstyp) & FMNA-State pro MAC. */
+    /** Cache for last seen BluetoothDevices (including LE address type) & FMNA state per MAC. */
     private val seenDevicesByMac = ConcurrentHashMap<String, BluetoothDevice>()
     private val seenFmnaStateByMac = ConcurrentHashMap<String, String>()
 
-    /** Cache für IRK-RPA-Prüfung. */
+    /** Cache for IRK RPA verification. */
     private val rpaVerificationCache = ConcurrentHashMap<String, Boolean>()
     @Volatile
     private var lastVerifiedBudRpa: String? = null
@@ -342,7 +342,7 @@ class NearbyFinder(context: Context) {
             true
         }
 
-    /** Liefert das zuletzt per BLE-Scan gematchte BluetoothDevice für ein Ziel (bewahrt RANDOM-Adresstyp). */
+    /** Returns the BluetoothDevice last matched via BLE scan for a target (preserves RANDOM address type). */
     private fun connectionMac(kind: NearbyTargetKind): String? {
         val tracker = trackers[kind] ?: return null
         return synchronized(tracker) {
@@ -402,7 +402,7 @@ class NearbyFinder(context: Context) {
             return
         }
 
-        // BLE-Scan SOFORT starten (0 ms Verzögerung), während Keys parallel aus Cache/Ratchet geladen werden
+        // Start BLE scan IMMEDIATELY (0 ms delay) while keys are loaded in parallel from cache/ratchet
         me.kavishdevar.librepods.core.bluetooth.ble.BLEManager.addCaseAdvListener(bleManagerCaseListener)
         startBleScan(adapter)
         startTicker(newScope)
@@ -539,22 +539,22 @@ class NearbyFinder(context: Context) {
         if (savedStep < 0 || savedTime <= 0L) return null
         val ageMs = nowEpochMs - savedTime
         if (ageMs < -60_000L || ageMs > 60L * 86_400_000L) return null
-        // Secondary-Ratchet schreitet langsamer fort als Kalendertage -> gespeicherter Step bleibt nah dran!
+        // Secondary ratchet advances slower than calendar days -> saved step stays close!
         return savedStep
     }
 
     /**
-     * Parst `beacons.enc` bevorzugt direkt als strukturiertes JSON (`beacons[]`), damit:
-     * - `"iPhone"` sauber übersprungen wird,
+     * Parses `beacons.enc` preferably directly as structured JSON (`beacons[]`), so that:
+     * - `"iPhone"` is cleanly skipped,
      * - `pairingDate`, `alignmentDate`, `lastIndexObserved`, `sharedSecret`, `secondarySharedSecret`
-     *   UND `secureLocationsSharedSecret` pro Record ohne Regex-Vermischung erhalten bleiben,
-     * - Case, Linker Bud und Rechter Bud exakt klassifiziert werden.
+     *   AND `secureLocationsSharedSecret` are preserved per record without regex mixing,
+     * - Case, Left Bud, and Right Bud are accurately classified.
      */
     private fun parseBeaconRecords(payload: String): List<ParsedBeaconRecord> {
         val jsonOut = parseBeaconRecordsFromJson(payload)
         if (jsonOut.isNotEmpty()) return jsonOut
 
-        // Fallback für kopierte Plist/Text-Formate über FindMyKeyImport
+        // Fallback for pasted plist/text formats via FindMyKeyImport
         val fallback = FindMyKeyImport.parse(payload)
         val used = mutableSetOf<NearbyTargetKind>()
         return fallback.mapIndexedNotNull { idx, mat ->
@@ -593,7 +593,7 @@ class NearbyFinder(context: Context) {
                 val roleId = if (obj.has("roleId") && !obj.isNull("roleId")) obj.optInt("roleId", -1) else null
                 val productId = if (obj.has("productId") && !obj.isNull("productId")) obj.optInt("productId", -1).takeIf { it > 0 } else null
 
-                // iPhone-Record überspringen (wie CaseLocationFetcher)
+                // Skip iPhone record (like CaseLocationFetcher)
                 if (name.equals("iPhone", ignoreCase = true)) continue
 
                 val rawPriv = decodeBytes(obj.optString("privateKey")) ?: continue
@@ -678,7 +678,7 @@ class NearbyFinder(context: Context) {
         val t0 = SystemClock.elapsedRealtime()
         val sharedPairing = records.firstNotNullOfOrNull { it.pairingDateEpochMs }
 
-        // Alle Records (Case, Left, Right) parallel auf mehreren CPU-Kernen ableiten -> ~3x schneller!
+        // Derive all records (Case, Left, Right) in parallel across multiple CPU cores -> ~3x faster!
         val perRecordResults = coroutineScope {
             records.map { rec ->
                 async(Dispatchers.Default) {
@@ -690,7 +690,7 @@ class NearbyFinder(context: Context) {
                     val summaryPart =
                         "${rec.kind.label}(${rec.rawName}:p=${centersPrimary.joinToString("/")},s=${centersSecondary.joinToString("/")})"
 
-                    // 1) Primary-Fenster (±PRIMARY_HALF_WINDOW pro Anker)
+                    // 1) Primary window (±PRIMARY_HALF_WINDOW per anchor)
                     for ((label, secret) in rec.primarySecrets) {
                         val mat = BeaconKeyMaterial(rec.privateKey, secret)
                         val ranges = mergeRanges(
@@ -719,8 +719,8 @@ class NearbyFinder(context: Context) {
                         }
                     }
 
-                    // 2) Secondary-Fenster (AirPods Left/Right senden 27-Byte 0xFCB2 über secondarySharedSecret;
-                    //    der Step schreitet langsamer fort als Kalendertage -> immer auch ab 0 abdecken!)
+                    // 2) Secondary window (AirPods Left/Right transmit 27-byte 0xFCB2 via secondarySharedSecret;
+                    //    the step advances slower than calendar days -> always cover from 0 as well!)
                     for ((label, secSecret) in rec.secondarySecrets) {
                         val mat = BeaconKeyMaterial(rec.privateKey, secSecret, secSecret)
                         val rawRanges = mutableListOf<IntRange>()
@@ -804,7 +804,7 @@ class NearbyFinder(context: Context) {
         nowEpochMs: Long
     ): List<Int> {
         val centers = linkedSetOf<Int>()
-        // Gelernten echten Ratchet-Step dieses Buds/Cases zuerst prüfen!
+        // Check this bud's/case's learned real ratchet step first!
         loadLearnedStepCenter(rec.kind, nowEpochMs)?.let { centers += it }
         val pairing = rec.pairingDateEpochMs ?: sharedPairing
         if (pairing != null) {
@@ -813,7 +813,7 @@ class NearbyFinder(context: Context) {
         val align = rec.alignmentDateEpochMs
         if (align != null) {
             val deltaSteps = ((nowEpochMs - align) / BeaconRatchet.PRIMARY_STEP_MS).toInt().coerceAtLeast(0)
-            // Falls lastIndexObserved vorliegt, ist das der echte Ratchet-Stand zum alignmentDate!
+            // If lastIndexObserved is present, that is the true ratchet position at alignmentDate!
             if (rec.lastIndexObserved != null) {
                 centers += (rec.lastIndexObserved + deltaSteps).coerceAtLeast(0)
             }
@@ -829,7 +829,7 @@ class NearbyFinder(context: Context) {
         nowEpochMs: Long
     ): List<Int> {
         val centers = linkedSetOf<Int>()
-        // Gelernten echten Secondary-Step dieses Buds zuerst prüfen!
+        // Check this bud's learned real secondary step first!
         loadLearnedSecondaryCenter(rec.kind, nowEpochMs)?.let { centers += it }
         val pairing = rec.pairingDateEpochMs ?: sharedPairing
         if (pairing != null) {
@@ -862,10 +862,10 @@ class NearbyFinder(context: Context) {
     }
 
     /**
-     * Schnelle, gestaffelte Hintergrund-Nachsuche für unerwartete 0xFCB2-/0x12-MACs:
-     * 1. Zuerst alle Secondary-Secrets (0..60 + ±30 Tage) — dauert nur ~30 ms!
-     * 2. Danach Primary-Secrets mit ±60 Schritten (~150 ms).
-     * 3. Erst als letzten Fallback Primary-Secrets mit ±240 Schritten.
+     * Fast, staged background fallback search for unexpected 0xFCB2 / 0x12 MACs:
+     * 1. First all secondary secrets (0..60 + ±30 days) — takes only ~30 ms!
+     * 2. Then primary secrets with ±60 steps (~150 ms).
+     * 3. Only as a final fallback, primary secrets with ±240 steps.
      */
     private fun scheduleWideMatchSearch(macUpper: String, rssi: Int, isDult: Boolean) {
         val records = parsedRecords
@@ -891,7 +891,7 @@ class NearbyFinder(context: Context) {
                 val sharedPairing = records.firstNotNullOfOrNull { it.pairingDateEpochMs }
                 var found: DerivedTarget? = null
 
-                // Noch nicht gematchte Targets (z. B. linker/rechter Bud) zuerst durchsuchen!
+                // Search not-yet-matched targets (e.g., left/right bud) first!
                 val nowEl = SystemClock.elapsedRealtime()
                 val prioritized = records.sortedBy { rec ->
                     val t = trackers[rec.kind]
@@ -899,7 +899,7 @@ class NearbyFinder(context: Context) {
                     if (hasFreshFindMy) 1 else 0
                 }
 
-                // Stufe 1: Secondary-Secrets aller Records zuerst (extrem schnell, ~30 ms!)
+                // Stage 1: Secondary secrets of all records first (extremely fast, ~30 ms!)
                 secLoop@ for (rec in prioritized) {
                     if (!isActive) return@launch
                     val sCenters = candidateSecondaryDays(rec, sharedPairing, now)
@@ -938,7 +938,7 @@ class NearbyFinder(context: Context) {
                     }
                 }
 
-                // Stufe 2 & 3: Primary-Secrets gestaffelt (±60 schnell, dann ±240 tief)
+                // Stages 2 & 3: Primary secrets staged (±60 fast, then ±240 deep)
                 if (found == null) {
                     tierLoop@ for (halfWin in intArrayOf(WIDE_PRIMARY_FAST_HALF_WINDOW, WIDE_PRIMARY_HALF_WINDOW)) {
                         for (rec in prioritized) {
@@ -982,9 +982,9 @@ class NearbyFinder(context: Context) {
 
                 if (found != null) {
                     unmatchedDultMacs.remove(macUpper)
-                    // Cache aktualisieren, damit beim nächsten Öffnen der Treffer sofort in 0 ms da ist
+                    // Invalidate cache so on next open the match is available immediately in 0 ms
                     cachedDerived = null
-                    Log.i(TAG, "Wide-Match gefunden: ${found.kind} mac=$macUpper (${found.ratchetLabel} step=${found.step} Δ${found.delta})")
+                    Log.i(TAG, "Wide match found: ${found.kind} mac=$macUpper (${found.ratchetLabel} step=${found.step} Δ${found.delta})")
                     recordSample(
                         kind = found.kind,
                         rssi = rssi,
@@ -994,7 +994,7 @@ class NearbyFinder(context: Context) {
                         isFindMy = true
                     )
                 } else if (isDult) {
-                    Log.w(TAG, "Wide-Match NICHT gefunden für 0xFCB2 mac=$macUpper rssi=$rssi")
+                    Log.w(TAG, "Wide match NOT found for 0xFCB2 mac=$macUpper rssi=$rssi")
                 }
             } catch (e: CancellationException) {
                 wideCheckedMacs.remove(macUpper)
@@ -1068,8 +1068,8 @@ class NearbyFinder(context: Context) {
                     continue
                 }
 
-                // Nur auf einer verifizierten BLE-RPA verbinden – niemals auf der BR/EDR-MAC,
-                // da ein hängender LE_Create_Connection-Versuch sonst das BLE-Scanner-Radio blockiert!
+                // Only connect on a verified BLE RPA — never on the BR/EDR MAC,
+                // because a stalled LE_Create_Connection attempt otherwise blocks the BLE scanner radio!
                 val targetAddress = lastVerifiedBudRpa
                 if (targetAddress == null) {
                     closeRssiGatt()
@@ -1243,7 +1243,7 @@ class NearbyFinder(context: Context) {
             firstPacketLogged = true
             Log.i(
                 TAG,
-                "Erstes BLE-Paket nach ${SystemClock.elapsedRealtime() - lastScanStartElapsedMs} ms " +
+                "First BLE packet after ${SystemClock.elapsedRealtime() - lastScanStartElapsedMs} ms " +
                     "(mac=$macUpper rssi=$rssi mfg=${mfg?.size ?: 0}B dult=${dult?.size ?: 0}B keysReady=$keysReady)"
             )
         }
@@ -1252,12 +1252,12 @@ class NearbyFinder(context: Context) {
 
         var matchedFindMy = false
 
-        // 1. Apple Manufacturer Data (0x004C): Find My 0x12 (kurz & lang) + Continuity 0x07
+        // 1. Apple Manufacturer Data (0x004C): Find My 0x12 (short & long) + Continuity 0x07
         if (mfg != null && mfg.isNotEmpty()) {
             matchedFindMy = parseAppleManufacturerData(macUpper, macBytes, mfg, rssi)
         }
 
-        // 2. Near-Owner DULT (0xFCB2) oder beliebiges Apple-Paket auf bekannter FindMy-Ratchet-MAC
+        // 2. Near-Owner DULT (0xFCB2) or any Apple packet on a known Find My ratchet MAC
         if (!matchedFindMy) {
             if (!knownMacHits.isNullOrEmpty()) {
                 val best = knownMacHits.minBy { abs(it.delta) }
@@ -1275,16 +1275,16 @@ class NearbyFinder(context: Context) {
             } else if (dult != null || hasDultUuid) {
                 unmatchedDultMacs[macUpper] = rssi to SystemClock.elapsedRealtime()
                 if (!keysReady) {
-                    // Keys werden noch abgeleitet -> Paket puffern und sofort nach Derive matchen!
+                    // Keys are still being derived -> buffer packet and match immediately after derivation!
                     pendingEarlyPackets[macUpper] = Triple(rssi, true, SystemClock.elapsedRealtime())
                 } else {
-                    // Live 0xFCB2-Device in der Nähe, aber noch nicht in macLookup -> breite Nachsuche starten!
+                    // Live 0xFCB2 device nearby, but not yet in macLookup -> start wide fallback search!
                     scheduleWideMatchSearch(macUpper, rssi, isDult = true)
                 }
             }
         }
 
-        // 3. IRK-RPA-Fallback für andere Apple-Continuity-Pakete der Buds
+        // 3. IRK RPA fallback for other Apple Continuity packets from the buds
         if (!matchedFindMy && mfg != null) {
             handleGenericIrkFallback(macUpper, rssi)
         }
@@ -1406,7 +1406,7 @@ class NearbyFinder(context: Context) {
         val nowElapsed = SystemClock.elapsedRealtime()
         val magicKeys = device.state.value.magicKeys
 
-        // 1) Verschlüsseltes Case-Advertisement (0x07, Subtyp 0x06, >= 17 Byte)
+        // 1) Encrypted Case advertisement (0x07, subtype 0x06, >= 17 bytes)
         if (len >= 17 && mfg[payloadStart] == 0x06.toByte()) {
             val encKey = resolveEncKey(device) ?: return
             val encrypted = mfg.copyOfRange(payloadStart + 1, payloadStart + 17)
@@ -1415,8 +1415,8 @@ class NearbyFinder(context: Context) {
                 (appContext as? me.kavishdevar.librepods.LibrePodsApplication)
                     ?.ownerKeepAliveManager
                     ?.onCaseAdvDecrypted(pt, macUpper)
-                // Jedes ENC_KEY-verifizierte 0x07 0x06 Paket stammt physisch direkt vom Ladecase:
-                // immer sofort als Case-RSSI übernehmen (nie hinter FALLBACK_GRACE_MS verwerfen).
+                // Every ENC_KEY-verified 0x07 0x06 packet originates physically from the charging case:
+                // always accept immediately as Case RSSI (never discard behind FALLBACK_GRACE_MS).
                 recordSample(
                     kind = NearbyTargetKind.CASE,
                     rssi = rssi,
@@ -1431,11 +1431,11 @@ class NearbyFinder(context: Context) {
 
         val tlvEnd = payloadStart + len
 
-        // 2) Proximity-Pairing-Advertisement der Buds via IRK-RPA-Check
+        // 2) Proximity pairing advertisement from the buds via IRK RPA check
         if (!isVerifiedDeviceRpa(macUpper, device)) {
-            // Non-iCloud / No-IRK Fallback: Wenn weder Find-My-Keys noch ein lokaler IRK vorliegen,
-            // matche unverschlüsselte Continuity-0x07-Proximity-Pakete anhand der 2-Byte-Modell-ID
-            // des gekoppelten AppleDevice (erlaubt RSSI-Ortung komplett ohne iCloud & ohne Magic-Keys).
+            // Non-iCloud / No-IRK fallback: when neither Find My keys nor a local IRK are available,
+            // match unencrypted Continuity 0x07 proximity packets using the 2-byte model ID
+            // of the paired AppleDevice (allows RSSI finding completely without iCloud & Magic Keys).
             val hasIrk = magicKeys[MagicKeyType.IRK] != null
             if (!_state.value.hasBeaconKeys &&
                 !hasIrk &&
@@ -1525,8 +1525,8 @@ class NearbyFinder(context: Context) {
             preferredPrimary = detectedPrimary
         )
 
-        // Im Non-iCloud-Modus: Wenn der Case-Deckel offen ist und kein frischer 0x07 0x06 Case-Beacon
-        // vorliegt, liefert das IRK-verifizierte 0x07-Paket der Buds im Case direkt den Case-RSSI.
+        // In non-iCloud mode: when the case lid is open and no fresh 0x07 0x06 Case beacon
+        // is present, the IRK-verified 0x07 packet from buds in the case directly provides Case RSSI.
         if (!_state.value.hasBeaconKeys && openCaseFromProximity) {
             val caseTracker = trackers[NearbyTargetKind.CASE]
             val hasFresherCase = caseTracker != null &&
@@ -1694,7 +1694,7 @@ class NearbyFinder(context: Context) {
                     tracker.smoothedRssi = null
                 }
 
-                // Direkter, reaktionsschneller EMA ohne Median-Totzeit -> reagiert sofort auf jedes Paket.
+                // Direct, responsive EMA without median dead time -> reacts immediately to every packet.
                 val prev = tracker.smoothedRssi
                 tracker.smoothedRssi = if (prev == null) {
                     rssi.toFloat()
@@ -1737,7 +1737,7 @@ class NearbyFinder(context: Context) {
         val continuityFresh = continuityStatusAtElapsedMs > 0L &&
             (nowElapsed - continuityStatusAtElapsedMs) < LOST_AFTER_MS
 
-        // Abgelaufene ungematchte DULT-MACs aufräumen
+        // Prune expired unmatched DULT MACs
         val unmatchedStr = unmatchedDultMacs.entries
             .filter { nowElapsed - it.value.second < LOST_AFTER_MS }
             .sortedByDescending { it.value.first }

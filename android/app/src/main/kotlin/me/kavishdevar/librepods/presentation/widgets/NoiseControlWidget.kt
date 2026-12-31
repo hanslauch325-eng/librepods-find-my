@@ -27,65 +27,68 @@ import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
 import me.kavishdevar.librepods.R
+import me.kavishdevar.librepods.data.app.LibrePodsIntents
 import me.kavishdevar.librepods.services.LibrePodsService
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 class NoiseControlWidget : AppWidgetProvider() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == LibrePodsIntents.ACTION_SET_ANC_MODE) {
+            val appWidgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1)
+            val ancMode = intent.getIntExtra(LibrePodsIntents.Extras.ANC_MODE, -1)
+            val service = LibrePodsService.instance
+            if (service != null) {
+                service.handleSetAncModeFromWidget(appWidgetId, ancMode)
+            } else {
+                val serviceIntent = Intent(context, LibrePodsService::class.java).apply {
+                    action = LibrePodsIntents.ACTION_SET_ANC_MODE
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                    putExtra(LibrePodsIntents.Extras.ANC_MODE, ancMode)
+                }
+                runCatching { context.startForegroundService(serviceIntent) }
+            }
+            return
+        }
+        super.onReceive(context, intent)
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
+        val service = LibrePodsService.instance
+        if (service != null) {
+            service.updateWidgets()
+            return
+        }
         for (appWidgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.listening_mode_widget)
-
-            val intent = Intent(context, LibrePodsService::class.java).apply {
-                action = "ACTION_SET_ANC_MODE"
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-            }
-
-            val offIntent = Intent(intent).putExtra("ANC_MODE", 1)
-            val transparencyIntent = Intent(intent).putExtra("ANC_MODE", 3)
-            val adaptiveIntent = Intent(intent).putExtra("ANC_MODE", 4)
-            val ancIntent = Intent(intent).putExtra("ANC_MODE", 2)
-
-            views.setOnClickPendingIntent(
-                R.id.widget_off_button,
-                PendingIntent.getForegroundService(
-                    context,
-                    0,
-                    offIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_transparency_button,
-                PendingIntent.getForegroundService(
-                    context,
-                    1,
-                    transparencyIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_adaptive_button,
-                PendingIntent.getForegroundService(
-                    context,
-                    2,
-                    adaptiveIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
-            views.setOnClickPendingIntent(
-                R.id.widget_anc_button,
-                PendingIntent.getForegroundService(
-                    context,
-                    3,
-                    ancIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
+            bindClickIntents(context, appWidgetId, views)
             appWidgetManager.updateAppWidget(appWidgetId, views)
+        }
+    }
+
+    companion object {
+        fun bindClickIntents(context: Context, appWidgetId: Int, views: RemoteViews) {
+            fun pendingForMode(mode: Int): PendingIntent {
+                val intent = Intent(context, NoiseControlWidget::class.java).apply {
+                    action = LibrePodsIntents.ACTION_SET_ANC_MODE
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                    putExtra(LibrePodsIntents.Extras.ANC_MODE, mode)
+                }
+                return PendingIntent.getBroadcast(
+                    context,
+                    appWidgetId * 10 + mode,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+            views.setOnClickPendingIntent(R.id.widget_off_button, pendingForMode(1))
+            views.setOnClickPendingIntent(R.id.widget_anc_button, pendingForMode(2))
+            views.setOnClickPendingIntent(R.id.widget_transparency_button, pendingForMode(3))
+            views.setOnClickPendingIntent(R.id.widget_adaptive_button, pendingForMode(4))
         }
     }
 }

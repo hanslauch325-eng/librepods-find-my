@@ -18,9 +18,9 @@ import org.junit.Test
 import java.security.SecureRandom
 
 /**
- * Der 88-/89-Byte-Fall ist die Stelle, an der ein Off-by-One still falsche Koordinaten
- * liefert statt zu scheitern: das zusaetzliche Byte sitzt **hinter dem Zeitstempel**, nicht
- * davor. Deshalb bauen diese Tests beide Varianten und lesen sie zurueck.
+ * The 88-/89-byte layout is where an off-by-one silently produces wrong coordinates instead
+ * of failing cleanly: the extra byte sits **after the timestamp**, not before it. These tests
+ * construct both variants and verify round-trip decryption.
  */
 class FindMyReportDecryptorTest {
 
@@ -42,13 +42,13 @@ class FindMyReportDecryptorTest {
         assertEquals(88, payload.size)
 
         val report = FindMyReportDecryptor.decrypt(privateKeyD, payload)
-        assertNotNull("88-Byte-Report muss lesbar sein", report)
+        assertNotNull("88-byte report must be readable", report)
         assertEquals(latitude, report!!.latitude, 1e-6)
         assertEquals(longitude, report.longitude, 1e-6)
         assertEquals(accuracy, report.horizontalAccuracyMeters)
         assertEquals(confidence, report.confidence)
         assertEquals(publishedAt, report.publishedAtEpochMs)
-        assertTrue("88-Byte-Variante darf nicht als erweitert gelten", !report.extended)
+        assertTrue("88-byte variant must not be marked extended", !report.extended)
     }
 
     @Test
@@ -60,29 +60,29 @@ class FindMyReportDecryptorTest {
         assertEquals(89, payload.size)
 
         val report = FindMyReportDecryptor.decrypt(privateKeyD, payload)
-        assertNotNull("89-Byte-Report muss lesbar sein", report)
+        assertNotNull("89-byte report must be readable", report)
         assertEquals(latitude, report!!.latitude, 1e-6)
         assertEquals(longitude, report.longitude, 1e-6)
         assertEquals(accuracy, report.horizontalAccuracyMeters)
-        assertEquals("das Confidence-Byte rutscht bei 89 Byte um eins", confidence, report.confidence)
-        assertEquals("Status-Byte der erweiterten Variante", status, report.status.toInt() and 0xFF)
+        assertEquals("confidence byte shifts by one in 89-byte layout", confidence, report.confidence)
+        assertEquals("status byte of extended variant", status, report.status.toInt() and 0xFF)
         assertEquals(publishedAt, report.publishedAtEpochMs)
         assertTrue(report.extended)
     }
 
     /**
-     * **Der Regressionstest fuer den Doppelzaehler.**
+     * **Regression test for the double-counter bug.**
      *
-     * Der Bericht wird hier mit der Formel der Referenz gebaut
-     * (`sha256(shared ‖ 00000001 ‖ ephPub)`), also **ohne** `BeaconRatchet.kdf`. Vorher bauten
-     * Test und Entschluessler denselben Fehler ein - beide hatten den Zaehler zweimal -,
-     * sodass die Tests gruen blieben, waehrend jeder echte Report am GCM-Tag scheiterte.
+     * Builds the report directly with the reference formula (`sha256(shared ‖ 00000001 ‖ ephPub)`),
+     * **without** `BeaconRatchet.kdf`. Previously both the test helper and decryptor had the same
+     * bug — including the counter twice — so tests stayed green while every real report failed the
+     * GCM tag.
      */
     @Test
     fun decryptsTheReferenceFormat() {
         val ephPub = BeaconRatchet.pointForScalar(FindMyReportDecryptor.randomScalar())
         val shared = BeaconRatchet.sharedSecretX(privateKeyD, ephPub)
-        assertNotNull("Testpunkt muss auf der Kurve liegen", shared)
+        assertNotNull("test point must lie on the curve", shared)
 
         val symmetric = java.security.MessageDigest.getInstance("SHA-256").digest(
             shared!! + byteArrayOf(0, 0, 0, 1) + ephPub
@@ -114,12 +114,12 @@ class FindMyReportDecryptorTest {
         payload[0] = (appleSeconds ushr 24).toByte(); payload[1] = (appleSeconds ushr 16).toByte()
         payload[2] = (appleSeconds ushr 8).toByte(); payload[3] = appleSeconds.toByte()
         payload[4] = 8                                    // confidence
-        ephPub.copyInto(payload, 5)                       // 57 Byte, beginnt mit 0x04
+        ephPub.copyInto(payload, 5)                       // 57 bytes, starts with 0x04
         sealed.copyOfRange(0, 10).copyInto(payload, 62)
         sealed.copyOfRange(10, 26).copyInto(payload, 72)
 
         val report = FindMyReportDecryptor.decrypt(privateKeyD, payload)
-        assertNotNull("Report im Referenzformat muss lesbar sein", report)
+        assertNotNull("report in reference format must be readable", report)
         assertEquals(52.520008, report!!.latitude, 1e-6)
         assertEquals(13.404954, report.longitude, 1e-6)
         assertEquals(8, report.confidence)
@@ -135,7 +135,7 @@ class FindMyReportDecryptorTest {
         val otherKey = ByteArray(28).also { SecureRandom().nextBytes(it) }
 
         assertNull(
-            "ein fremder Schluessel darf nicht entschluesseln",
+            "a foreign key must not decrypt the report",
             FindMyReportDecryptor.decrypt(otherKey, payload)
         )
     }
@@ -149,7 +149,7 @@ class FindMyReportDecryptorTest {
 
         assertNull(FindMyReportDecryptor.decrypt(privateKeyD, payload.copyOfRange(0, 40)))
 
-        // Falsches Punkt-Praefix an der erwarteten Stelle.
+        // Invalid point prefix at the expected offset.
         val broken = payload.copyOf()
         broken[5] = 0x02
         assertNull(FindMyReportDecryptor.decrypt(privateKeyD, broken))
@@ -157,8 +157,8 @@ class FindMyReportDecryptorTest {
 
     @Test
     fun handlesALeadingZeroInTheSharedSecret() {
-        // Ein Schluessel, dessen ECDH-X mit einer Null beginnt: `BigInteger` schneidet sie ab,
-        // und ohne Auffuellen auf 28 Byte passt der KDF-Input nicht mehr.
+        // A key whose ECDH X coordinate starts with a zero byte: `BigInteger` strips leading
+        // zeros, so without zero-padding to 28 bytes the KDF input no longer matches.
         repeat(48) { attempt ->
             val candidate = ByteArray(28).also { SecureRandom().nextBytes(it) }
             val payload = FindMyReportDecryptor.buildForTest(
@@ -166,7 +166,7 @@ class FindMyReportDecryptorTest {
                 extended = attempt % 2 == 0
             )
             val report = FindMyReportDecryptor.decrypt(candidate, payload)
-            assertNotNull("Versuch $attempt muss lesbar sein", report)
+            assertNotNull("attempt $attempt must be readable", report)
             assertEquals(latitude, report!!.latitude, 1e-6)
         }
     }

@@ -1,0 +1,178 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/coui_listening_mode_widget"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/coui_widget_card_bg"
+    android:clipToOutline="true"
+    android:paddingHorizontal="10dp"
+    android:paddingVertical="8dp"
+    tools:ignore="ContentDescription">
+
+    <LinearLayout
+        android:id="@android:id/background"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:baselineAligned="false"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <!-- Noise Cancellation -->
+        <LinearLayout
+            android:id="@+id/coui_widget_anc_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingHorizontal="2dp">
+
+            <FrameLayout
+                android:id="@+id/coui_widget_anc_circle"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/coui_widget_circle_active">
+
+                <ImageView
+                    android:id="@+id/coui_widget_anc_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_noise_cancellation"
+                    android:tint="@color/coui_widget_on_primary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/coui_widget_anc_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:singleLine="true"
+                android:text="@string/widget_short_anc"
+                android:textColor="@color/coui_widget_label_primary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Adaptive -->
+        <LinearLayout
+            android:id="@+id/coui_widget_adaptive_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingHorizontal="2dp">
+
+            <FrameLayout
+                android:id="@+id/coui_widget_adaptive_circle"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/coui_widget_circle_inactive">
+
+                <ImageView
+                    android:id="@+id/coui_widget_adaptive_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_adaptive"
+                    android:tint="@color/coui_widget_label_primary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/coui_widget_adaptive_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:singleLine="true"
+                android:text="@string/widget_short_adaptive"
+                android:textColor="@color/coui_widget_label_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Transparency -->
+        <LinearLayout
+            android:id="@+id/coui_widget_transparency_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingHorizontal="2dp">
+
+            <FrameLayout
+                android:id="@+id/coui_widget_transparency_circle"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/coui_widget_circle_inactive">
+
+                <ImageView
+                    android:id="@+id/coui_widget_transparency_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_transparency"
+                    android:tint="@color/coui_widget_label_primary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/coui_widget_transparency_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:singleLine="true"
+                android:text="@string/widget_short_transparency"
+                android:textColor="@color/coui_widget_label_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Off (shown when ALLOW_OFF_OPTION is enabled) -->
+        <LinearLayout
+            android:id="@+id/coui_widget_off_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingHorizontal="2dp"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:id="@+id/coui_widget_off_circle"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/coui_widget_circle_inactive">
+
+                <ImageView
+                    android:id="@+id/coui_widget_off_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_noise_off"
+                    android:tint="@color/coui_widget_label_primary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/coui_widget_off_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:singleLine="true"
+                android:text="@string/widget_short_off"
+                android:textColor="@color/coui_widget_label_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

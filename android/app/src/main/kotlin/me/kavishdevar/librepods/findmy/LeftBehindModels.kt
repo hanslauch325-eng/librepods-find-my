@@ -132,8 +132,8 @@ data class LeftBehindUiState(
 }
 
 /**
- * Persistenter Zustandsspeicher für [LeftBehindMonitor], damit ein Service-Neustart
- * weder den Last-Seen-Anker noch Safe Zones oder das Anti-Spam-Flag verliert.
+ * Persistent state store for [LeftBehindMonitor], ensuring that a service restart
+ * does not lose the last-seen anchor, Safe Zones, or the anti-spam flag.
  */
 internal class LeftBehindStore(context: Context) {
     companion object {

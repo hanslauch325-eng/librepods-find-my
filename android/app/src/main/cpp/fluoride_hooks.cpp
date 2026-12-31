@@ -41,14 +41,14 @@ static std::atomic<bool> enableSdpHook(false);
 static HookFunType hook_func = nullptr;
 
 /*
- * Stufe 2: zwei Owner-LTK-Slots fuer das Find-My-Case.
+ * Stage 2: two owner LTK slots for the Find My case.
  *
- * Android ist hier Central. Ohne bekannten PENC-Key stoesst `authReq = 1` nur ein
- * SMP-Pairing an, das FMNA-Accessories ablehnen; erst mit einem Key sendet der Stack
+ * Android acts as Central here. Without a known PENC key, `authReq = 1` only triggers
+ * SMP pairing, which FMNA accessories reject; only with a key does the stack send
  * `HCI_LE_Enable_Encryption` (0x2019).
  *
- * Kill-Switch: injiziert wird nur, wenn `/data/misc/bluetooth/librepods_stage2` existiert.
- * Ohne die Datei sind alle Hooks reine Logging-Passthroughs.
+ * Kill switch: injection only happens when `/data/misc/bluetooth/librepods_stage2` exists.
+ * Without that file, all hooks act as pure logging passthroughs.
  */
 
 struct RawAddress {
@@ -75,7 +75,7 @@ static constexpr const char *kOwnerConfigPath = "/data/misc/bluetooth/librepods_
 static constexpr const char *kHookLogPath = "/data/misc/bluetooth/librepods_hook.log";
 
 // btm_ble_set_encryption(RawAddress const&, tBTM_BLE_SEC_ACT, unsigned char)
-// Die Registerbreite ist bewusst uint32_t: das Enum kann uint8_t oder int sein.
+// Register width is intentionally uint32_t: the enum may be uint8_t or int.
 using FnBleSetEncryption = uint32_t (*)(const RawAddress &, uint32_t, uint32_t);
 // btm_ble_start_encrypt(RawAddress const&, bool, std::__1::array<unsigned char, 16ul>*)
 using FnBleStartEncrypt = uint32_t (*)(const RawAddress &, bool, std::array<uint8_t, 16> *);
@@ -356,41 +356,40 @@ uint8_t fake_l2c_fcr_chk_chan_modes(void *p_ccb) {
 static tBTA_STATUS (*original_BTA_DmSetLocalDiRecord)(tSDP_DI_RECORD *, uint32_t *) = nullptr;
 
 /*
- * SDP_AddAttribute – im dynsym von libbluetooth_jni.so vorhanden (anders als
- * BTA_DmSetLocalDiRecord, das nur über .gnu_debugdata auflösbar ist).
- * Signatur unverändert seit Android 4.x (system/stack/sdp/sdp_api.cc).
+ * SDP_AddAttribute — present in libbluetooth_jni.so's dynsym (unlike
+ * BTA_DmSetLocalDiRecord, which can only be resolved via .gnu_debugdata).
+ * Signature unchanged since Android 4.x (system/stack/sdp/sdp_api.cc).
  */
 typedef bool (*SdpAddAttributeType)(uint32_t handle, uint16_t attr_id, uint8_t type,
                                     uint32_t len, uint8_t *p_val);
 
 static SdpAddAttributeType original_SDP_AddAttribute = nullptr;
 
-/* SDP-Datenelement-Typ "unsigned integer" (sdpdefs.h: UINT_DESC_TYPE). */
+/* SDP data element type "unsigned integer" (sdpdefs.h: UINT_DESC_TYPE). */
 static constexpr uint8_t SDP_UINT_DESC_TYPE = 0;
 
 /*
- * Apple-spezifische Attribute im PnP-Device-ID-Record (Service-UUID 0x1200).
+ * Apple-specific attributes in the PnP Device ID record (Service UUID 0x1200).
  *
- * Die AirPods fragen bei jeder Classic-Verbindung genau diese Liste an
- * (Capture: PDU 0x06, t = 127,441 s):
+ * On every Classic connection, AirPods query this exact list
+ * (capture: PDU 0x06, t = 127.441 s):
  *   0x0201 VendorID · 0x0202 ProductID · 0x0203 Version · 0x0205 VendorIDSource
  *   0xA000 · 0xA001 · 0xAFFF
  *
- * Die ersten vier deckt der Vendor-ID-Hook ab. Für die drei Apple-spezifischen
- * Attribute existiert im tSDP_DI_RECORD kein Feld — sie müssen nachträglich in
- * denselben Record geschrieben werden.
+ * The first four are covered by the Vendor ID hook. There is no field in tSDP_DI_RECORD
+ * for the three Apple-specific attributes — they must be added to the same record afterward.
  *
- * Werte aus dem iPhone-Capture (t = 127,441 s, Antwort-PDU 0x07):
- *   0xA000 = 0x00A026C4      (uint32)
+ * Values from the iPhone capture (t = 127.441 s, response PDU 0x07):
+ *   0xA000 = 0x00A026C4         (uint32)
  *   0xA001 = 0x00000000084D8C0D (uint64)
- *   0xAFFF = 0x0001          (uint16)
+ *   0xAFFF = 0x0001             (uint16)
  *
- * ACHTUNG: Das sind gerätespezifische Werte des iPhone, keine Konstanten.
- * Sie werden hier verbatim übernommen, um die Attributliste zu vervollständigen.
+ * WARNING: These are device-specific values from the iPhone, not constants.
+ * They are copied verbatim here to complete the attribute list.
  */
 static void addAppleDidAttributes(uint32_t handle) {
     if (!original_SDP_AddAttribute) {
-        LOGI("SDP_AddAttribute nicht aufgeloest – Apple-DID-Attribute uebersprungen");
+        LOGI("SDP_AddAttribute not resolved — skipping Apple DID attributes");
         return;
     }
 
@@ -402,7 +401,7 @@ static void addAppleDidAttributes(uint32_t handle) {
     bool ok1 = original_SDP_AddAttribute(handle, 0xA001, SDP_UINT_DESC_TYPE, sizeof(a001), a001);
     bool ok2 = original_SDP_AddAttribute(handle, 0xAFFF, SDP_UINT_DESC_TYPE, sizeof(afff), afff);
 
-    LOGI("Apple-DID-Attribute: 0xA000=%d 0xA001=%d 0xAFFF=%d (handle 0x%08x)",
+    LOGI("Apple DID attributes: 0xA000=%d 0xA001=%d 0xAFFF=%d (handle 0x%08x)",
          ok0, ok1, ok2, handle);
 }
 
@@ -417,21 +416,21 @@ tBTA_STATUS fake_BTA_DmSetLocalDiRecord(tSDP_DI_RECORD *p_device_info, uint32_t 
 
     if (hookEnabled && p_device_info) {
         /*
-         * WICHTIG: vor dem Aufruf setzen, nicht danach. Die frühere Fassung rief das
-         * Original zuerst mit dem unveränderten Record auf und danach noch zweimal –
-         * der Stack registrierte also zuerst einen Record mit echtem Vendor. Das
-         * könnte erklären, warum der Spoof nicht immer greift.
+         * IMPORTANT: set before calling, not after. The earlier version called the
+         * original first with the unmodified record and then twice more — so the stack
+         * initially registered a record with the real vendor. That could explain why
+         * spoofing did not always take effect.
          */
         p_device_info->vendor = 0x004C;
         p_device_info->vendor_id_source = 0x0001;
         LOGI("vendor -> 0x004C (Apple), vendor_id_source -> 0x0001");
     }
 
-    /* Genau ein Aufruf des Originals. */
+    /* Exactly one call to the original. */
     const tBTA_STATUS status = original_BTA_DmSetLocalDiRecord(p_device_info, p_handle);
 
     LOGI("fake_BTA_DmSetLocalDiRecord: status %d, handle %s", status,
-         (p_handle ? "vorhanden" : "null"));
+         (p_handle ? "present" : "null"));
 
     if (hookEnabled && status == BTA_SUCCESS && p_handle && *p_handle != 0) {
         addAppleDidAttributes(*p_handle);
@@ -503,8 +502,8 @@ static bool hookLibrary(const char *libname) {
                 chk_offset = findSymbolOffset(decompressed, "l2c_fcr_chk_chan_modes");
                 sdp_offset = findSymbolOffset(decompressed, "BTA_DmSetLocalDiRecord");
 
-                // Stufe 2: Central-Pfad der LE-Verschluesselung. Die Namen sind gemangelt,
-                // weil findSymbolOffset die Symtab-Strings durchsucht:
+                // Stage 2: Central path for LE encryption. Names are mangled because
+                // findSymbolOffset searches symtab strings:
                 //   btm_ble_set_encryption(RawAddress const&, tBTM_BLE_SEC_ACT, unsigned char)
                 //   btm_ble_start_encrypt(RawAddress const&, bool, std::__1::array<unsigned char,16>*)
                 //   btm_ble_link_encrypted(RawAddress const&, unsigned char)
@@ -538,7 +537,7 @@ static bool hookLibrary(const char *libname) {
         sdp_offset = findSymbolOffsetDynsym(file, "BTA_DmSetLocalDiRecord");
     }
 
-    // SDP_AddAttribute ist im dynsym exportiert – kein debugdata-Umweg nötig.
+    // SDP_AddAttribute is exported in dynsym — no debugdata workaround needed.
     sdp_add_attr_offset = findSymbolOffsetDynsym(file, "SDP_AddAttribute");
     LOGI("SDP_AddAttribute offset: 0x%llx", (unsigned long long) sdp_add_attr_offset);
 
@@ -570,8 +569,8 @@ static bool hookLibrary(const char *libname) {
              reinterpret_cast<void *>(original_SDP_AddAttribute));
     }
 
-    // Stufe 2 – start_encrypt muss vor set_encryption installiert sein, weil
-    // hookBtmBleSetEncryption den Original-Startpfad direkt und genau einmal aufruft.
+    // Stage 2 — start_encrypt must be installed before set_encryption because
+    // hookBtmBleSetEncryption calls the original start path directly and exactly once.
     char offsets[160];
     snprintf(offsets, sizeof(offsets),
              "stage2 offsets: set_enc=0x%llx start_enc=0x%llx link_enc=0x%llx",

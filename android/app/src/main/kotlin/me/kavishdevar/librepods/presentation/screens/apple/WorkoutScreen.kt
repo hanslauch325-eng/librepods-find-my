@@ -76,9 +76,9 @@ fun WorkoutScreenRoute(
 }
 
 /**
- * Workout-Ansicht: Live-Puls, Verlauf der ganzen Session und die Zeitanteile je
- * Herzfrequenz-Zone. Startet/beendet das Workout über den [me.kavishdevar.librepods.workout.WorkoutManager];
- * die Benachrichtigung aktualisiert der Service, weil er die Messwerte empfängt.
+ * Workout view: live heart rate, full-session chart, and time share per heart rate zone.
+ * Starts/stops the workout via [me.kavishdevar.librepods.workout.WorkoutManager];
+ * the service updates the notification because it receives the measurements.
  */
 @Composable
 fun WorkoutScreen(
@@ -157,7 +157,7 @@ fun WorkoutScreen(
     }
 }
 
-/** Aktueller Puls, Messdauer und Status (läuft / pausiert / beendet). */
+/** Current heart rate, elapsed duration, and status (running / paused / finished). */
 @Composable
 private fun WorkoutHeader(state: WorkoutState) {
     StyledListItem(
@@ -210,8 +210,8 @@ private fun WorkoutHeader(state: WorkoutState) {
 }
 
 /**
- * Verlauf der gesamten Session. Anders als im Live-Graphen des Herzfrequenz-Screens wird
- * hier nicht auf ein Zeitfenster beschnitten: die X-Achse spannt die komplette Messung.
+ * Full-session history. Unlike the live graph in the Heart Rate screen, this is not
+ * cropped to a time window: the X axis spans the entire measurement.
  */
 @Composable
 private fun WorkoutGraph(samples: List<WorkoutSample>) {
@@ -334,7 +334,7 @@ private fun WorkoutGraph(samples: List<WorkoutSample>) {
                         stepIndex++
                     }
 
-                    // Zonen-Grenzen als dezente, gestrichelte Linien
+                    // Zone boundaries as subtle dashed lines
                     HeartRateZone.entries.forEach { zone ->
                         if (zone.from in (axisLow + 1) until axisHigh) {
                             val y = yOf(zone.from)

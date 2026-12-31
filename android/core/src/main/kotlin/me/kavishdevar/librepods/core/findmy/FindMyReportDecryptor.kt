@@ -15,33 +15,33 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Entschluesselt einen `LocationReport` aus `acsnservice/fetch`.
+ * Decrypts a `LocationReport` from `acsnservice/fetch`.
  *
- * **Der Aufbau.** Ein Report ist die Sicht eines fremden Apple-Geraets auf einen Beacon:
- * ephemerer P-224-Public-Key, damit die gemeinsame X-Koordinate berechnet werden kann, und
- * die Koordinaten selbst, mit einem daraus abgeleiteten AES-Schluessel verschluesselt. Der
- * Besitzer kann das nur lesen, weil er `dᵢ` kennt - den privaten Schluessel genau des
- * 15-Minuten-(Primary)- oder 24-Stunden-(Secondary)-Fensters, in dem der Report entstand.
+ * **Structure.** A report is a third-party Apple device's sighting of a beacon: an ephemeral
+ * P-224 public key so the shared X coordinate can be computed, plus the coordinates themselves
+ * encrypted with an AES key derived from it. Only the owner can read it because only they know
+ * `dᵢ` — the private key of the exact 15-minute (primary) or 24-hour (secondary) window in
+ * which the report was created.
  *
- * **Zwei Laengen, ein Layout.** Es gibt Reports mit 88 und mit 89 Byte. Das zusaetzliche Byte
- * sitzt **hinter dem 4-Byte-Zeitstempel an Index 4**, nicht am Anfang:
+ * **Two lengths, one layout.** Reports come in 88-byte and 89-byte variants. The extra byte
+ * sits **after the 4-byte timestamp at index 4**, not at the beginning:
  *
  * ```text
- * 88 Byte: [0..3] ts  [4] confidence  [5..61] ephPub(57)  [62..71] encData(10)  [72..87] tag(16)
- * 89 Byte: [0..3] ts  [4] status      [5] confidence  [6..62] ephPub  [63..72] encData  [73..88] tag
+ * 88 bytes: [0..3] ts  [4] confidence  [5..61] ephPub(57)  [62..71] encData(10)  [72..87] tag(16)
+ * 89 bytes: [0..3] ts  [4] status      [5] confidence  [6..62] ephPub  [63..72] encData  [73..88] tag
  * ```
  *
- * Deshalb wird bei mehr als 88 Byte **Byte 4 entfernt** und danach geprueft, ob das
- * Ephemeral-Public-Key-Byte `0x04` (unkomprimierter Punkt) an der erwarteten Stelle steht.
- * Ein „einfach vorne abschneiden" verschiebt alles um eins und scheitert erst beim GCM-Tag -
- * also an der Stelle, an der die Fehlermeldung nichts mehr ueber die Ursache sagt.
+ * Therefore, when the length exceeds 88 bytes, **byte 4 is removed** and we verify that the
+ * ephemeral public key prefix `0x04` (uncompressed point) sits at the expected offset. Simply
+ * trimming from the front shifts everything by one and only fails at the GCM tag — where the
+ * error message gives no clue about the root cause.
  */
 object FindMyReportDecryptor {
 
-    /** Differenz zwischen Apple-Epoche (2001-01-01) und Unix-Epoche, in Sekunden. */
+    /** Difference between the Apple epoch (2001-01-01) and the Unix epoch, in seconds. */
     private const val APPLE_EPOCH_OFFSET_SECONDS = 978_307_200L
 
-    /** `dᵢ` ist ein P-224-Punkt-Abstand: 28 Byte. */
+    /** `dᵢ` is a P-224 scalar: 28 bytes. */
     private const val PRIVATE_KEY_BYTES = 28
 
     private const val TIMESTAMP_BYTES = 4
@@ -50,30 +50,30 @@ object FindMyReportDecryptor {
     private const val TAG_BYTES = 16
     private const val PLAIN_BYTES = 10
 
-    /** Ein entschluesselter Report. */
+    /** A decrypted location report. */
     data class DecryptedReport(
         val latitude: Double,
         val longitude: Double,
         val horizontalAccuracyMeters: Int,
         val confidence: Int,
-        /** Das Status-/Flag-Byte aus der 89-Byte-Variante, sonst 0. */
+        /** Status/flag byte from the 89-byte variant, or 0 otherwise. */
         val status: Byte,
         val publishedAtEpochMs: Long,
-        /** Ob der Report die 89-Byte-Variante war - fuer die Diagnose im Log. */
+        /** Whether the report used the 89-byte variant — for log diagnostics. */
         val extended: Boolean
     )
 
     /**
-     * @param privateKeyD `dᵢ` des Zeitfensters, 28 Byte
-     * @param payload der Report, wie er in `results[].payload` steht
-     * @return `null`, wenn der Report nicht zu diesem Schluessel passt oder unvollstaendig ist
+     * @param privateKeyD `dᵢ` for the time window, 28 bytes
+     * @param payload the raw report bytes from `results[].payload`
+     * @return `null` if the report does not match this key or is malformed
      */
     fun decrypt(privateKeyD: ByteArray, payload: ByteArray): DecryptedReport? {
         if (privateKeyD.size != PRIVATE_KEY_BYTES) return null
 
         val extended = payload.size > 88
         val data = if (extended) {
-            // Byte 4 ist das zusaetzliche Status-Byte - dahinter bleibt das Layout gleich.
+            // Byte 4 is the extra status byte — everything after it keeps the same layout.
             ByteArray(payload.size - 1).also {
                 payload.copyInto(it, 0, 0, 4)
                 payload.copyInto(it, 4, 5, payload.size)
@@ -97,8 +97,8 @@ object FindMyReportDecryptor {
         val plain = try {
             decryptAes(privateKeyD, ephemeral, encrypted, tag)
         } catch (t: Throwable) {
-            // Ein falscher Schluessel scheitert am GCM-Tag - das ist der Normalfall, wenn der
-            // Report zu einem anderen Zeitfenster gehoert, und kein Fehler zum Melden.
+            // A mismatched key fails the GCM tag check — normal when the report belongs to a
+            // different time window, not an error worth reporting.
             return null
         }
         if (plain.size != PLAIN_BYTES) return null
@@ -126,16 +126,16 @@ object FindMyReportDecryptor {
         encrypted: ByteArray,
         tag: ByteArray
     ): ByteArray {
-        // ECDH ueber die Kurvenarithmetik von `BeaconRatchet`: `secp224r1` ist auf Android
-        // vorhanden, auf dem Desktop-JDK aber nicht - und die Tests muessen auf beiden laufen.
+        // ECDH via `BeaconRatchet`'s curve arithmetic: `secp224r1` is available on Android
+        // but missing on some desktop JDKs, and tests must run on both.
         val shared = BeaconRatchet.sharedSecretX(privateKeyD, ephemeralPublic)
             ?: throw IllegalArgumentException("the ephemeral point is not on P-224")
 
-        // **Der Zaehler kommt aus der KDF, nicht aus dem SharedInfo.** Die Referenz rechnet
-        // `sha256(shared ‖ 00000001 ‖ ephPub)`; `BeaconRatchet.kdf` schreibt dieses
-        // `00000001` selbst. Ein zusaetzliches Prefix ergab `… ‖ 00000001 ‖ 00000001 ‖ ephPub`
-        // - und damit scheiterte jeder echte Report am GCM-Tag, waehrend selbst gebaute
-        // Testreports weiter passten (beide Seiten hatten denselben Fehler).
+        // **The counter comes from the KDF, not from SharedInfo.** The reference computes
+        // `sha256(shared ‖ 00000001 ‖ ephPub)`; `BeaconRatchet.kdf` writes `00000001` itself.
+        // Prepending another prefix produced `… ‖ 00000001 ‖ 00000001 ‖ ephPub`, causing every
+        // real report to fail the GCM tag while self-built test reports kept passing (both
+        // sides had the same bug).
         val derived = BeaconRatchet.kdf(shared, ephemeralPublic, 32)
         val aesKey = derived.copyOfRange(0, 16)
         val iv = derived.copyOfRange(16, 32)
@@ -165,17 +165,16 @@ object FindMyReportDecryptor {
             (bytes[offset + 3].toInt() and 0xFF)
 
     // ------------------------------------------------------------------------------------
-    // Nur fuer Tests: einen Report bauen, den `decrypt` wieder lesen muss.
+    // Tests only: build a report that `decrypt` must be able to read back.
     // ------------------------------------------------------------------------------------
 
     /**
-     * Baut einen Report zu [privateKeyD] - fuer Unit-Tests des Layouts.
+     * Builds a report for [privateKeyD] — for unit-testing the binary layout.
      *
-     * Der Aufbau ist der Gegenweg von [decrypt]: ephemeres Schluesselpaar erzeugen,
-     * gemeinsame X-Koordinate berechnen, KDF, AES-GCM verschluesseln, Felder
-     * zusammensetzen. Ein Test, der nur eine feste Bytefolge prueft, wuerde einen falschen
-     * Off-by-One im 89-Byte-Fall nicht bemerken - dieser hier schon, weil er beide Wege
-     * symmetrisch haelt.
+     * Mirrors the inverse of [decrypt]: generate an ephemeral key pair, compute the shared X
+     * coordinate, run the KDF, encrypt with AES-GCM, and assemble the fields. A test checking
+     * only a hardcoded byte sequence would miss an off-by-one in the 89-byte layout; this
+     * catches it while keeping both directions symmetric.
      */
     internal fun buildForTest(
         privateKeyD: ByteArray,
@@ -191,7 +190,7 @@ object FindMyReportDecryptor {
         val encoded = BeaconRatchet.pointForScalar(ephemeralScalar)
         val shared = BeaconRatchet.sharedSecretX(privateKeyD, encoded)
             ?: throw IllegalArgumentException("the test key is not a valid P-224 scalar")
-        // Denselben Weg wie `decrypt`: Zaehler aus der KDF, ephPub als SharedInfo.
+        // Same path as `decrypt`: counter from the KDF, ephPub as SharedInfo.
         val derived = BeaconRatchet.kdf(shared, encoded, 32)
 
         val plain = ByteArray(PLAIN_BYTES)
@@ -207,7 +206,7 @@ object FindMyReportDecryptor {
             GCMParameterSpec(128, derived.copyOfRange(16, 32))
         )
         cipher.updateAAD(ByteArray(0))
-        val sealed = cipher.doFinal(plain)               // 10 Byte + 16 Byte Tag
+        val sealed = cipher.doFinal(plain)               // 10 bytes + 16-byte tag
         val encrypted = sealed.copyOfRange(0, ENCRYPTED_BYTES)
         val tag = sealed.copyOfRange(ENCRYPTED_BYTES, sealed.size)
 
@@ -215,7 +214,7 @@ object FindMyReportDecryptor {
         val out = if (extended) {
             ByteArray(89).also {
                 writeInt(it, 0, appleSeconds.toInt())
-                it[4] = status.toByte()               // das zusaetzliche Byte hinter dem ts
+                it[4] = status.toByte()               // the extra byte after the timestamp
                 it[5] = confidence.toByte()
                 encoded.copyInto(it, 6)
                 encrypted.copyInto(it, 63)
@@ -233,7 +232,7 @@ object FindMyReportDecryptor {
         return out
     }
 
-    /** Ein zufaelliger Skalar fuer den ephemeren Punkt im Test. */
+    /** A random scalar for the ephemeral point in tests. */
     internal fun randomScalar(): ByteArray =
         ByteArray(PRIVATE_KEY_BYTES).also { SecureRandom().nextBytes(it) }
 

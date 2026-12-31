@@ -19,24 +19,24 @@
 package me.kavishdevar.librepods.findmy;
 
 /**
- * Quelle fuer Anisette-Header, wie Python sie braucht.
+ * Source of Anisette headers as required by Python.
  *
- * <p>Die Naht fuer {@code :macadi}: Python ruft diese Methode synchron auf, waehrend der
- * Aufruf auf einem Hintergrund-Thread laeuft. Spaeter beantwortet der emulierte Mac sie,
- * bis dahin kann eine Testimplementierung feste Header liefern.
+ * <p>The integration seam for {@code :macadi}: Python calls this method synchronously while
+ * executing on a background thread. Normally served by the emulated Mac, though a test
+ * implementation can return fixed headers.
  */
 public interface AnisetteHeaders {
 
     /**
-     * Die Identitaet der Maschine, die die Header erzeugt - als JSON, oder {@code null}.
+     * Identity of the machine generating the headers, as JSON or {@code null}.
      *
-     * <p><b>Warum das ueber die Header hinausgeht.</b> Der Login-Client (FindMy.py) setzt
-     * Client-Info, User-Agent und Seriennummer aus einer eigenen {@code DeviceIdentity}, nicht
-     * aus der Header-Map. Bleibt sie auf ihren Voreinstellungen, behauptet der Login eine
-     * <em>andere</em> Maschine als die, deren OTP in den Headern steckt - und Apple lehnt den
-     * Sign-in beim ersten Schritt ab, bevor es das Passwort ueberhaupt ansieht.
+     * <p><b>Why this goes beyond the headers.</b> The login client (FindMy.py) populates client
+     * info, User-Agent, and serial number from its own {@code DeviceIdentity}, not from the
+     * header map. If left at its defaults, the login claims a <em>different</em> machine than the
+     * one whose OTP is in the headers, and Apple rejects sign-in at the first step before even
+     * checking the password.
      *
-     * <p>Erwartete Felder: {@code serial}, {@code model}, {@code osName}, {@code osVersion},
+     * <p>Expected fields: {@code serial}, {@code model}, {@code osName}, {@code osVersion},
      * {@code osBuild}, {@code cfnetwork}, {@code darwin}.
      */
     default String identityJson() {
@@ -45,9 +45,9 @@ public interface AnisetteHeaders {
 
 
     /**
-     * @param withClientInfo ob zusaetzlich {@code X-MMe-Client-Info} erwartet wird
-     * @param serial         gewuenschte {@code X-Apple-I-SRL-NO}, leer wenn egal
-     * @return JSON-Objekt mit Header-Namen auf Header-Werte
+     * @param withClientInfo whether {@code X-MMe-Client-Info} is expected in addition
+     * @param serial         desired {@code X-Apple-I-SRL-NO}, or empty if unspecified
+     * @return JSON object mapping header names to header values
      */
     String headersJson(boolean withClientInfo, String serial);
 }

@@ -26,8 +26,8 @@ from pathlib import Path
 
 MODULE_ROOT = Path(__file__).resolve().parent.parent
 
-# LibrePods legt das Stub-Paket unter `findmy/stubs/unicorn` ab, OpenTagViewer unter
-# `app/stubs/unicorn`. Beide Layouts bedienen, damit das Skript unveraendert nutzbar bleibt.
+# LibrePods places the stub package under `findmy/stubs/unicorn`, while OpenTagViewer uses
+# `app/stubs/unicorn`. Support both layouts so this script remains usable unchanged.
 SOURCE_DIR = next(
     (
         path

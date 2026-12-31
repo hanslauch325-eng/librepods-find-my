@@ -69,7 +69,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.chrisbanes.haze.HazeInput
 import me.kavishdevar.librepods.BuildConfig
 import me.kavishdevar.librepods.R
-// Aus der UI ausgeblendet, Code bleibt: CaseSoundTestCard, FindMyEnrollmentCard, FindMyKeyTestCard
+// Hidden from the UI, code retained: CaseSoundTestCard, FindMyEnrollmentCard, FindMyKeyTestCard
 import me.kavishdevar.librepods.presentation.components.apple.FindMyGateway
 import me.kavishdevar.librepods.presentation.components.common.AppInfoCard
 import me.kavishdevar.librepods.presentation.components.common.DeviceInfoCard
@@ -110,8 +110,8 @@ fun AppSettingsScreen(
 
     val backdrop = rememberLayerBackdrop()
 
-    // Find My: Karte oder Anmeldung - als eigenes Fenster ueber den Einstellungen, damit der
-    // Einstieg ein Eintrag bleibt und keine eigene Karte im Scrollbereich ist.
+    // Find My: map or sign-in — shown as its own window over Settings so the entry point
+    // stays a single row rather than an inline card in the scroll area.
     var showFindMy by remember { mutableStateOf(false) }
 
     val contactBottomSheet = remember { mutableStateOf(false) }
@@ -199,10 +199,10 @@ fun AppSettingsScreen(
                 }
             }
 
-            // **Find My als eigener Einstieg, ausserhalb der AirPods-Sperre.** Der Standort
-            // liegt in der Ablage, nicht im verbundenen Geraet - er muss also auch dann
-            // erreichbar sein, wenn gerade keine AirPods in Reichweite sind.
-            // Der Eintrag oeffnet das Gateway: Karte, wenn Schluessel da sind, sonst Anmeldung.
+            // **Find My as a standalone entry point, outside the AirPods lock.** The location
+            // is stored locally rather than on the connected device, so it must stay accessible
+            // even when no AirPods are in range.
+            // Tapping opens the gateway: map when keys are present, otherwise sign-in.
             StyledListItem(
                 contentText = "Find My",
                 onClick = { showFindMy = true }
@@ -592,15 +592,15 @@ fun AppSettingsScreen(
             Spacer(modifier = Modifier.height(20.dp))
 
             // ---------------------------------------------------------------------------------
-            // **Aus der Oberflaeche ausgeblendet, Code bleibt erhalten.**
+            // **Hidden from the UI, code retained.**
             //
-            // Das waren die Debug-Karten dieses Projekts: Enrollment-Test, Case-Ton-Test,
-            // Key-/Anisette-Test und der iCloud-Import. Fuer die Auslieferung hat nichts davon
-            // einen Platz in den Einstellungen; die Logik bleibt aber im Baum, damit spaetere
-            // Tests sie weiter benutzen koennen (Case-Ton, Anisette-Nachweise, Enrollment).
+            // These were the project's debug cards: enrollment test, case sound test,
+            // key/Anisette test, and iCloud import. None of them belong in production
+            // Settings, but the logic stays in the tree so future tests can still use it
+            // (case sound, Anisette proofs, enrollment).
             //
-            // Der Import lebt jetzt im Find-My-Gateway: sichtbar nur, solange keine Schluessel
-            // in der Ablage liegen.
+            // The import now lives inside FindMyGateway: visible only while no keys are
+            // stored locally.
             //
             // FindMyEnrollmentCard(backdrop = rememberLayerBackdrop())
             // CaseSoundTestCard(backdrop = rememberLayerBackdrop())

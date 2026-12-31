@@ -89,24 +89,24 @@ class AACPManager(private val device: AppleDevice) {
     private var micGeneration = 0L
     private val micPackets = java.util.concurrent.atomic.AtomicLong()
 
-    /** Sammelt die `0x0027`-Fragmente je Komponentenname (z. B. `H3VHPY00RSP0000UHZ`). */
+    /** Collects `0x0027` fragments per component name (e.g. `H3VHPY00RSP0000UHZ`). */
     private val certificateFragments = ConcurrentHashMap<String, ByteArrayOutputStream>()
 
-    /** Nonce des letzten GAPA-Challenge; nötig, um die Antwort der AirPods zu prüfen. */
+    /** Nonce of the latest GAPA challenge; needed to verify the AirPods' response. */
     @Volatile
     private var gapaNonce: ByteArray? = null
 
-    /** Ergebnis der letzten GAPA-Prüfung, menschenlesbar. */
+    /** Result of the latest GAPA verification, human-readable. */
     @Volatile
     var gapaVerification: String? = null
         private set
 
-    /** Empfangene DER-Zertifikate je Komponentenname. */
+    /** Received DER certificates per component name. */
     @Volatile
     var gapaCertificates: Map<String, ByteArray> = emptyMap()
         private set
 
-    /** Listener für eingehende UARP-Nachrichten (AACP Opcode 0x4F, rein lesend für Firmware-Check). */
+    /** Listeners for incoming UARP messages (AACP opcode 0x4F, read-only for firmware check). */
     private val uarpListeners = java.util.concurrent.CopyOnWriteArraySet<(ByteArray) -> Unit>()
 
     fun addUarpListener(listener: (ByteArray) -> Unit) {
@@ -118,7 +118,7 @@ class AACPManager(private val device: AppleDevice) {
     }
 
     /**
-     * Sendet eine einzelne UARP-L3-Nachricht über AACP Opcode `0x4F` (`UARP_DATA`):
+     * Sends a single UARP L3 message over AACP opcode `0x4F` (`UARP_DATA`):
      * `04 00 04 00 4F 00 [len u16 LE] [uarpMessage]`.
      */
     fun sendUarpMessage(uarpMessage: ByteArray): Boolean {
@@ -155,8 +155,8 @@ class AACPManager(private val device: AppleDevice) {
             sendCountryCode()
             delay(200.milliseconds)
             sendRequestMagicKeys((MagicKeyType.IRK.value + MagicKeyType.ENC_KEY.value).toByte())
-            // CONNECT_PRIORITY_LIST wird einmal explizit am gemessenen Punkt des Find-My-Flows
-            // gesendet; sie gehört nicht in eine wiederholte allgemeine Socket-Initialisierung.
+            // CONNECT_PRIORITY_LIST is sent explicitly once at the observed point in the Find My
+            // flow; it does not belong in repeated general socket initialization.
         } ?: run {
             Log.e(TAG, "socket is null after creation")
         }
@@ -729,26 +729,26 @@ class AACPManager(private val device: AppleDevice) {
     }
 
     /**
-     * Sendet den AACP-Opcode `0x0014` (`CONNECT_PRIORITY_LIST`).
+     * Sends AACP opcode `0x0014` (`CONNECT_PRIORITY_LIST`).
      *
-     * Im iPhone-Capture (`bluetoothd-hci-latest.pklg`, t = 150,225 s) steht dieses Paket
-     * genau in dem Fenster, in dem auch der BLE-Find-My-Austausch läuft:
+     * In the iPhone capture (`bluetoothd-hci-latest.pklg`, t = 150.225 s), this packet appears
+     * right inside the window where the BLE Find My exchange takes place:
      *
      * ```text
      * 04 00 04 00  14 00  02  A1 83 7E A4 4E FC  CC AA A3 AE C0 30
-     *                     cnt  └─ Adresse 1 ───┘└─ Adresse 2 ───┘
+     *                     cnt  └─ Address 1 ───┘└─ Address 2 ───┘
      * ```
      *
-     * Aufbau der Nutzlast: `[Anzahl][Adresse × Anzahl]`, jede Adresse 6 Byte little-endian.
+     * Payload layout: `[count][address × count]`, each address 6 bytes little-endian.
      *
-     * @param macAddresses Adressen im Format `AA:BB:CC:DD:EE:FF`. Ungültige Einträge
-     *   werden verworfen; ohne gültige Adresse wird nichts gesendet.
+     * @param macAddresses addresses in `AA:BB:CC:DD:EE:FF` format. Invalid entries are
+     *   discarded; if no valid address remains, nothing is sent.
      */
     fun sendConnectPriorityList(macAddresses: List<String>): Boolean {
         val macRegex = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
         val valid = macAddresses.filter { macRegex.matches(it) }.distinct()
         if (valid.isEmpty()) {
-            Log.w(TAG, "CONNECT_PRIORITY_LIST übersprungen: keine gültige Adresse vorhanden")
+            Log.w(TAG, "CONNECT_PRIORITY_LIST skipped: no valid address available")
             return false
         }
 
@@ -762,18 +762,18 @@ class AACPManager(private val device: AppleDevice) {
             opcode = MessageOpcode.CONNECT_PRIORITY_LIST,
             payload = buffer.array()
         )
-        Log.i(TAG, "Sende CONNECT_PRIORITY_LIST (0x0014) mit ${valid.size} Adresse(n): $valid")
+        Log.i(TAG, "Sending CONNECT_PRIORITY_LIST (0x0014) with ${valid.size} address(es): $valid")
         return sendPacket(packet)
     }
 
-    // ────────────────────── GAPA-Authentifizierung (0x0026 / 0x002c) ────────────────
+    // ────────────────────── GAPA Authentication (0x0026 / 0x002c) ───────────────────
 
     /**
-     * Fragt die Zertifikatskette der AirPods an (AACP `0x0026`).
+     * Requests the AirPods' certificate chain (AACP `0x0026`).
      *
-     * Aus dem iPhone-Capture (t = 128,192 s):
-     * `04 00 04 00 26 00` — leere Nutzlast. Die AirPods antworten mit `0x0027`
-     * in mehreren Fragmenten (1013 + 372 + 30 Byte).
+     * From the iPhone capture (t = 128.192 s):
+     * `04 00 04 00 26 00` — empty payload. The AirPods respond with `0x0027`
+     * in multiple fragments (1013 + 372 + 30 bytes).
      */
     fun sendCertificatesRequest(): Boolean {
         certificateFragments.clear()
@@ -781,21 +781,21 @@ class AACPManager(private val device: AppleDevice) {
             opcode = MessageOpcode.CERTIFICATES_REQUEST,
             payload = byteArrayOf()
         )
-        Log.i(TAG, "Sende CERTIFICATES_REQUEST (0x0026)")
+        Log.i(TAG, "Sending CERTIFICATES_REQUEST (0x0026)")
         return sendPacket(packet)
     }
 
     /**
-     * Sendet einen GAPA-Challenge (AACP `0x002c`) und merkt die Nonce für die Prüfung.
+     * Sends a GAPA challenge (AACP `0x002c`) and records the nonce for verification.
      *
-     * Aufbau aus dem Capture (t = 128,420 s):
-     * `04 00 04 00 2c 00 01 01 20 00 <32-Byte-Nonce>`
+     * Layout from the capture (t = 128.420 s):
+     * `04 00 04 00 2c 00 01 01 20 00 <32-byte nonce>`
      *
-     * Die AirPods antworten mit `02 02 48 00 <DER-ECDSA-Signatur>`.
+     * The AirPods respond with `02 02 48 00 <DER ECDSA signature>`.
      */
     fun sendGapaChallenge(nonce: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }): Boolean {
         if (nonce.size != 32) {
-            Log.w(TAG, "GAPA_CHALLENGE übersprungen: Nonce muss 32 Byte sein, ist ${nonce.size}")
+            Log.w(TAG, "GAPA_CHALLENGE skipped: nonce must be 32 bytes, got ${nonce.size}")
             return false
         }
         gapaNonce = nonce.copyOf()
@@ -810,27 +810,27 @@ class AACPManager(private val device: AppleDevice) {
             opcode = MessageOpcode.GAPA_CHALLENGE,
             payload = buffer.array()
         )
-        Log.i(TAG, "Sende GAPA_CHALLENGE (0x002c), nonce=redigiert (${nonce.size} B)")
+        Log.i(TAG, "Sending GAPA_CHALLENGE (0x002c), nonce=redacted (${nonce.size} B)")
         return sendPacket(packet)
     }
 
     /**
-     * Verarbeitet ein `0x0027`-Fragment.
+     * Processes a `0x0027` fragment.
      *
-     * Nutzlast-Layout (gegen den Capture geprüft):
-     * `[0]` letztes Fragment · `[1]` Fragmentindex · `[2]` Fragmentanzahl ·
-     * `[3]` Namenslänge · `[4..]` Name · 2 Byte Länge (LE) · DER-Bytes
+     * Payload layout (verified against the capture):
+     * `[0]` last fragment · `[1]` fragment index · `[2]` fragment count ·
+     * `[3]` name length · `[4..]` name · 2-byte length (LE) · DER bytes
      */
     private fun handleCertificatesFragment(payload: ByteArray) {
         if (payload.size < 6) {
-            Log.w(TAG, "CERTIFICATES: Nutzlast zu kurz (${payload.size} B)")
+            Log.w(TAG, "CERTIFICATES: payload too short (${payload.size} B)")
             return
         }
         val isLast = payload[0].toInt() != 0
         val fragmentIndex = payload[1].toInt() and 0xFF
         val nameLen = payload[3].toInt() and 0xFF
         if (payload.size < 4 + nameLen + 2) {
-            Log.w(TAG, "CERTIFICATES: Namenslänge $nameLen passt nicht zur Nutzlast (${payload.size} B)")
+            Log.w(TAG, "CERTIFICATES: name length $nameLen exceeds payload (${payload.size} B)")
             return
         }
         val name = String(payload, 4, nameLen, Charsets.US_ASCII)
@@ -845,9 +845,8 @@ class AACPManager(private val device: AppleDevice) {
         Log.i(
             TAG,
             "CERTIFICATES frag name=$name idx=$fragmentIndex last=$isLast +${data.size} B " +
-                "(gesamt ${acc.size()} B)"
+                "(total ${acc.size()} B)"
         )
-
         if (isLast) {
             val der = acc.toByteArray()
             gapaCertificates = gapaCertificates + (name to der)
@@ -856,33 +855,33 @@ class AACPManager(private val device: AppleDevice) {
     }
 
     /**
-     * Verarbeitet die GAPA-Antwort (`0x002c`): `[0..1]` Typ · `[2..3]` Länge (LE) · DER-Signatur.
+     * Processes the GAPA response (`0x002c`): `[0..1]` type · `[2..3]` length (LE) · DER signature.
      *
-     * **Achtung:** die Längenangabe ist im Capture zwei Byte zu groß. Beispiel:
-     * `02 02 48 00` kündigt 72 Byte an, die DER-Sequenz `30 44 02 20 … 02 20 …` ist aber
-     * exakt 70 Byte lang. Deshalb wird die Länge aus dem DER-Header selbst gelesen — sonst
-     * scheitert `Signature.verify` an den zwei anhängenden Füllbytes.
+     * **Note:** the declared length in the capture is two bytes too large. For example,
+     * `02 02 48 00` announces 72 bytes, while the DER sequence `30 44 02 20 … 02 20 …` is
+     * exactly 70 bytes long. The length is therefore read from the DER header itself — otherwise
+     * `Signature.verify` fails on the two trailing padding bytes.
      */
     private fun handleGapaResponse(payload: ByteArray) {
         if (payload.size < 5) {
-            Log.w(TAG, "GAPA: Nutzlast zu kurz (${payload.size} B)")
+            Log.w(TAG, "GAPA: payload too short (${payload.size} B)")
             return
         }
         val declaredLen = (payload[2].toInt() and 0xFF) or ((payload[3].toInt() and 0xFF) shl 8)
         val signature = extractDerSignature(payload, offset = 4)
             ?: payload.copyOfRange(4, minOf(payload.size, 4 + declaredLen)).also {
-                Log.w(TAG, "GAPA: kein DER-Header gefunden, nutze angekündigte $declaredLen B")
+                Log.w(TAG, "GAPA: no DER header found, using declared $declaredLen B")
             }
 
         Log.i(
             TAG,
-            "GAPA-Antwort: ${signature.size} B Signatur (angekündigt $declaredLen B) = " +
+            "GAPA response: ${signature.size} B signature (declared $declaredLen B) = " +
                 signature.toHexString()
         )
 
         val nonce = gapaNonce
         if (nonce == null) {
-            gapaVerification = "keine Nonce gespeichert"
+            gapaVerification = "no nonce stored"
             Log.w(TAG, "GAPA: ${gapaVerification}")
             return
         }
@@ -893,19 +892,19 @@ class AACPManager(private val device: AppleDevice) {
                 CertificateFactory.getInstance("X.509")
                     .generateCertificate(ByteArrayInputStream(der)) as X509Certificate
             } catch (e: Exception) {
-                results += "$name nicht lesbar (${e.message})"
+                results += "$name unreadable (${e.message})"
                 continue
             }
             results += verifyAgainstCandidates(name, cert, nonce, signature)
         }
 
-        gapaVerification = if (results.isEmpty()) "kein Zertifikat vorhanden" else results.joinToString(" | ")
-        Log.i(TAG, "GAPA-Prüfung: $gapaVerification")
+        gapaVerification = if (results.isEmpty()) "no certificate available" else results.joinToString(" | ")
+        Log.i(TAG, "GAPA verification: $gapaVerification")
     }
 
     /**
-     * Schneidet die DER-Sequenz exakt zu: liest das Längenbyte nach `30` und berechnet die
-     * Gesamtlänge. Kurzform (< 0x80) und Langform (0x81/0x82) werden unterstützt.
+     * Trims the DER sequence to its exact length by reading the length byte(s) after `30`.
+     * Both short form (< 0x80) and long form (0x81/0x82) are supported.
      */
     private fun extractDerSignature(buffer: ByteArray, offset: Int): ByteArray? {
         if (offset + 2 > buffer.size) return null
@@ -935,8 +934,8 @@ class AACPManager(private val device: AppleDevice) {
     }
 
     /**
-     * Probiert mehrere Kandidaten für die signierten Daten durch. Im Capture ist nicht
-     * dokumentiert, worüber die AirPods signieren — deshalb empirisch ermitteln.
+     * Tries several candidates for the signed input. The capture does not document the exact
+     * byte sequence the AirPods sign over, so we determine it empirically.
      */
     private fun verifyAgainstCandidates(
         name: String,
@@ -949,8 +948,8 @@ class AACPManager(private val device: AppleDevice) {
             "nonce" to nonce,
             "header+nonce" to (header + nonce),
             "nonce+header" to (nonce + header),
-            "nonce umgekehrt" to nonce.reversedArray(),
-            "voller Request" to (byteArrayOf(0x2c, 0x00) + header + nonce)
+            "reversed nonce" to nonce.reversedArray(),
+            "full request" to (byteArrayOf(0x2c, 0x00) + header + nonce)
         )
 
         for ((label, data) in candidates) {
@@ -959,13 +958,13 @@ class AACPManager(private val device: AppleDevice) {
                 verifier.initVerify(cert.publicKey)
                 verifier.update(data)
                 if (verifier.verify(signature)) {
-                    return "SHA256withECDSA OK über $label ($name)"
+                    return "SHA256withECDSA OK over $label ($name)"
                 }
             } catch (_: Exception) {
-                // nächster Kandidat
+                // next candidate
             }
         }
-        return "kein Kandidat verifiziert ($name)"
+        return "no candidate verified ($name)"
     }
 
     private fun logCertificateSummary(name: String, der: ByteArray) {
@@ -976,7 +975,7 @@ class AACPManager(private val device: AppleDevice) {
             Log.i(TAG, "cert[$name] issuer=${cert.issuerX500Principal.name}")
             Log.i(TAG, "cert[$name] notAfter=${cert.notAfter} keyAlg=${cert.publicKey.algorithm}")
         } catch (e: Exception) {
-            Log.w(TAG, "cert[$name] keine X.509-Struktur (${der.size} B): ${e.message}")
+            Log.w(TAG, "cert[$name] not an X.509 structure (${der.size} B): ${e.message}")
         }
     }
 
@@ -1567,7 +1566,7 @@ class AACPManager(private val device: AppleDevice) {
     }
     private var poseLogCount = 0
 
-    /** Dämpft die Herzfrequenz-Logs (kommt im Sekundentakt). */
+    /** Throttles heart-rate logs (arrives once per second). */
     private var hrLogCount = 0
     // HID discontinuity counter (uint8); 1 until the first recenter, as before.
     private var poseDiscontinuity = 1
@@ -1786,8 +1785,8 @@ class AACPManager(private val device: AppleDevice) {
                             }
                         }
 
-                        // Nur gedämpft loggen: kommt im Sekundentakt und verbraucht sonst
-                        // die Log-Quote des Prozesses (echte Ereignisse fallen dann weg).
+                        // Log throttled: arrives every second and would otherwise exhaust the
+                        // process log quota (causing real events to be dropped).
                         if (++hrLogCount % 20 == 1) {
                             Log.i(TAG, "hr: $heartRate bpm")
                         }

@@ -5,4 +5,21 @@
     <color name="widget_background">#1C1B1E</color>
     <color name="widget_text">@color/white</color>
     <color name="colorBackground">#0B0B0B</color>
+
+    <!-- COUI 17 Widget Design Tokens (Dark) -->
+    <color name="coui_widget_surface">#EB1E1E1E</color>
+    <color name="coui_widget_surface_stroke">#1FFFFFFF</color>
+    <color name="coui_widget_tile_bg">#14FFFFFF</color>
+    <color name="coui_widget_circle_inactive">#1AFFFFFF</color>
+    <color name="coui_widget_primary">#FF1A8CFF</color>
+    <color name="coui_widget_primary_soft">#331A8CFF</color>
+    <color name="coui_widget_on_primary">#FFFFFFFF</color>
+    <color name="coui_widget_label_primary">#E6FFFFFF</color>
+    <color name="coui_widget_label_secondary">#8AFFFFFF</color>
+    <color name="coui_widget_label_tertiary">#5CFFFFFF</color>
+    <color name="coui_widget_divider">#1FFFFFFF</color>
+    <color name="coui_widget_success">#FF24B232</color>
+    <color name="coui_widget_warning">#FFF08222</color>
+    <color name="coui_widget_error">#FFFF6C61</color>
+    <color name="coui_widget_status_disconnected">#4DFFFFFF</color>
 </resources>

@@ -28,19 +28,19 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Der Geraetetest fuer den emulierten Mac - ohne Apple-ID-Login.
+ * On-device test for the emulated Mac—without an Apple ID login.
  *
- * <p>Vier Nachweise, jeder einzeln protokolliert, damit ein Fehlschlag die Stelle nennt:
+ * <p>Four verifications, each logged individually so any failure pinpoints the cause:
  * <ol>
- *   <li>Prozessisolation: der Dienst laeuft in {@code :macadi} mit eigener PID</li>
- *   <li>CoreADI und Provisioning-Zustand liegen unter {@code filesDir/findmy/adi/}</li>
- *   <li>zwei <em>echte</em> Header-Abwaise (Cache umgangen) liefern dieselbe Maschine</li>
- *   <li>die Bridge sieht diese Header (macht der Aufrufer ueber {@code bridge_selftest})</li>
+ *   <li>Process isolation: the service runs in {@code :macadi} with its own PID</li>
+ *   <li>CoreADI and provisioning state live under {@code filesDir/findmy/adi/}</li>
+ *   <li>Two <em>real</em> header fetches (cache bypassed) report the same machine</li>
+ *   <li>The bridge sees those headers (verified by the caller via {@code bridge_selftest})</li>
  * </ol>
  *
- * <p><b>Header-Werte werden gekuerzt ausgegeben</b> - Laenge plus Anfang und Ende. Ein
- * vollstaendiges {@code X-Apple-I-MD} im Log ist ein Einmalcode, der in einem Screenshot
- * landet; die Laenge und die Uebereinstimmung zweier Laeufe beweisen dasselbe.
+ * <p><b>Header values are logged truncated</b>—length plus prefix and suffix. A full
+ * {@code X-Apple-I-MD} in the log is a live OTP that could end up in a screenshot; length and
+ * agreement across two runs prove the same thing.
  */
 public final class MacAdiAnisetteTest {
 
@@ -49,19 +49,19 @@ public final class MacAdiAnisetteTest {
     private MacAdiAnisetteTest() {
     }
 
-    /** Blockierend (Download, Provisioning, Unicorn) - nur auf einem Hintergrund-Thread. */
+    /** Blocking (download, provisioning, Unicorn)—run only on a background thread. */
     public static String run(final Context context) {
         Log.i(TAG, "run() started");
         final StringBuilder report = new StringBuilder();
 
-        // --- Nachweis 3 zuerst: er startet den Dienst und provisioniert beim ersten Mal -----
+        // --- Check 3 first: starts the service and provisions on first run ------------------
         MacAdiAnisetteHeaders anisette = null;
         boolean borrowedFromBridge = false;
         Map<String, String> first = null;
         Map<String, String> second = null;
         try {
-            // **Die zentrale Instanz benutzen, keine eigene.** Der Dienst haelt genau einen
-            // Emulator-Handle; schliesst ein zweiter Client ihn, steht der erste ohne da
+            // **Use the central instance, not a separate one.** The service holds a single
+            // emulator handle; if a second client closes it, the first one is left without it
             // ("the emulated Mac has not been opened").
             final me.kavishdevar.librepods.findmy.AnisetteHeaders central =
                     me.kavishdevar.librepods.findmy.FindMyPython.anisette();
@@ -89,18 +89,18 @@ public final class MacAdiAnisetteTest {
             final String machine2 = second.get("X-Apple-I-MD-M");
 
             final boolean sameMachine = machine1 != null && machine1.equals(machine2);
-            report.append("3) zwei echte Header-Durchlaeufe (Cache umgangen)\n");
-            report.append("   Lauf 1: ").append(firstMs).append(" ms   Lauf 2: ")
+            report.append("3) two live header runs (cache bypassed)\n");
+            report.append("   Run 1: ").append(firstMs).append(" ms   Run 2: ")
                     .append(secondMs).append(" ms\n");
-            // Fuer die Rotation zaehlt ein Hash, nicht Kopf/Ende: Base64 eines 28-Byte-OTP hat
-            // oft einen stabilen Anfang, sodass zwei verschiedene Codes gleich aussehen.
+            // For rotation checks a hash matters, not head/tail: Base64 of a 28-byte OTP often
+            // shares a stable prefix so two distinct codes look identical when truncated.
             report.append("   X-Apple-I-MD     1: ").append(shorten(md1))
                     .append("  sha8=").append(sha8(md1)).append('\n');
             report.append("   X-Apple-I-MD     2: ").append(shorten(md2))
                     .append("  sha8=").append(sha8(md2)).append('\n');
             report.append("   X-Apple-I-MD-M   1: ").append(shorten(machine1)).append('\n');
             report.append("   X-Apple-I-MD-M   2: ").append(shorten(machine2)).append('\n');
-            report.append("   MD-M gleich: ").append(sameMachine ? "ja" : "NEIN").append('\n');
+            report.append("   MD-M identical: ").append(sameMachine ? "yes" : "NO").append('\n');
             report.append("   RINFO=").append(first.get("X-Apple-I-MD-RINFO"))
                     .append("  LU=").append(shorten(first.get("X-Apple-I-MD-LU")))
                     .append("  deviceId=").append(shorten(first.get("X-Mme-Device-Id")))
@@ -111,13 +111,13 @@ public final class MacAdiAnisetteTest {
         } catch (final RuntimeException | java.io.IOException
                 | MacCoreAdiFetcher.FetchException e) {
             Log.e(TAG, "header runs failed", e);
-            report.append("3) zwei echte Header-Durchlaeufe: FAIL ")
+            report.append("3) two live header runs: FAIL ")
                     .append(e.getClass().getSimpleName()).append(": ").append(e.getMessage())
                     .append('\n');
         }
 
-        // --- Nachweis 1: eigener Prozess ---------------------------------------------------
-        report.append("1) Prozessisolation\n");
+        // --- Check 1: dedicated process -----------------------------------------------------
+        report.append("1) Process isolation\n");
         final int appPid = Process.myPid();
         final int servicePid = servicePid(context);
         report.append("   App-PID=").append(appPid).append("  :macadi-PID=").append(servicePid)
@@ -125,17 +125,17 @@ public final class MacAdiAnisetteTest {
         report.append("   ").append(servicePid > 0 && servicePid != appPid ? "OK" : "FAIL")
                 .append('\n');
 
-        // --- Nachweis 2: CoreADI und Zustand ----------------------------------------------
-        report.append("2) CoreADI und Provisioning-Zustand unter ")
+        // --- Check 2: CoreADI and state -----------------------------------------------------
+        report.append("2) CoreADI and provisioning state under ")
                 .append(MacAdiPaths.RELATIVE_DIR).append('\n');
         final File library = MacAdiPaths.coreAdiFile(context);
         boolean hashOk = false;
-        String hashDetail = "fehlt";
+        String hashDetail = "missing";
         if (library.isFile()) {
             try {
                 final String actual = MacCoreAdiFetcher.sha256(MacCoreAdiFetcher.readFile(library));
                 hashOk = actual.equals(MacCoreAdi.BUILD_SHA256);
-                hashDetail = shorten(actual) + (hashOk ? " (Pin ok)" : " (Pin FALSCH)");
+                hashDetail = shorten(actual) + (hashOk ? " (pin ok)" : " (pin MISMATCH)");
             } catch (final java.io.IOException e) {
                 hashDetail = e.getClass().getSimpleName();
             }
@@ -145,30 +145,30 @@ public final class MacAdiAnisetteTest {
         final String[] stored = storeDir.list();
         final int storeCount = stored == null ? 0 : stored.length;
 
-        report.append("   CoreADI: ").append(library.isFile() ? library.length() + " B" : "fehlt")
+        report.append("   CoreADI: ").append(library.isFile() ? library.length() + " B" : "missing")
                 .append("  SHA-256=").append(hashDetail).append('\n');
-        report.append("   identity.json: ").append(identity.isFile() ? identity.length() + " B" : "fehlt")
-                .append("   store/: ").append(storeCount).append(" Datei(en)\n");
+        report.append("   identity.json: ").append(identity.isFile() ? identity.length() + " B" : "missing")
+                .append("   store/: ").append(storeCount).append(" file(s)\n");
         report.append("   ").append(library.isFile() && hashOk && identity.isFile() && storeCount > 0
                 ? "OK" : "FAIL").append('\n');
 
-        // Nur schliessen, was dieser Test selbst geoeffnet hat.
+        // Only close what this test opened itself.
         if (anisette != null && !borrowedFromBridge) {
             anisette.close();
         }
 
-        // Nachweis 4: die Python-Bruecke muss dieselben Header sehen. `run_smoke_test` enthaelt
-        // `bridge_selftest`, und dessen Pruefung "registrierte Anisette-Quelle (live)" schlaegt
-        // fehl, wenn dort noch Platzhalter stehen.
-        report.append("4) Bridge (bridge_selftest gegen die registrierte Quelle)\n");
+        // Check 4: the Python bridge must see the same headers. `run_smoke_test` includes
+        // `bridge_selftest`, whose "registered Anisette source (live)" check fails if placeholders
+        // are still in use.
+        report.append("4) Bridge (bridge_selftest against registered source)\n");
         try {
             final String smoke = me.kavishdevar.librepods.findmy.FindMyPython
                     .runSmokeTest(context);
             boolean any = false;
             for (final String line : smoke.split("\n")) {
                 final String trimmed = line.trim();
-                if (trimmed.startsWith("OK   registrierte")
-                        || trimmed.startsWith("FAIL registrierte")
+                if (trimmed.startsWith("OK   registered")
+                        || trimmed.startsWith("FAIL registered")
                         || trimmed.startsWith("OK   BridgeAnisette")
                         || trimmed.startsWith("FAIL BridgeAnisette")) {
                     report.append("   ").append(trimmed).append('\n');
@@ -176,7 +176,7 @@ public final class MacAdiAnisetteTest {
                 }
             }
             if (!any) {
-                report.append("   FAIL: keine Bridge-Zeilen im Bericht\n");
+                report.append("   FAIL: no bridge lines in report\n");
             }
         } catch (final Throwable e) {
             Log.e(TAG, "bridge check failed", e);
@@ -184,15 +184,15 @@ public final class MacAdiAnisetteTest {
                     .append(e.getMessage()).append('\n');
         }
         //
-        // Zusaetzlich zeilenweise ins Log: der Bericht steht im Debug-Screen unterhalb des
-        // sichtbaren Bereichs, und bei einem Fehlschlag ist genau er die Diagnose.
+        // Also log line by line: the report sits below the visible area on the debug screen, and
+        // on failure it is the exact diagnostic needed.
         for (final String line : report.toString().split("\n")) {
             Log.i(TAG, line);
         }
         return report.toString();
     }
 
-    /** PID des Dienstes ueber die eigene Prozessliste - keine Fremd-App-Abfrage noetig. */
+    /** Service PID from our own process list—no cross-app query needed. */
     private static int servicePid(final Context context) {
         final ActivityManager manager =
                 (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
@@ -213,10 +213,10 @@ public final class MacAdiAnisetteTest {
     }
 
     /**
-     * Erste acht Hex-Zeichen von SHA-256 eines Werts.
+     * First eight hex characters of a value's SHA-256.
      *
-     * <p>Damit laesst sich ein <em>Wechsel</em> belegen, ohne den Wert zu zeigen - und genau das
-     * ist die Frage beim OTP: rotiert er ueber die Minute, oder steht die Uhr im Emulator?
+     * <p>Proves a <em>change</em> without revealing the value—which is the exact question for the
+     * OTP: does it rotate over the minute, or is the emulator clock stuck?
      */
     private static String sha8(final String value) {
         if (value == null) return "-";
@@ -233,7 +233,7 @@ public final class MacAdiAnisetteTest {
         }
     }
 
-    /** Laenge plus Anfang und Ende - genug fuer einen Screenshot, ohne den Wert zu zeigen. */
+    /** Length plus prefix and suffix—enough for a screenshot without exposing the value. */
     private static String shorten(final String value) {
         if (value == null) return "null";
         if (value.length() <= 10) return "len=" + value.length() + " " + value;

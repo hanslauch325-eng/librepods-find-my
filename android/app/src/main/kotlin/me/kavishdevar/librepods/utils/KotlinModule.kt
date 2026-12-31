@@ -14,7 +14,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 
 private const val TAG = "LibrePodsHook"
 
-/** `BluetoothGatt.AUTHENTICATION_NO_MITM` – der Stack setzt bei Writes standardmäßig 0. */
+/** `BluetoothGatt.AUTHENTICATION_NO_MITM` — the stack defaults to 0 for writes. */
 private const val AUTHENTICATION_NO_MITM = 1
 
 @SuppressLint("DiscouragedApi", "PrivateApi")
@@ -170,16 +170,16 @@ class KotlinModule: XposedModule() {
     }
 
     /**
-     * Erzwingt beim GATT-Schreiben an das Find-My-Case `AUTHENTICATION_NO_MITM`.
+     * Forces `AUTHENTICATION_NO_MITM` for GATT writes to the Find My case.
      *
-     * `BluetoothGatt` sendet Writes mit `authReq = 0`. Fluoride prüft dann die Link-Sicherheit
-     * nicht und schickt die ATT-PDU unverschlüsselt – ein FMNA-Accessory akzeptiert das nie,
-     * und der Stack fordert von sich aus keine Verschlüsselung an. Mit `authReq = 1` läuft der
-     * Write über `gatt_security_check_start()`: ohne bekannten LTK stößt das ein SMP-Pairing
-     * an (`btsmp` 0x01), mit bekanntem LTK `HCI_LE_Enable_Encryption` (0x2019).
+     * `BluetoothGatt` sends writes with `authReq = 0`. Fluoride then skips the link security
+     * check and transmits the ATT PDU unencrypted — an FMNA accessory never accepts that,
+     * and the stack does not request encryption on its own. With `authReq = 1`, the write
+     * goes through `gatt_security_check_start()`: without a known LTK this triggers SMP
+     * pairing (`btsmp` 0x01); with a known LTK it sends `HCI_LE_Enable_Encryption` (0x2019).
      *
-     * Die Verschlüsselung gilt danach für die gesamte ACL-Verbindung – der eigentliche
-     * Nutzdaten-Write geht also automatisch verschlüsselt über die Luft.
+     * Encryption then applies to the entire ACL connection, so the actual payload write
+     * is automatically sent encrypted over the air.
      */
     private fun installFindMyCaseGattAuthHook(param: PackageLoadedParam) {
         try {
@@ -257,18 +257,18 @@ object NativeBridge {
 }
 
 /**
- * Logkanal für den Bluetooth-Prozess.
+ * Logging channel for the Bluetooth process.
  *
- * Weder die Modul-eigene `log()`-Ausgabe noch `android.util.Log` tauchen auf diesem Gerät im
- * Framework-Log bzw. in logcat auf. Der Modul-Code läuft dort aber als uid 1002 (bluetooth)
- * und darf deshalb in `/data/misc/bluetooth` schreiben – dorthin gehen die Hook-Meldungen.
+ * Neither the module's own `log()` output nor `android.util.Log` shows up in the framework
+ * log or logcat on this device. However, the module code runs there as uid 1002 (bluetooth)
+ * and is therefore permitted to write to `/data/misc/bluetooth` — hook messages go there.
  */
 internal fun hookLog(message: String) {
     val line = "${java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date())} $message\n"
     try {
         java.io.File("/data/misc/bluetooth/librepods_hook.log").appendText(line)
     } catch (_: Throwable) {
-        // Kein Schreibrecht: dann bleibt nur logcat.
+        // No write permission: fall back to logcat only.
     }
     Log.i(TAG, message)
 }

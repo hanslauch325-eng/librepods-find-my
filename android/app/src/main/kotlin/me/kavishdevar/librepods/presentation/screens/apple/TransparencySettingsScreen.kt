@@ -180,15 +180,14 @@ fun TransparencySettingsScreen(
             }
 
             LaunchedEffect(state.transparencyData) {
-                // Nur **einmal** initialisieren.
+                // Initialize only **once**.
                 //
-                // `state.transparencyData` wird auch von unserem eigenen Senden gesetzt.
-                // Ein erneutes Übernehmen würde die Slider mit den gerade gesendeten Werten
-                // überschreiben – und zwar mit den beim Parsen neu berechneten
-                // (`netAmplification` = Mittelwert, `balance` = Differenz), die minimal
-                // anders sind. Das feuert den Sende-Effekt erneut, der wieder sendet … eine
-                // endlose Schleife aus ATT-Writes (ein Write pro Sekunde, siehe
-                // „settings changed“ im Log) und der Grund für die Abbrüche im 30-s-Takt.
+                // `state.transparencyData` is also updated by our own sends. Re-applying it
+                // would overwrite the sliders with the values just sent — specifically with
+                // the recalculated parsed values (`netAmplification` = mean, `balance` = diff),
+                // which differ slightly. That retriggers the send effect, which sends again...
+                // an endless loop of ATT writes (one write per second, see "settings changed"
+                // in the log) and the cause of disconnects every 30 s.
                 if (initialized.value) return@LaunchedEffect
 
                 val parsedSettings = parseTransparencySettingsResponse(data = state.transparencyData)
@@ -205,12 +204,11 @@ fun TransparencySettingsScreen(
                         eq.value = parsedSettings.leftEQ.copyOf()
                     }
                 } else {
-                    // Keine Geräteantwort (ATT-Kanal nicht verfügbar) – trotzdem bedienbar
-                    // bleiben: `initialized` blockiert sonst jedes Senden, und die Werte
-                    // würden nie gespeichert.
+                    // No device response (ATT channel unavailable) — remain usable anyway:
+                    // otherwise `initialized` blocks all sends and values would never be saved.
                     Log.d(
                         TAG,
-                        "Keine Transparency-Daten vorhanden – starte mit gespeicherten bzw. Standardwerten"
+                        "No transparency data available — starting with saved or default values"
                     )
                 }
                 initialized.value = true

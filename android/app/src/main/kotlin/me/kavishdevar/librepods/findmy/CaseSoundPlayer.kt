@@ -264,6 +264,10 @@ class CaseSoundPlayer(context: Context) {
         if (!adapter.isEnabled) return
         if (_state.value.isPlaying || _state.value.isBusy || warmReady || warmUpOnly) return
 
+        // Preempt background OwnerKeepAlive immediately when Find Nearby opens so the
+        // Owner GATT pre-warm finishes before the user taps Play Sound.
+        CaseGattCoordinator.preemptBackgroundNow("CaseSoundPlayer")
+
         val token = ++sessionToken
         warmUpOnly = true
         warmReady = false
@@ -351,12 +355,35 @@ class CaseSoundPlayer(context: Context) {
             warmUpOnly = false
             awaitingStopClose = false
             invalidStateRetried = false
+            fallbackAllowed = _state.value.mode == CaseSoundMode.AUTO
             warmIdleJob?.cancel()
             warmIdleJob = null
             warmKeepAliveJob?.cancel()
             warmKeepAliveJob = null
             autoRewarmCount = 0
             val token = sessionToken
+            _state.value = _state.value.copy(
+                phase = CaseSoundPhase.SENDING_START,
+                isBusy = true,
+                errorMessage = null,
+                userMessage = "Triggering Case speaker…"
+            )
+
+            // Fast 2s self-healing watchdog: if the pre-warmed GATT went silently stale or
+            // dropped the write, tear it down and immediately run a fresh reconnect + play.
+            timeoutJob?.cancel()
+            timeoutJob = scope.launch {
+                delay(2_000L)
+                if (token != sessionToken || _state.value.isPlaying) return@launch
+                appendLog("Pre-warmed Case GATT did not confirm start within 2s – reconnecting fresh…")
+                teardownConnection(resetState = false)
+                startSound(
+                    preferredDevice = preferredDevice,
+                    preferredMac = preferredMac,
+                    fmnaState = fmnaState
+                )
+            }
+
             if (wasStopping) {
                 appendLog("Instant Play Sound: reusing stopping Owner Case GATT after 120ms settle!")
                 handler.postDelayed({
@@ -374,6 +401,7 @@ class CaseSoundPlayer(context: Context) {
         // If a warmUp is already connecting/discovering/encrypting, promote it into an active
         // startSound so it triggers immediately once CCCD finishes (no teardown/reconnect delay!).
         if (warmUpOnly && (activeGatt != null || scanJob?.isActive == true) && !_state.value.isPlaying) {
+            CaseGattCoordinator.preemptBackgroundNow("CaseSoundPlayer")
             warmUpOnly = false
             warmIdleJob?.cancel()
             warmIdleJob = null
@@ -651,8 +679,16 @@ class CaseSoundPlayer(context: Context) {
                     return@launch
                 }
                 if (acquired == null) {
-                    _state.value = _state.value.copy(phase = CaseSoundPhase.ERROR, isBusy = false,
-                        isPlaying = false, errorMessage = "Case connection busy. Please retry.")
+                    val wasWarmUp = warmUpOnly
+                    warmUpOnly = false
+                    if (!wasWarmUp) {
+                        _state.value = _state.value.copy(
+                            phase = CaseSoundPhase.ERROR,
+                            isBusy = false,
+                            isPlaying = false,
+                            errorMessage = "Case connection busy. Please retry."
+                        )
+                    }
                     return@launch
                 }
                 activeGattLease = acquired
@@ -1070,7 +1106,8 @@ class CaseSoundPlayer(context: Context) {
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic,
         channel: CaseSoundChannel,
-        token: Int
+        token: Int,
+        isLoopRestart: Boolean = false
     ) {
         val cmd = when (channel) {
             CaseSoundChannel.OWNER_FD44 -> CMD_OWNER_START
@@ -1079,14 +1116,18 @@ class CaseSoundPlayer(context: Context) {
             CaseSoundChannel.NONE -> return
         }
         val hex = cmd.toSpacedHex()
-        _state.value = _state.value.copy(
-            phase = CaseSoundPhase.SENDING_START,
-            lastSentHex = hex,
-            connectionStatus = "Sending start command…",
-            userMessage = "Triggering Case speaker…"
-        )
+        if (!isLoopRestart) {
+            _state.value = _state.value.copy(
+                phase = CaseSoundPhase.SENDING_START,
+                lastSentHex = hex,
+                connectionStatus = "Sending start command…",
+                userMessage = "Triggering Case speaker…"
+            )
+        } else {
+            _state.value = _state.value.copy(lastSentHex = hex)
+        }
         val rc = writeCharValue(gatt, characteristic, cmd)
-        appendLog("TX Start (${channel.label}): $hex -> rc=$rc")
+        appendLog("TX Start${if (isLoopRestart) " (loop)" else ""} (${channel.label}): $hex -> rc=$rc")
         if (rc != BluetoothStatusCodes.SUCCESS) {
             handleAttemptFailure(token, "writeCharacteristic failed (rc=$rc)")
         }
@@ -1130,7 +1171,22 @@ class CaseSoundPlayer(context: Context) {
         // Sound Completed: 01 0d <domain>
         if (b0 == 0x01 && b1 == 0x0D && b2 == domain) {
             timeoutJob?.cancel()
-            if (domain == 0x02 && activeGatt != null && activeCharacteristic != null) {
+            val gatt = activeGatt
+            val char = activeCharacteristic
+            if (!awaitingStopClose && _state.value.isPlaying && gatt != null && char != null) {
+                // Continuous loop: keep playing until the user manually taps Stop (red X).
+                val channel = if (domain == 0x02) CaseSoundChannel.OWNER_FD44 else CaseSoundChannel.FMNA_NON_OWNER_FD44
+                appendLog("Case sound cycle finished – restarting continuously until manual stop")
+                handler.postDelayed({
+                    if (token == sessionToken && !awaitingStopClose && _state.value.isPlaying &&
+                        activeGatt === gatt && activeCharacteristic === char
+                    ) {
+                        sendStartCommand(gatt, char, channel, token, isLoopRestart = true)
+                    }
+                }, 150L)
+                return
+            }
+            if (domain == 0x02 && gatt != null && char != null) {
                 appendLog("Case sound finished – keeping Owner GATT warm for instant replay")
                 keepOwnerGattWarm(token, "Case sound finished.")
             } else {
@@ -1220,6 +1276,19 @@ class CaseSoundPlayer(context: Context) {
         // 0x0303 = Sound_Completed
         if (op == 0x0303) {
             timeoutJob?.cancel()
+            val gatt = activeGatt
+            val char = activeCharacteristic
+            if (!awaitingStopClose && _state.value.isPlaying && gatt != null && char != null) {
+                appendLog("DULT Case sound cycle finished – restarting continuously until manual stop")
+                handler.postDelayed({
+                    if (token == sessionToken && !awaitingStopClose && _state.value.isPlaying &&
+                        activeGatt === gatt && activeCharacteristic === char
+                    ) {
+                        sendStartCommand(gatt, char, CaseSoundChannel.DULT_STANDARD, token, isLoopRestart = true)
+                    }
+                }, 150L)
+                return
+            }
             teardownGattOnly()
             _state.value = _state.value.copy(
                 phase = CaseSoundPhase.COMPLETED,

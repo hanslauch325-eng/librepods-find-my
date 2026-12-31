@@ -69,7 +69,7 @@ class ProximityCardWindow(
     private var onUserDismiss: () -> Unit = {}
     private var airPodsConnected by mutableStateOf(false)
 
-    /** Anweisung nach dem Tippen auf „Connect“; `null` zeigt den Button. */
+    /** Instruction shown after tapping "Connect"; `null` displays the button. */
     private var instructionText by mutableStateOf<String?>(null)
 
     var usingAccessibilityService by mutableStateOf(false)

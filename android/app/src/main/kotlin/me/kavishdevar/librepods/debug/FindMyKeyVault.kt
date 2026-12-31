@@ -30,22 +30,22 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Die Beacon-Schlüssel, verschlüsselt auf dem Gerät.
+ * Beacon keys stored encrypted on the device.
  *
- * <p><b>Warum überhaupt ablegen.</b> Der Login gegen iCloud ist der teure und heikle Teil
- * (Anisette-Maschine, zweiter Faktor, Geräte-Passcode). Die daraus gewonnenen Schlüssel sind
- * dagegen reine Daten – und ohne sie müsste jeder Start den ganzen Weg erneut gehen.
+ * <p><b>Why store them at all.</b> Signing in to iCloud is the expensive and delicate part
+ * (Anisette machine, second factor, device passcode). The keys derived from it are just
+ * plain data — and without storing them, every launch would have to repeat the entire flow.
  *
- * <p><b>Wie.</b> AES-256/GCM mit einem Schlüssel, der den Prozess nie verlässt: er liegt im
- * Android-Keystore, erzeugt beim ersten Speichern, und ist weder exportierbar noch im Backup.
- * Die Datei enthält nur `Version ‖ IV ‖ Ciphertext+Tag`.
+ * <p><b>How.</b> AES-256/GCM with a key that never leaves the process: it lives in the
+ * Android Keystore, is generated on first save, and is neither exportable nor included in
+ * backups. The file contains only `Version ‖ IV ‖ Ciphertext+Tag`.
  *
- * <p><b>Wo.</b> `filesDir/findmy/secrets/` – bewusst außerhalb von `noBackupFilesDir`, damit die
- * Backup-Regeln die Stelle benennen können, die sie ausschließen (ein `noBackupFilesDir` wäre
- * zwar auch nicht gesichert, aber die Absicht wäre dann unsichtbar).
+ * <p><b>Where.</b> `filesDir/findmy/secrets/` — intentionally outside `noBackupFilesDir`,
+ * so the backup rules can explicitly name the path they exclude (a `noBackupFilesDir` would
+ * not be backed up either, but that intent would be invisible).
  *
- * <p><b>Was nicht hier liegt.</b> Kein Passwort, kein 2FA-Code, kein Geräte-Passcode und kein
- * `searchPartyToken`. Die Ablage enthält nur, was `FindMyKeyImport` parst.
+ * <p><b>What is not stored here.</b> No password, no 2FA code, no device passcode, and no
+ * `searchPartyToken`. The vault holds only what `FindMyKeyImport` parses.
  */
 class FindMyKeyVault(
     context: Context,
@@ -56,7 +56,7 @@ class FindMyKeyVault(
     private val appContext = context.applicationContext
     private val file = File(appContext.filesDir, relativePath)
 
-    /** Schreibt [payload] verschlüsselt. Ersetzt eine vorhandene Ablage. */
+    /** Writes [payload] encrypted, replacing any existing vault file. */
     fun save(payload: String) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
@@ -75,7 +75,7 @@ class FindMyKeyVault(
         }
     }
 
-    /** Liest die Ablage, oder `null`, wenn es keine gibt. */
+    /** Reads the vault, or returns `null` if none exists. */
     fun load(): String? {
         if (!file.isFile) return null
         return try {
@@ -90,14 +90,14 @@ class FindMyKeyVault(
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, iv))
             String(cipher.doFinal(encrypted), Charsets.UTF_8)
         } catch (e: Exception) {
-            // Ein Keystore-Schlüssel, der weg ist (Werksreset, neues Gerät), macht die Datei
-            // unlesbar - das ist ein erwarteter Zustand und kein Grund abzustürzen.
+            // A missing Keystore key (factory reset, new device) makes the file
+            // unreadable - this is an expected state and no reason to crash.
             Log.w(TAG, "could not read the vault", e)
             null
         }
     }
 
-    /** Löscht die Ablage und den zugehörigen Schlüssel. */
+    /** Deletes the vault file and its associated key. */
     fun clear() {
         file.delete()
         try {
@@ -108,7 +108,7 @@ class FindMyKeyVault(
         }
     }
 
-    /** Ob eine Ablage existiert (ohne sie zu entschlüsseln). */
+    /** Whether a vault file exists (without decrypting it). */
     fun exists(): Boolean = file.isFile
 
     private fun key(): SecretKey {
@@ -124,8 +124,8 @@ class FindMyKeyVault(
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
-                // Kein Nutzer-Auth-Zwang: die Schlüssel werden im Hintergrund gebraucht, und
-                // ein Dialog beim Start wäre für „Find My" unbrauchbar.
+                // Do not require user authentication: the keys are needed in the background, and
+                // a prompt on startup would make "Find My" unusable.
                 .setUserAuthenticationRequired(false)
                 .build()
         )
@@ -141,17 +141,17 @@ class FindMyKeyVault(
         private const val IV_BYTES = 12
         private const val VERSION = 1.toByte()
 
-        /** Muss mit dem Ausschluss in den Backup-Regeln übereinstimmen. */
+        /** Must match the exclusion in the backup rules. */
         const val RELATIVE_PATH = "findmy/secrets/beacons.enc"
 
-        /** Der Account-Snapshot: `dsid`, `searchPartyToken` und der Export-Zustand. */
+        /** Account snapshot: `dsid`, `searchPartyToken`, and export state. */
         const val ACCOUNT_PATH = "findmy/secrets/account.enc"
 
-        /** Ablage fuer den Account - eigener Schluessel, eigene Datei. */
+        /** Vault for the account - separate key, separate file. */
         fun forAccount(context: Context): FindMyKeyVault =
             FindMyKeyVault(context, ACCOUNT_PATH, "librepods-findmy-account")
 
-        /** Der zuletzt gefundene Standort, damit er einen Neustart ueberlebt. */
+        /** Most recently fetched location, persisted across restarts. */
         const val LOCATION_PATH = "findmy/secrets/location.enc"
 
         fun forLocation(context: Context): FindMyKeyVault =

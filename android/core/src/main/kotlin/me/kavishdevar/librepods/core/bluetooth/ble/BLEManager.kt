@@ -57,64 +57,63 @@ class BLEManager(
         private const val TAG = "BLEManager"
 
         /**
-         * Abklingzeit zwischen zwei Meldungen derselben ungekoppelten Adresse.
+         * Cooldown between two emissions for the same unpaired address.
          *
-         * 2 s: kurz genug, dass die Karte nach dem Schließen sofort wiederkommt, lang genug
-         * gegen Flackern bei 500-ms-Scan-Batches.
+         * 2 s: short enough that the card reappears immediately after closing, long enough
+         * to prevent flickering with 500 ms scan batches.
          */
         private const val UNPAIRED_EMIT_COOLDOWN_MS = 2_000L
 
         /**
-         * Nach dieser Zeit ohne neues Advertisement gilt der Fund als veraltet.
+         * After this duration without a new advertisement, the discovery is considered stale.
          *
-         * Schließt der Nutzer das Case, senden die AirPods nichts mehr. Ohne diese Grenze
-         * bliebe die Proximity-Karte dauerhaft stehen („eingefroren“).
+         * When the user closes the case, the AirPods stop advertising. Without this timeout,
+         * the proximity card would remain displayed indefinitely ("frozen").
          */
         private const val UNPAIRED_STALE_MS = 8_000L
 
         /**
-         * Mindest-RSSI, damit die Pairing-Karte ausgelöst wird.
+         * Minimum RSSI required to trigger the pairing card.
          *
-         * −30 dBm entspricht grob 5–10 cm Abstand – das Case praktisch am Handy. Ohne diese
-         * Schwelle lösten auch fremde AirPods in der Umgebung die Karte aus; die
-         * Advertisement wird schließlich von jedem Gerät in Reichweite empfangen.
+         * -30 dBm roughly corresponds to 5–10 cm distance — the case practically next to the phone.
+         * Without this threshold, nearby AirPods belonging to others would also trigger the card,
+         * since the advertisement is received by every device in range.
          *
-         * Anhaltspunkte (stark geräteabhängig): −20 ≈ 2 cm, −30 ≈ 10 cm, −40 ≈ 30 cm.
+         * Rough guidelines (strongly device-dependent): -20 ≈ 2 cm, -30 ≈ 10 cm, -40 ≈ 30 cm.
          */
         private const val UNPAIRED_MIN_RSSI = -30
 
-        /** Vom Controller gemeldeter „RSSI nicht verfügbar“-Wert. */
+        /** "RSSI unavailable" value reported by the controller. */
         private const val RSSI_UNAVAILABLE = 127
 
         /**
-         * Nach dieser Zeit ohne Advertisement gilt der Deckel als geschlossen.
+         * After this duration without an advertisement, the lid is considered closed.
          *
-         * Beim Zuklappen senden die AirPods in aller Regel kein Abschluss-Paket mehr, sie
-         * schlafen sofort ein. Ohne diesen Reset blieb `caseLidOpen` dauerhaft auf `true`
-         * stehen; weil Service und UI nur auf den Wechsel `false -> true` reagieren, fehlte
-         * beim nächsten Öffnen der Zustandswechsel und die Karte erschien nicht.
+         * When closing the lid, AirPods generally do not send a final packet; they go to sleep
+         * immediately. Without this reset, `caseLidOpen` stayed `true` indefinitely; because the
+         * service and UI only react to the `false -> true` transition, the state change was missed
+         * on the next open and the card did not appear.
          *
-         * 3 s: die Advertisements laufen bei offenem Deckel mit ~1–2 Hz (auch während einer
-         * bestehenden Classic-Verbindung), es entsteht also keine Lücke, solange der Deckel
-         * offen ist. Kurz genug, dass ein schnelles Zu/auf nicht in das alte Zeitfenster
-         * des vorherigen Öffnens fällt.
+         * 2.5 s: advertisements arrive at ~1–2 Hz while the lid is open (even during an active
+         * Classic connection), so there is no gap while the lid remains open. Short enough that a
+         * quick close/open does not fall into the previous opening's window.
          */
         private const val CASE_LID_STALE_MS = 2_500L
 
-        /** Mindestabstand zwischen zwei Neustarts des Scans durch den Watchdog. */
+        /** Minimum interval between two scan restarts triggered by the watchdog. */
         private const val SCAN_RESTART_MIN_INTERVAL_MS = 10_000L
 
-        /** Verzoegerung vor dem Herunterschalten (verhindert Flackern bei kurzem Screen-Off/On). */
+        /** Delay before downgrading (prevents flickering on brief screen-off/on toggles). */
         private const val ADAPTIVE_DOWNGRADE_DELAY_MS = 3_500L
 
-        /** Android-Limit sind 5 Scan-Starts pro 30 s – wir halten sicher Abstand (max. 4 / 28 s). */
+        /** Android limits scan starts to 5 per 30 s — stay safely below it (max 4 / 28 s). */
         private const val RATE_LIMIT_WINDOW_MS = 28_000L
         private const val RATE_LIMIT_MAX_STARTS = 4
 
-        /** Hardware-Batch-Fenster im Screen-Off-Standby (ohne aktiven CPU-Flush!). */
+        /** Hardware batching window during screen-off standby (without active CPU flush). */
         private const val SCREEN_OFF_BATCH_DELAY_MS = 5_000L
 
-        /** Kurze TTL-Caches gegen unnoetige Binder-IPCs und AES-Pruefungen in vollen Raeumen. */
+        /** Short TTL caches to avoid unnecessary Binder IPCs and AES checks in crowded spaces. */
         private const val BONDED_CACHE_TTL_MS = 10_000L
         private const val RPA_MISS_CACHE_TTL_MS = 6_000L
 
@@ -141,15 +140,15 @@ class BLEManager(
     }
 
     /**
-     * Ein AirPods-Advertisement, das zu **keinem** bekannten Gerät gehört.
+     * An AirPods advertisement that does not belong to any known device.
      *
-     * Grundlage für die Proximity-Karte beim ersten Pairing: hier gibt es noch keinen
-     * `AppleDevice`, weil die Classic-Kopplung fehlt.
+     * Foundation for the proximity card during initial pairing: there is no `AppleDevice`
+     * yet because Classic pairing has not happened.
      *
-     * @param modelId zwei Bytes aus der Proximity-Nutzlast (`mfr[3] << 8 | mfr[4]`).
-     *   Liegt **vor** dem verschlüsselten 16-Byte-Block und ist ohne `ENC_KEY` lesbar.
-     *   Gemessen: `0x2720` bei AirPods Pro 3.
-     * @param pairedFlag `mfr[2]`. `1` = gehört bereits einem Gerät, `0`/andere = ungekoppelt.
+     * @param modelId two bytes from the proximity payload (`mfr[3] << 8 | mfr[4]`).
+     *   Located **before** the encrypted 16-byte block and readable without `ENC_KEY`.
+     *   Measured: `0x2720` on AirPods Pro 3.
+     * @param pairedFlag `mfr[2]`. `1` = already belongs to a device, `0`/other = unpaired.
      */
     data class UnpairedAirPods(
         val address: String,
@@ -161,7 +160,7 @@ class BLEManager(
 
     private val _unpairedAirPods = MutableStateFlow<UnpairedAirPods?>(null)
 
-    /** Zuletzt gesehene **ungekoppelte** AirPods, oder `null` wenn keine in Reichweite. */
+    /** Most recently seen **unpaired** AirPods, or `null` if none are in range. */
     val unpairedAirPods: StateFlow<UnpairedAirPods?> = _unpairedAirPods.asStateFlow()
 
     private val bluetoothAdapter: BluetoothAdapter? by lazy {
@@ -170,13 +169,13 @@ class BLEManager(
 
     private val rpasByPublicMac = mutableMapOf<MacAddress, MutableSet<MacAddress>>()
 
-    /** Wann zuletzt eine ungekoppelte AirPods je Adresse gemeldet wurde (Abklingzeit). */
+    /** Timestamp when unpaired AirPods were last reported per address (cooldown). */
     private val unpairedLastEmit = mutableMapOf<MacAddress, Long>()
 
-    /** Signatur (Flag/Modell/Status) je Adresse, um {Ä}nderungen zu erkennen. */
+    /** Signature (flag/model/status) per address to detect changes. */
     private val lastUnpairedSignature = mutableMapOf<MacAddress, Int>()
 
-    /** Nur Modus (Flag + Modell) je Adresse – hebt die Abklingzeit auf. */
+    /** Mode only (flag + model) per address — bypasses the cooldown. */
     private val lastUnpairedMode = mutableMapOf<MacAddress, Int>()
     private val caseAddressByPublicMac = mutableMapOf<MacAddress, MutableSet<MacAddress>>()
 
@@ -186,31 +185,31 @@ class BLEManager(
     private var flushJob: Job? = null
     private var adaptiveTransitionJob: Job? = null
 
-    /** Adaptiver Energiespar-Zustand (Standardverhalten: 0 ms Verlust bei Screen-ON). */
+    /** Adaptive power-saving state (default behavior: 0 ms latency with screen on). */
     @Volatile
     private var screenInteractive = true
     @Volatile
     private var l2capConnected = false
 
 
-    /** Tatsaechlich aktuell aktiver Hardware-Scan-Zustand. */
+    /** Currently active hardware scan state. */
     @Volatile
     private var activeScanMode: Int = Int.MIN_VALUE
     @Volatile
     private var activeReportDelay: Long = Long.MIN_VALUE
 
-    /** Zeitstempel der letzten Scan-Starts fuer sicheren Abstand zu Androids 5/30s-Limit. */
+    /** Timestamps of recent scan starts to stay safely within Android's 5/30s limit. */
     private val recentStartTimestamps = ArrayDeque<Long>()
 
-    /** Läuft der Scan gerade? Der Watchdog startet ihn sonst neu. */
+    /** Whether the scan is currently running; the watchdog restarts it otherwise. */
     @Volatile
     private var scanRunning = false
 
-    /** `true` zwischen [stop] und dem nächsten [start]. */
+    /** `true` between [stop] and the next [start]. */
     @Volatile
     private var stopped = false
 
-    /** Zeitpunkt des letzten Startversuchs, für die Drosselung des Watchdogs. */
+    /** Timestamp of the last start attempt, used to throttle the watchdog. */
     private var lastScanStartAt = 0L
 
     private val lastSeenMap = java.util.concurrent.ConcurrentHashMap<MacAddress, Long>()
@@ -225,10 +224,10 @@ class BLEManager(
     }
 
     /**
-     * Setzt [unpairedAirPods] auf `null`, wenn eine Weile kein Advertisement mehr kam.
+     * Resets [unpairedAirPods] to `null` once no advertisement has arrived for a while.
      *
-     * Damit verschwindet die Proximity-Karte, sobald das Case geschlossen wird – vorher
-     * blieb sie unbegrenzt stehen, weil das Ausbleiben von Paketen kein Ereignis war.
+     * This dismisses the proximity card as soon as the case is closed — previously it stayed
+     * visible indefinitely because the absence of packets was not an event.
      */
     private fun startUnpairedStalenessChecker() {
         scope.launch {
@@ -236,7 +235,7 @@ class BLEManager(
                 delay(1.seconds)
                 val current = _unpairedAirPods.value ?: continue
                 if (SystemClock.elapsedRealtime() - current.seenAt > UNPAIRED_STALE_MS) {
-                    Log.i(TAG, "ungekoppelte AirPods nicht mehr in Reichweite – Zustand zurücksetzen")
+                    Log.i(TAG, "unpaired AirPods no longer in range — resetting state")
                     _unpairedAirPods.value = null
                 }
             }
@@ -244,12 +243,12 @@ class BLEManager(
     }
 
     /**
-     * Setzt [AppleState.caseLidOpen] zurück, sobald keine Advertisements mehr ankommen.
+     * Resets [AppleState.caseLidOpen] once advertisements stop arriving.
      *
-     * Das ist die Gegenrichtung zum Öffnen: der Deckel-Zustand wird ausschließlich aus den
-     * Advertisements abgeleitet, und das Ausbleiben von Paketen war bisher kein Ereignis.
-     * Dadurch blieb der zuletzt gesehene Zustand (meist „offen“, weil das Zuklappen kein
-     * Paket mehr erzeugt) stehen und der nächste Deckelwechsel wurde nicht erkannt.
+     * This is the counterpart to opening: the lid state is derived solely from advertisements,
+     * and the absence of packets was not previously handled as an event. As a result, the last
+     * observed state (usually "open", since closing generates no packet) remained stuck and the
+     * next lid transition was not detected.
      */
     private fun startCaseLidStalenessChecker() {
         scope.launch {
@@ -271,7 +270,7 @@ class BLEManager(
 
                     Log.i(
                         TAG,
-                        "keine Advertisements mehr – Deckel gilt als geschlossen " +
+                        "no more advertisements — treating lid as closed " +
                             "(${appleDevice.macAddress.toRedactedString()})"
                     )
                     appleDevice.updateState { state ->
@@ -285,7 +284,7 @@ class BLEManager(
     }
 
     /**
-     * Startet den Scan neu, wenn er eigentlich laufen sollte (nicht pausiert/gestoppt).
+     * Restarts the scan if it should be running (not paused/stopped).
      */
     private fun startScanWatchdog() {
         scope.launch {
@@ -299,7 +298,7 @@ class BLEManager(
                     continue
                 }
 
-                Log.i(TAG, "BLE-Scan läuft nicht – Neustart")
+                Log.i(TAG, "BLE scan not running — restarting")
                 reconcileScanState(immediate = true)
             }
         }
@@ -369,7 +368,7 @@ class BLEManager(
 
     private fun shouldBeScanning(): Boolean {
         if (stopped) return false
-        // Display AUS + L2CAP aktiv: alle Live-Daten laufen ueber L2CAP, Popup ist aus -> 0 % BLE-Strom
+        // Screen off + L2CAP active: all live data flows over L2CAP, popup is off -> 0% BLE power
         if (!screenInteractive && l2capConnected) return false
         return true
     }
@@ -403,14 +402,14 @@ class BLEManager(
     fun setScreenInteractive(interactive: Boolean) {
         if (screenInteractive == interactive) return
         screenInteractive = interactive
-        // Hochschalten bei Screen-ON sofort (0 ms), Herunterschalten bei Screen-OFF sanft entprellen
+        // Upgrade immediately on screen-on (0 ms); debounce downgrade on screen-off
         reconcileScanState(immediate = interactive)
     }
 
     fun setL2capConnected(connected: Boolean) {
         if (l2capConnected == connected) return
         l2capConnected = connected
-        // Bei Trennung (wenn Display an) sofort hochschalten; beim Verbinden sanft herunterfahren
+        // Upgrade immediately on disconnect (if screen is on); smoothly downgrade on connect
         reconcileScanState(immediate = !connected && screenInteractive)
     }
 
@@ -605,7 +604,7 @@ class BLEManager(
 
     fun updateReportDelay(reportDelay: Long) {
         this.reportDelay = reportDelay
-        // Adaptive mode nutzt event-getriebene 0 ms bei Screen-ON und 5000 ms Hardware-Batch bei Screen-OFF.
+        // Adaptive mode uses event-driven 0 ms on screen-on and 5000 ms hardware batching on screen-off.
         if (!stopped) reconcileScanState(immediate = false)
     }
 
@@ -632,8 +631,8 @@ class BLEManager(
             handleResolvedAppleBudsAdvertisement(deviceMac, manufacturerData, observed)
             if (isBonded(deviceMac)) (getDevices()[deviceMac] as? AppleDevice)?.reportBudSignal(observed)
 
-            // Bekannt heisst nicht gekoppelt: nach einem Unpair haelt LibrePods die AirPods
-            // im Cache (IRK/ENC_KEY), waehrend Android sie vergessen hat.
+            // Known does not mean bonded: after an unpair, LibrePods keeps the AirPods
+            // in cache (IRK/ENC_KEY) while Android has forgotten them.
             if (!isBonded(deviceMac)) {
                 reportUnpairedAirPods(deviceMac, manufacturerData, result.rssi)
             }
@@ -650,14 +649,14 @@ class BLEManager(
             )
         }
 
-        // Kein bekanntes Gerät.
+        // Not a known device.
         //
-        // Bewusst **ohne** Auswertung von `mfr[2]`: ein in Android entkoppeltes Gerät hält
-        // sich selbst oft noch für gekoppelt und sendet dort weiterhin `0x01`. Nur auf das
-        // Flag zu filtern hiätte solche AirPods nie erkannt.
+        // Deliberately does **not** filter on `mfr[2]`: a device unpaired in Android often
+        // still considers itself paired and continues advertising `0x01` there. Filtering
+        // strictly by that flag would never detect such AirPods.
         //
-        // Statt einer dauerhaften Blocklist gibt es eine Abklingzeit, damit die Karte nach
-        // dem Schließen erneut erscheinen kann.
+        // Instead of a permanent blocklist, a cooldown is used so the card can reappear
+        // after being dismissed.
         if (reportUnpairedAirPods(macAddress, manufacturerData, result.rssi)) {
             return
         }
@@ -665,7 +664,7 @@ class BLEManager(
 
     }
 
-    /** Ist das Gerät in Android aktuell gekoppelt (10s-TTL-Cache gegen Binder-IPC-Spam)? */
+    /** Whether the device is currently bonded in Android (10s TTL cache to avoid Binder IPC spam). */
     private fun isBonded(mac: MacAddress): Boolean {
         val now = SystemClock.elapsedRealtime()
         bondedCache[mac]?.let { (cached, ts) ->
@@ -683,57 +682,57 @@ class BLEManager(
     }
 
     /**
-     * Meldet ein Proximity-Advertisement, das zu keinem gekoppelten Gerät gehört.
+     * Reports a proximity advertisement that does not belong to any bonded device.
      *
-     * Nur der unverschlüsselte Kopf der Nutzlast wird ausgewertet; der 16-Byte-AES-Block
-     * am Ende bleibt unangetastet, weil dafür der `ENC_KEY` aus den AACP-Magic-Keys nötig
-     * wäre und der bei einem ungekoppelten Gerät nicht vorliegt.
+     * Only the unencrypted header of the payload is inspected; the trailing 16-byte AES block
+     * is left untouched because decrypting it requires `ENC_KEY` from the AACP magic keys,
+     * which is unavailable for an unpaired device.
      *
-     * Statt einer dauerhaften Blocklist gibt es eine **Abklingzeit** pro Adresse, damit die
-     * Karte nach dem Schließen erneut erscheinen kann.
+     * Instead of a permanent blocklist, a per-address **cooldown** is used so the card can
+     * reappear after being dismissed.
      *
-     * @return `true`, wenn das Advertisement als ungekoppelte AirPods gemeldet wurde.
+     * @return `true` if the advertisement was handled as unpaired AirPods.
      */
     private fun reportUnpairedAirPods(mac: MacAddress, data: ByteArray, rssi: Int): Boolean {
         if (data.size < 5) return false
         if ((data[0].toInt() and 0xFF) != 0x07) return false
 
         val pairedFlag = data[2].toInt() and 0xFF
-        // Nur das reine Ladecase-Advertisement ausschließen – das wertet bereits
-        // [handleAppleCaseAdvertisement] aus.
+        // Exclude standalone charging-case advertisements — already handled by
+        // [handleAppleCaseAdvertisement].
         if (pairedFlag == 0x06) return false
 
-        // Reichweite prüfen, **bevor** die Abklingzeit greift: so löst die Karte erst aus,
-        // wenn das Gerät wirklich nah ist, und schwache Sichtungen verbrauchen die Sperre
+        // Check proximity **before** applying the cooldown: this ensures the card only triggers
+        // when the device is genuinely close and weak sightings do not consume the cooldown.
 
         if (rssi == RSSI_UNAVAILABLE) return true
         if (rssi < UNPAIRED_MIN_RSSI) return true
 
-        // Bereits gekoppelte Geräte nie als Pairing-Kandidat melden – auch wenn die
-        // Advertisement über eine RPA kommt und die IRK-Auflösung fehlschlägt.
+        // Never report already-bonded devices as pairing candidates — even if the
+        // advertisement arrives via an RPA and IRK resolution fails.
         if (isBonded(mac)) return true
-        // Modell-ID 0 ist kein echtes Gerät.
+        // Model ID 0 is not a real device.
         val modelId = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
         if (modelId == 0) return false
 
-        // Messhilfe: {Ä}nderung von Adresse, Flag, Modell oder Status protokollieren,
-        // damit sichtbar wird, was der Doppeltipp am Advertisement ver{ä}ndert.
+        // Diagnostic aid: log changes to address, flag, model, or status so we can see
+        // what a double-tap changes in the advertisement.
         val status = if (data.size > 5) data[5].toInt() and 0xFF else -1
         val signature = (pairedFlag shl 16) or (modelId shl 8) or (status and 0xFF)
         if (lastUnpairedSignature.put(mac, signature) != signature) {
             Log.i(
                 TAG,
-                "Proximity-Ad geaendert: adr=${mac.value} flag=0x${pairedFlag.toString(16)} " +
+                "Proximity ad changed: addr=${mac.value} flag=0x${pairedFlag.toString(16)} " +
                     "model=0x${modelId.toString(16)} status=0x${status.toString(16)}"
             )
         }
 
         val now = SystemClock.elapsedRealtime()
 
-        // Wechsel des Pairing-Modus muss die Abklingzeit umgehen.
-        // Gemessen: `flag` springt fuer ~15 ms von 0x1 auf 0x7 und zurueck. Liegt das
-        // innerhalb der Abklingzeit, wird der einzige verwertbare Moment verworfen.
-        // Nur Modus und Modell zaehlen – das Statusbyte toggelt dauernd (Deckel-Bit).
+        // Pairing-mode transitions must bypass the cooldown.
+        // Observed: `flag` jumps from 0x1 to 0x7 and back for ~15 ms. If that falls
+        // within the cooldown window, the only usable moment is dropped.
+        // Only mode and model count — the status byte toggles continuously (lid bit).
         val modeSignature = (pairedFlag shl 8) or modelId
         val modeChanged = lastUnpairedMode.put(mac, modeSignature) != modeSignature
 
@@ -750,7 +749,7 @@ class BLEManager(
         )
         Log.i(
             TAG,
-            "ungekoppelte AirPods: modelId=0x${modelId.toString(16)} " +
+            "unpaired AirPods: modelId=0x${modelId.toString(16)} " +
                 "pairedFlag=0x${pairedFlag.toString(16)} rssi=$rssi"
         )
         _unpairedAirPods.value = discovery
@@ -853,11 +852,11 @@ class BLEManager(
             }
         }
 
-        // Der Deckel-Bit im Advertisement ist die primäre Quelle. Zusätzlich musste früher
-        // ein Bauteil „lädt“ melden (caseCanBeOpen) – ist der Case leer oder sind die Buds
-        // voll, bleibt das Flag aus und die Karte erschien nicht, obwohl der Deckel offen
-        // war. Es genügt, dass mindestens ein Bud nicht im Ohr ist: dann ist der Deckel
-        // wirklich offen und die Advertisements kommen aus dem Case.
+        // The lid bit in the advertisement is the primary source. Previously a component
+        // also had to report "charging" (caseCanBeOpen) — if the case was empty or the buds
+        // were full, the flag stayed false and the card never appeared even with the lid open.
+        // Checking that at least one bud is not in ear is sufficient: then the lid is truly
+        // open and the advertisements are coming from the case.
         val lidBitOpen = ((lid shr 3) and 0x01) == 0
         val lidOpen = lidBitOpen && (thisInCase || !isLeftInEar || !isRightInEar)
 
@@ -887,9 +886,9 @@ class BLEManager(
                     )
                 )
 
-            // Atomares State-Update: battery, componentState und caseLidOpen in EINEM Emission-Schritt,
-            // damit der Bottom-Popup-Trigger niemals caseLidOpen=true mit veraltetem IN_EAR oder leerem
-            // Akku sieht!
+            // Atomic state update: battery, componentState, and caseLidOpen in ONE emission step,
+            // so the bottom popup trigger never sees caseLidOpen=true with stale IN_EAR or empty
+            // battery!
             device.updateState { cur ->
                 cur.copy(
                     battery = (cur.battery.filterNot { it.component in updates } + updates.values).toSet(),

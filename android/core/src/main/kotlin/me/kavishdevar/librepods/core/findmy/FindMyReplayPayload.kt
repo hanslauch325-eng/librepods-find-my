@@ -52,28 +52,28 @@ object FindMyReplayPayload {
      * phase 4b starts one byte before the marker.
      */
     fun parse(raw: ByteArray): ReplayPayload {
-        require(raw.isNotEmpty()) { "Replay-Payload ist leer" }
+        require(raw.isNotEmpty()) { "Replay payload is empty" }
 
         val marker = indexOf(raw, byteArrayOf(0x02, 0x01, 0x04))
-        require(marker > 0) { "Phase-4b-Marker 02 01 04 nicht gefunden" }
+        require(marker > 0) { "Phase 4b marker 02 01 04 not found" }
         val phase4bStart = marker - 1
-        require(phase4bStart >= 4) { "Phase-4a-Block ist zu kurz" }
+        require(phase4bStart >= 4) { "Phase 4a block is too short" }
 
         val phase4a = raw.copyOfRange(0, phase4bStart)
         val rawPhase4b = raw.copyOfRange(phase4bStart, raw.size)
         require(phase4a[0] == 0.toByte() && phase4a[1] == 0.toByte()) {
-            "Ungültiges Phase-4a-Framing"
+            "Invalid phase 4a framing"
         }
-        require(phase4a[2] == 0x01.toByte()) { "Ungültiger Phase-4a-Header" }
+        require(phase4a[2] == 0x01.toByte()) { "Invalid phase 4a header" }
         require(rawPhase4b[0] == 0.toByte()) {
-            "Ungültiges Phase-4b-Framing"
+            "Invalid phase 4b framing"
         }
         require(
             rawPhase4b.size >= 4 &&
                 rawPhase4b[1] == 0x02.toByte() &&
                 rawPhase4b[2] == 0x01.toByte() &&
                 rawPhase4b[3] == 0x04.toByte()
-        ) { "Ungültiger Phase-4b-Header" }
+        ) { "Invalid phase 4b header" }
 
         val hasTail = rawPhase4b.size > COMMIT_TAIL.size && rawPhase4b.endsWith(COMMIT_TAIL)
         val phase4b = if (hasTail) {
@@ -83,12 +83,12 @@ object FindMyReplayPayload {
         }
 
         require(phase4a.size == CAPTURE_PHASE4A_FRAMED_BYTES) {
-            "Unerwartete Phase-4a-Größe: ${phase4a.size} B " +
-                "(erwartet ${CAPTURE_PHASE4A_FRAMED_BYTES} B aus den Referenz-Captures)"
+            "Unexpected phase 4a size: ${phase4a.size} B " +
+                "(expected ${CAPTURE_PHASE4A_FRAMED_BYTES} B from the reference captures)"
         }
         require(phase4b.size == CAPTURE_PHASE4B_FRAMED_BYTES) {
-            "Unerwartete Phase-4b-Größe: ${phase4b.size} B " +
-                "(erwartet ${CAPTURE_PHASE4B_FRAMED_BYTES} B aus den Referenz-Captures)"
+            "Unexpected phase 4b size: ${phase4b.size} B " +
+                "(expected ${CAPTURE_PHASE4B_FRAMED_BYTES} B from the reference captures)"
         }
 
         val profile = when (phase4a[3].toInt() and 0xFF) {
@@ -97,7 +97,7 @@ object FindMyReplayPayload {
             else -> ReplayCaptureProfile.UNKNOWN
         }
         require(profile != ReplayCaptureProfile.UNKNOWN) {
-            "Unbekanntes Phase-4a-Profil; nur iPhone- und iPad-Captures werden unterstützt"
+            "Unknown phase 4a profile; only iPhone and iPad captures are supported"
         }
         return ReplayPayload(
             phase4aFramed = phase4a,
@@ -109,8 +109,8 @@ object FindMyReplayPayload {
 
     /** Splits one captured logical block into original-size ATT values. */
     fun fragment(block: ByteArray, attValueBytes: Int = ORIGINAL_ATT_VALUE_BYTES): List<ByteArray> {
-        require(attValueBytes > 0) { "ATT-Wertgröße muss positiv sein" }
-        require(block.isNotEmpty()) { "Block ist leer" }
+        require(attValueBytes > 0) { "ATT value size must be positive" }
+        require(block.isNotEmpty()) { "Block is empty" }
         return buildList {
             var offset = 0
             while (offset < block.size) {

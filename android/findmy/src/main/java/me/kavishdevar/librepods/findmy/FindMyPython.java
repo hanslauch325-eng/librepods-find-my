@@ -25,43 +25,42 @@ import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
 /**
- * Bruecke zum eingebetteten CPython.
+ * Bridge to the embedded CPython runtime.
  *
- * Java statt Kotlin, weil das Modul bewusst schlank bleibt: der Chaquopy-Stack bringt
- * genug mit, eine zusaetzliche Kotlin-Toolchain waere nur ein weiterer Pfad, der brechen
- * kann.
+ * Java instead of Kotlin so this module stays lean: the Chaquopy stack already brings plenty
+ * along, and an additional Kotlin toolchain would just be another path that can break.
  *
- * <p>{@link #runSmokeTest(Context)} blockiert (Chaquopy entpackt beim ersten Start die
- * Python-Assets), deshalb ausschliesslich aus einem Hintergrund-Thread aufrufen.
+ * <p>{@link #runSmokeTest(Context)} blocks (Chaquopy extracts the Python assets on first start),
+ * so call it only from a background thread.
  */
 public final class FindMyPython {
 
     private static final String BRIDGE_MODULE = "librepods_findmy_bridge";
 
     /**
-     * Die Anisette-Quelle, zentral und einmalig.
+     * The single central Anisette header source.
      *
-     * <p>Sie wird beim ersten Start registriert, nicht erst wenn jemand eine Anmeldung
-     * beginnt - so ist der Platzhalter mit den Dummy-Headern nirgends mehr im Weg.
+     * <p>Registered on first start rather than waiting for a sign-in attempt, so the dummy-header
+     * placeholder is never left in place.
      */
     private static volatile AnisetteHeaders anisette;
 
     private FindMyPython() {
     }
 
-    /** Startet CPython, falls noch nicht geschehen. Idempotent und threadsicher. */
+    /** Starts CPython if not already started. Idempotent and thread-safe. */
     public static synchronized void ensureStarted(Context context) {
         if (!Python.isStarted()) {
             Python.start(new AndroidPlatform(context.getApplicationContext()));
         }
         if (anisette == null) {
-            // Erst hier, nicht in einem Konstruktor: die Klasse zieht den Emulator-Pfad mit.
+            // Only initialized here, not in a constructor: this class pulls in the emulator path.
             anisette = new me.kavishdevar.librepods.findmy.macadi.MacAdiAnisetteHeaders(context);
             registerAnisette(context, anisette);
         }
     }
 
-    /** Die aktive Anisette-Quelle (null, solange {@link #ensureStarted} nicht lief). */
+    /** The active Anisette source ({@code null} until {@link #ensureStarted} has run). */
     public static AnisetteHeaders anisette() {
         return anisette;
     }
@@ -76,11 +75,10 @@ public final class FindMyPython {
     }
 
     /**
-     * Fuehrt {@code run_smoke_test()} aus und liefert den mehrzeiligen Statusbericht.
+     * Runs {@code run_smoke_test()} and returns the multi-line status report.
      *
-     * <p>Blockierend. Die Python-Seite faengt jeden Einzelfehler ab, hier kommt also
-     * normalerweise immer ein Bericht zurueck - eine Ausnahme bedeutet, dass schon der
-     * Modulimport oder der CPython-Start gescheitert ist.
+     * <p>Blocking. The Python side catches every individual failure, so a report is normally
+     * always returned—an exception here means module import or CPython startup itself failed.
      */
     public static String runSmokeTest(Context context) {
         ensureStarted(context);
@@ -89,11 +87,11 @@ public final class FindMyPython {
     }
 
     /**
-     * Ruft eine JSON-Einstiegsfunktion der Bridge auf und liefert deren JSON-Antwort.
+     * Calls a JSON entry-point function on the bridge and returns its JSON response.
      *
-     * <p>Blockierend - immer aus einem Hintergrund-Thread aufrufen. Die Python-Seite faengt
-     * jeden Fehler und antwortet mit {@code {"ok": false, "code": ...}}; eine Ausnahme
-     * hier bedeutet, dass schon der Modulimport oder CPython selbst gescheitert ist.
+     * <p>Blocking—always call from a background thread. The Python side catches every error and
+     * replies with {@code {"ok": false, "code": ...}}; an exception here means module import or
+     * CPython itself failed.
      */
     public static String callJson(Context context, String function, Object... args) {
         ensureStarted(context);
@@ -102,17 +100,11 @@ public final class FindMyPython {
     }
 
     /**
-     * Registriert die Anisette-Quelle. {@code null} entfernt sie wieder.
+     * Sets the app storage directory for device identity.
      *
-     * <p>Python ruft {@link AnisetteHeaders#headersJson(boolean, String)} synchron auf; die
-     * Registrierung ist die Naht, an die spaeter {@code :macadi} haengt.
-     */
-    /**
-     * Setzt das App-Storage-Verzeichnis fuer die Geraeteidentitaet.
-     *
-     * <p>Auf dem Desktop leitet `exporter.device` seine Pfade aus dem Benutzerprofil ab; auf
-     * Android gibt es kein sinnvolles Zuhause, deshalb wird jeder Pfad hierher geleitet.
-     * Blockierend, im Hintergrund-Thread aufrufen.
+     * <p>On desktop, {@code exporter.device} derives its paths from the user profile; on Android
+     * there is no sensible home directory, so every path is directed here. Blocking—call from a
+     * background thread.
      */
     public static void setStorageDir(Context context, String path) {
         ensureStarted(context);
@@ -120,11 +112,17 @@ public final class FindMyPython {
         module.callAttr("set_storage_dir", path);
     }
 
+    /**
+     * Registers the Anisette header source. Passing {@code null} unregisters it.
+     *
+     * <p>Python calls {@link AnisetteHeaders#headersJson(boolean, String)} synchronously; this
+     * registration is the integration seam wired to {@code :macadi}.
+     */
     public static void setAnisetteHeaderSource(Context context, AnisetteHeaders source) {
         ensureStarted(context);
         PyObject module = Python.getInstance().getModule(BRIDGE_MODULE);
         if (source == null) {
-            // fromJava(null) ergibt Python-None.
+            // fromJava(null) produces Python None.
             module.callAttr("set_header_source", PyObject.fromJava(null));
         } else {
             module.callAttr("set_header_source", PyObject.fromJava(source));

@@ -135,6 +135,7 @@ class NoiseControlWidgetConfigurationActivity: ComponentActivity() {
                                 widgetConfigRepository.setWidgetConfig(config)
                             },
                             onDoneClicked = {
+                                service?.updateWidgets()
                                 val resultValue = Intent().apply {
                                     putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                                 }

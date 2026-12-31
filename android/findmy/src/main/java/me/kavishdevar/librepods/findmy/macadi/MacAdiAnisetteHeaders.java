@@ -37,34 +37,31 @@ import java.util.Map;
 import java.util.TimeZone;
 
 /**
- * Anisette-Header aus dem emulierten Mac, angeschlossen an die Naht {@link AnisetteHeaders}.
+ * Anisette headers from the emulated Mac, wired into the {@link AnisetteHeaders} seam.
  *
- * <p>Lebenszyklus bewusst in dieser Reihenfolge, weil Apple's ADI-Bibliothek ihren Zustand
- * erwartet:
+ * <p>Lifecycle deliberately follows this order because Apple's ADI library expects its state:
  * <ol>
- *   <li>CoreADI besorgen ({@link MacCoreAdiFetcher}) - beim ersten Mal ein Range-Request auf
- *       iTunes 12.8.3, danach liegt sie geprueft in {@link MacAdiPaths#coreAdiFile}</li>
- *   <li>Emulator oeffnen ({@link RemoteMacAdi}) und die Dateien aus
- *       {@link MacAdiPaths#storeDir} hineinspielen - sonst ist es ein <em>neuer</em> Mac</li>
- *   <li>Beim ersten Mal provisionieren ({@link MacProvisioning}), danach den Store
- *       zurueckschreiben</li>
- *   <li>Header abrufen und den Store erneut sichern</li>
+ *   <li>Obtain CoreADI ({@link MacCoreAdiFetcher}) - first time via a range request against
+ *       iTunes 12.8.3, afterwards stored and verified at {@link MacAdiPaths#coreAdiFile}</li>
+ *   <li>Open the emulator ({@link RemoteMacAdi}) and feed in the files from
+ *       {@link MacAdiPaths#storeDir} - otherwise it looks like a <em>new</em> Mac</li>
+ *   <li>Provision on first run ({@link MacProvisioning}), then persist the store back to disk</li>
+ *   <li>Fetch headers and persist the store again</li>
  * </ol>
  *
- * <p><b>Warum das Provisioning einen eigenen Lock hat.</b> Zwei gleichzeitige Anfragen auf einer
- * noch unprovisionierten Identitaet wuerden beide einen Handshake starten; Apple vergibt eine
- * Device-ID aber nur einmal (zweiter Versuch: HTTP 433 / -29002). Der Lock deckt den gesamten
- * Ablauf ab, und die Provisionierung wird nach dem Betreten erneut geprueft - der zweite
- * Aufrufer findet dann bereits einen provisionierten Mac vor.
+ * <p><b>Why provisioning has its own lock.</b> Two concurrent requests against an unprovisioned
+ * identity would both start a handshake, but Apple assigns a device ID only once (second attempt:
+ * HTTP 433 / -29002). The lock covers the entire flow, and provisioning status is re-checked after
+ * acquiring it—the second caller then sees an already-provisioned Mac.
  */
 public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
 
     private static final String TAG = "MacAdiAnisette";
 
-    /** Ein Snapshot gilt kurz: aufeinanderfolgende Abfragen eines Requests sehen dieselben Werte. */
+    /** A snapshot is valid briefly so consecutive reads for one request see the same values. */
     private static final long SNAPSHOT_TTL_MS = 1500L;
 
-    /** Nur ein Provisioning gleichzeitig - prozessweit, nicht pro Instanz. */
+    /** Only one provisioning run at a time—process-wide, not per instance. */
     private static final Object PROVISION_LOCK = new Object();
 
     private final Context context;
@@ -94,10 +91,10 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
     }
 
     /**
-     * Ein vollstaendiger Header-Satz.
+     * A complete set of Anisette headers.
      *
-     * @param bypassCache fuer den Geraetetest: erzwingt einen echten Unicorn-Durchlauf, damit
-     *                    zwei Aufrufe wirklich zwei Laeufe sind und nicht zweimal der Cache
+     * @param bypassCache for the on-device test: forces a real Unicorn run so two calls are
+     *                    genuinely two executions rather than two cache hits
      */
     public Map<String, String> snapshot(final boolean bypassCache)
             throws IOException, MacAdi.NotProvisionedException,
@@ -135,17 +132,17 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
             return headersFrom(afterProvision);
         }
 
-        // Erst sichern, dann weitergeben: der naechste Prozessstart baut darauf auf, und ein
-        // Absturz nach dieser Zeile darf die Provisionierung nicht verlieren.
+        // Persist before returning: the next process start depends on this state, and a crash
+        // after this line must not lose provisioning.
         saveStore(opened);
         return headersFrom(generated);
     }
 
     /**
-     * Oeffnet den Emulator, spielt den gespeicherten Store hinein und laedt die Identitaet.
+     * Opens the emulator, loads the persisted store into it, and loads the device identity.
      *
-     * <p>Der erste Aufruf kann 10-30 s dauern: CoreADI herunterladen, Prozess starten,
-     * provisionieren. Deshalb ausschliesslich auf einem Hintergrund-Thread aufrufen.
+     * <p>The first call can take 10–30 s: downloading CoreADI, starting the process, and
+     * provisioning. Therefore call only from a background thread.
      */
     private RemoteMacAdi ensureOpen() throws IOException, MacCoreAdiFetcher.FetchException {
         synchronized (this.lock) {
@@ -158,7 +155,7 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
             }
 
             final File library = MacAdiPaths.coreAdiFile(this.context);
-            // Laedt/holt CoreADI, prueft beide SHA-256-Pins und schreibt die Datei.
+            // Loads/fetches CoreADI, verifies both SHA-256 pins, and writes the file.
             Log.i(TAG, "CoreADI: ensure (" + library + ")");
             MacCoreAdiFetcher.ensure(library);
             Log.i(TAG, "CoreADI: present, " + library.length() + " B");
@@ -167,8 +164,8 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
             final RemoteMacAdi opened = RemoteMacAdi.open(this.context, library);
             Log.i(TAG, "emulator process bound");
 
-            // Der Store gehoert VOR den ersten Header-Aufruf hinein - sonst haelt die
-            // Bibliothek die Maschine fuer unprovisioniert und Apple sieht einen neuen Mac.
+            // Load the store BEFORE the first header call—otherwise the library treats the
+            // machine as unprovisioned and Apple sees a brand-new Mac.
             final File storeDir = MacAdiPaths.storeDir(this.context);
             final File[] stored = storeDir.listFiles();
             if (stored != null) {
@@ -189,11 +186,12 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
     }
 
     /**
-     * Laedt (oder erzeugt) die Geraeteidentitaet - ohne den Emulator zu oeffnen.
+     * Loads (or generates) the device identity without opening the emulator.
      *
-     * <p>Der Login fragt sie <em>vor</em> dem ersten Header-Abruf ab ({@code identityJson}), weil
-     * {@code uid}/{@code devid} in den Account gehoeren. Wuerde sie erst beim Oeffnen geladen,
-     * bekaeme der erste Login {@code null} und FindMy.py erfAende eine zufaellige UUID.
+     * <p>Login queries it <em>before</em> the first header call ({@code identityJson}) because
+     * {@code uid}/{@code devid} must be passed to the account. If it were only loaded when
+     * opening the emulator, the first login would receive {@code null} and FindMy.py would invent
+     * a random UUID.
      */
     private MacIdentity ensureIdentity() throws IOException {
         synchronized (this.lock) {
@@ -209,24 +207,24 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
         }
     }
 
-    /** Provisioniert genau einmal, auch wenn mehrere Threads gleichzeitig anklopfen. */
+    /** Provisions exactly once, even when multiple threads arrive concurrently. */
     private void provision(final RemoteMacAdi opened)
             throws IOException, MacAdi.NotProvisionedException {
         synchronized (PROVISION_LOCK) {
             try {
-                // Ein anderer Thread war schneller.
+                // Another thread got here first.
                 opened.headers(MacAdi.ANONYMOUS_DS_ID);
                 return;
             } catch (final MacAdi.NotProvisionedException expected) {
-                // Genau der Fall, den dieser Zweig behandelt.
+                // Expected case handled by this branch.
             }
 
             try {
                 new MacProvisioning(this.identity, opened).provision();
             } catch (final AdiProvisioning.ProvisioningException e) {
-                // Apple's ADI-Codes (-80009 "MID is invalid", -29002 "already provisioned")
-                // gehoeren in die Meldung: sie unterscheiden einen Emulatorfehler von einem
-                // Identitaetsproblem, und nur letzteres erfordert einen neuen Mac.
+                // Include Apple's ADI codes (-80009 "MID is invalid", -29002 "already provisioned")
+                // in the message: they distinguish an emulator failure from an identity issue, and
+                // only the latter requires generating a new Mac.
                 throw new IllegalStateException("provisioning failed: " + e.getMessage(), e);
             }
 
@@ -234,7 +232,7 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
         }
     }
 
-    /** Schreibt die Store-Dateien atomar zurueck - ohne das ist der Zustand nach Neustart weg. */
+    /** Writes store files atomically back to disk—without this, state is lost on restart. */
     private void saveStore(final MacAdi adi) throws IOException {
         final File storeDir = MacAdiPaths.storeDir(this.context);
         for (final Map.Entry<String, byte[]> entry : adi.storeFiles().entrySet()) {
@@ -250,7 +248,7 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
         }
     }
 
-    /** Einmaliger Rebind nach einem Emulator-Absturz; ein zweiter Versuch lohnt nicht. */
+    /** Single rebind attempt after an emulator crash; a second retry is not worthwhile. */
     private RemoteMacAdi rebindAfterDeath(final RuntimeException died)
             throws IOException, MacCoreAdiFetcher.FetchException {
         Log.w(TAG, "the emulated Mac died during a call", died);
@@ -282,8 +280,8 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
             headers.put("X-Apple-I-SRL-NO", this.identity.serial());
         }
 
-        // Die drei Zeit-/Orts-Header gehoeren zu jeder Anfrage; ohne sie antwortet Apple
-        // unerwartet, und sie muessen zueinander passen (deshalb im selben Snapshot).
+        // The three time/locale headers belong on every request; without them Apple responds
+        // unexpectedly, and they must be consistent with each other (hence in the same snapshot).
         headers.put("X-Apple-I-Client-Time", isoNow());
         headers.put("X-Apple-I-TimeZone", TimeZone.getDefault().getID());
         headers.put("X-Apple-Locale", Locale.getDefault().toLanguageTag());
@@ -320,11 +318,11 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
     }
 
     /**
-     * Die Identitaet des provisionierten Macs, damit der Login dieselbe Maschine behauptet.
+     * Identity of the provisioned Mac so the login claims the same machine.
      *
-     * <p>Ohne das setzt FindMy.py Client-Info, User-Agent und Serie aus seinen eigenen
-     * Voreinstellungen ({@code 0FINDMYPY001}) - eine andere Maschine als die, deren OTP hier
-     * erzeugt wird. Apple quittiert das beim {@code init}-Schritt mit {@code ec=-22410}.
+     * <p>Without this, FindMy.py fills client info, User-Agent, and serial from its own defaults
+     * ({@code 0FINDMYPY001})—a different machine than the one generating the OTP here. Apple
+     * rejects that at the {@code init} step with {@code ec=-22410}.
      */
     @Override
     public String identityJson() {
@@ -339,9 +337,9 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
         final JSONObject json = new JSONObject();
         try {
             json.put("serial", current != null ? current.serial() : "0PENTAGV0000");
-            // **Die IDs der Maschine.** Ohne sie erfindet FindMy.py eine zufaellige Device-UUID
-            // - und ein Account, der andere IDs neben unserer X-Apple-I-MD-M sendet, ist eine
-            // Form, die kein echter Mac erzeugt. Apple lehnt das beim init-Schritt ab.
+            // **The machine's IDs.** Without them, FindMy.py invents a random device UUID—and an
+            // account sending different IDs alongside our X-Apple-I-MD-M is a shape no real Mac
+            // produces. Apple rejects it at the init step.
             if (current != null) {
                 json.put("uid", current.localUserUuid());
                 json.put("devid", current.deviceId());
@@ -352,8 +350,8 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
             json.put("osVersion", MacIdentity.OS_VERSION);
             json.put("osBuild", MacIdentity.OS_BUILD);
             json.put("cfnetwork", MacIdentity.CFNETWORK);
-            // Der Login meldet einen anderen Darwin-Stand als das Provisioning; beides steht
-            // in MacIdentity, und der Unterschied ist Absicht (siehe dort).
+            // Login reports a different Darwin version than provisioning; both are defined in
+            // MacIdentity, and the difference is intentional (see there).
             json.put("darwin", MacIdentity.LOGIN_DARWIN);
         } catch (final JSONException e) {
             return null;
@@ -361,7 +359,7 @@ public final class MacAdiAnisetteHeaders implements AnisetteHeaders {
         return json.toString();
     }
 
-    /** Gibt den Prozess des emulierten Macs frei. */
+    /** Releases the emulated Mac process. */
     public void close() {
         synchronized (this.lock) {
             if (this.adi != null) {

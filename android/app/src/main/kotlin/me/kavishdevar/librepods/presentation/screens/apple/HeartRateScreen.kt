@@ -295,7 +295,7 @@ fun HeartRateScreen(
                 }
             }
 
-            // Einstieg in den Workout-Modus (eigener Screen mit Session-Graph und Zonen).
+            // Entry point into workout mode (separate screen with session graph and zones).
             StyledListItem(
                 contentText = stringResource(R.string.workout),
                 onClick = navigateToWorkout,
@@ -420,14 +420,14 @@ fun HeartRateScreen(
 }
 
 /**
- * Live-Graph der Herzfrequenz.
+ * Live heart rate graph.
  *
- * Zeichnet die Messungen der letzten [WINDOW_MS] ms (die neueste am rechten Rand) und
- * skaliert die Y-Achse auf den sichtbaren Wertebereich (mindestens 20 bpm Spannweite,
- * damit ein ruhiger Puls keine übertriebenen Ausschläge zeigt).
+ * Plots measurements from the last [WINDOW_MS] ms (newest at the right edge) and scales
+ * the Y axis to the visible value range (at least a 20 bpm span so a steady heart rate
+ * does not show exaggerated spikes).
  *
- * Die Daten kommen aus [AppleUiState.heartRateSamples], also aus den echten Messungen des
- * Geräts – kein Polling, keine zusätzliche Last, wenn die Messung aus ist.
+ * Data comes from [AppleUiState.heartRateSamples], i.e., actual readings from the device —
+ * no polling, and no extra load when measurement is off.
  */
 @Composable
 private fun HeartRateGraph(
@@ -439,9 +439,9 @@ private fun HeartRateGraph(
 
     val newestMs = samples.lastOrNull()?.timestamp?.toEpochMilliseconds() ?: 0L
 
-    // Solange weniger als 5 Minuten Daten vorliegen, auf den vorhandenen Zeitraum zoomen –
-    // sonst klebt der Graph beim Start als kurzer Strich am rechten Rand. Mindestens 30 s,
-    // damit zwei Messungen nicht zu einer senkrechten Linie werden.
+    // While fewer than 5 minutes of data exist, zoom to the available time span —
+    // otherwise the graph hugs the right edge as a short dash at startup. Minimum 30 s
+    // so two readings do not collapse into a vertical line.
     val spanMs = samples.firstOrNull()
         ?.let { newestMs - it.timestamp.toEpochMilliseconds() }
         ?.let { if (it >= maxWindowMs) maxWindowMs else it.coerceAtLeast(30_000L) }
@@ -465,9 +465,9 @@ private fun HeartRateGraph(
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = labelColor)
     val textMeasurer = rememberTextMeasurer()
 
-    // Y-Achse in festen 10er-Schritten. Standardfenster ist 50–100 bpm; passen die Werte
-    // nicht hinein, scrollt das Fenster mit (feste Höhe von 50 bpm). Erst wenn die Werte
-    // weiter auseinanderliegen als 50 bpm, wächst die Achse. Begrenzt auf 30–200 bpm.
+    // Y axis in fixed increments of 10. Default window is 50–100 bpm; if values fall
+    // outside it, the window slides along (fixed height of 50 bpm). Only when values
+    // span more than 50 bpm does the axis grow. Clamped to 30–200 bpm.
     val minBpm = visible.minOfOrNull { it.bpm } ?: 0
     val maxBpm = visible.maxOfOrNull { it.bpm } ?: 0
 
@@ -478,7 +478,7 @@ private fun HeartRateGraph(
     var axisHigh = 100
 
     if (dataHigh - dataLow <= 50) {
-        // Fenster der Breite 50 bpm so verschieben, dass alle Werte hineinpassen.
+        // Shift the 50 bpm window so all values fit inside.
         when {
             dataHigh > axisHigh -> {
                 axisHigh = dataHigh
@@ -541,7 +541,7 @@ private fun HeartRateGraph(
                 )
             } else {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    // Linker Streifen für die Achsen-Beschriftung, damit sie nicht auf der Linie liegt.
+                    // Left gutter for axis labels so they do not overlap the line.
                     val gutter = 44.dp.toPx()
                     val width = size.width
                     val height = size.height
@@ -554,8 +554,8 @@ private fun HeartRateGraph(
                     fun yOf(bpm: Int): Float =
                         height * (1f - (bpm - axisLow) / span)
 
-                    // Gitter + Beschriftung in 10er-Schritten. Bei großem Bereich nur jede
-                    // zweite Linie beschriften, damit die Labels lesbar bleiben.
+                    // Grid + labels in increments of 10. For a wide range, label only every
+                    // second line so labels stay readable.
                     val stepCount = (axisHigh - axisLow) / 10
                     val labelEvery = if (stepCount > 9) 2 else 1
 
@@ -590,7 +590,7 @@ private fun HeartRateGraph(
                         stepIndex++
                     }
 
-                    // Alarmschwelle (gestrichelt), wenn sie im sichtbaren Bereich liegt
+                    // Alert threshold (dashed) when within the visible range
                     if (alertThreshold != null && alertThreshold in axisLow..axisHigh) {
                         val y = yOf(alertThreshold)
                         drawLine(

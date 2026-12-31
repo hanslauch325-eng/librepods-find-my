@@ -18,7 +18,30 @@
 
 package me.kavishdevar.librepods.presentation.widgets
 
+import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
-import kotlin.io.encoding.ExperimentalEncodingApi
+import android.content.Context
+import android.widget.RemoteViews
+import me.kavishdevar.librepods.R
+import me.kavishdevar.librepods.services.LibrePodsService
 
-class BatteryWidget : AppWidgetProvider()
+class BatteryWidget : AppWidgetProvider() {
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray
+    ) {
+        val service = LibrePodsService.instance
+        if (service != null) {
+            service.updateWidgets()
+            return
+        }
+        val openActivityIntent = CouiWidgetRenderer.buildOpenSettingsIntent(context, null, 1001)
+        for (appWidgetId in appWidgetIds) {
+            val views = RemoteViews(context.packageName, R.layout.battery_widget).apply {
+                setOnClickPendingIntent(R.id.battery_widget, openActivityIntent)
+            }
+            appWidgetManager.updateAppWidget(appWidgetId, views)
+        }
+    }
+}

@@ -46,13 +46,13 @@ public final class MacAdiService extends Service {
     public static final String PROCESS_SUFFIX = ":macadi";
 
     /**
-     * Der Interface-Name der Binder-Schnittstelle.
+     * The interface descriptor for the Binder interface.
      *
-     * <p>**Muss auf das eigene Paket zeigen.** Beim Portieren stand hier noch
-     * {@code dev.wander.android.opentagviewer.anisette.MacAdi}; das kompiliert und die Aufrufe
-     * passen auch (beide Seiten lesen dieselbe Konstante), aber sobald der Dienst eine Ausnahme
-     * zurueckschickt, bildet Android den Klassennamen daraus - und der Client scheitert mit
-     * {@code ClassNotFoundException} auf einer Klasse, die es in diesem APK nie gab.
+     * <p><b>Must point to our own package.</b> During porting, this still held
+     * {@code dev.wander.android.opentagviewer.anisette.MacAdi}; that compiles and normal calls
+     * succeed (both sides read the same constant), but as soon as the service returns an
+     * exception, Android derives the class name from it and the client fails with a
+     * {@code ClassNotFoundException} for a class that never existed in this APK.
      */
     static final String DESCRIPTOR = "me.kavishdevar.librepods.findmy.macadi.MacAdi";
 

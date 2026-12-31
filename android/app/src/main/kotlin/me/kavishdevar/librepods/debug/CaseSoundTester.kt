@@ -43,14 +43,14 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Minimaler GATT-Client für den Case-Ton.
+ * Minimal GATT client for playing the case sound.
  *
- * Schreibt `01 00 02` auf `4f860002` (Service `0xFD44`) der Find-My-Verbindung. Der
- * CCCD-Write auf `0x0017` läuft zuerst und ist der Auslöser für den GattService-Hook im
- * Bluetooth-Prozess, der `authReq = AUTHENTICATION_NO_MITM` erzwingt – erst dadurch
- * verschlüsselt der Stack den Link (bzw. stößt die LTK-Injektion aus Stufe 2 an).
+ * Writes `01 00 02` to `4f860002` (service `0xFD44`) on the Find My connection. The
+ * CCCD write to `0x0017` runs first and triggers the GattService hook in the Bluetooth
+ * process that forces `authReq = AUTHENTICATION_NO_MITM` — only then does the stack
+ * encrypt the link (or trigger the stage-2 LTK injection).
  *
- * Alle Status werden hexadezimal geloggt: `0x3D` = MIC Failure, `0x13` = Remote Terminate,
+ * All statuses are logged in hex: `0x3D` = MIC Failure, `0x13` = Remote Terminate,
  * `0x08` = Timeout.
  */
 class CaseSoundTester(private val context: Context) {
@@ -64,7 +64,7 @@ class CaseSoundTester(private val context: Context) {
 
         val CMD_SOUND_START = byteArrayOf(0x01, 0x00, 0x02)
 
-        /** Apple als Manufacturer-ID (im Advertisement der AirPods/Case). */
+        /** Apple manufacturer ID (in AirPods/case advertisements). */
         private const val APPLE_COMPANY_ID = 0x004C
         private const val SCAN_DURATION_MS = 15_000L
     }
@@ -79,11 +79,11 @@ class CaseSoundTester(private val context: Context) {
     private var bestRssi = Int.MIN_VALUE
 
     /**
-     * Gefundene Apple-Geraete als Warteschlange.
+     * Queue of discovered Apple devices.
      *
-     * Nicht jedes Apple-Advertisement mit Manufacturer-ID 0x004C ist der Case – es koennen
-     * AirPods, Watch oder fremde Geraete in der Naehe sein. Deshalb wird der Reihe nach
-     * verbunden und nur dort weitergearbeitet, wo der Service 0xFD44 existiert.
+     * Not every Apple advertisement with manufacturer ID 0x004C is the case — there may be
+     * AirPods, an Apple Watch, or nearby devices from other people. Therefore we connect to
+     * each candidate in order and only proceed where service 0xFD44 is present.
      */
     private val candidates = ArrayDeque<Pair<String, Int>>()
     private var serviceFound = false
@@ -98,24 +98,24 @@ class CaseSoundTester(private val context: Context) {
     }
 
     /**
-     * Sucht das Case per BLE-Scan und verbindet danach automatisch.
+     * Locates the case via BLE scan and connects automatically afterwards.
      *
-     * Die Find-My-Adresse rotiert (Apple nutzt dafuer das Static-Random-Format C0–FF).
-     * Sobald das iPhone nicht mehr verbunden ist, stimmt die aus dem Capture bekannte
-     * Adresse deshalb nicht mehr – gesucht wird darum ueber die Apple-Manufacturer-Daten.
+     * The Find My address rotates (Apple uses the static-random range C0–FF). Once the
+     * iPhone disconnects, the address known from the capture is no longer valid — so we
+     * scan by Apple manufacturer data instead.
      */
     @SuppressLint("MissingPermission")
     fun scanAndTrigger() {
         close()
         val adapter = context.getSystemService(BluetoothManager::class.java).adapter
         if (adapter == null || !adapter.isEnabled) {
-            log("FEHLER: Bluetooth ist aus")
+            log("ERROR: Bluetooth is off")
             return
         }
 
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
-            log("FEHLER: kein LE-Scanner verfuegbar")
+            log("ERROR: no LE scanner available")
             return
         }
 
@@ -124,7 +124,7 @@ class CaseSoundTester(private val context: Context) {
         candidates.clear()
         serviceFound = false
         scanning = true
-        log("Scan nach Apple-Advertisements (${SCAN_DURATION_MS / 1000} s) …")
+        log("Scanning for Apple advertisements (${SCAN_DURATION_MS / 1000} s) …")
 
         val filters = listOf(
             ScanFilter.Builder().setManufacturerData(APPLE_COMPANY_ID, ByteArray(0), ByteArray(0)).build()
@@ -137,9 +137,9 @@ class CaseSoundTester(private val context: Context) {
         handler.postDelayed({
             stopScan()
             if (candidates.isEmpty()) {
-                log("kein Apple-Geraet gefunden – Case in Reichweite und Deckel offen?")
+                log("no Apple device found — is the case nearby with its lid open?")
             } else {
-                log("${candidates.size} Kandidat(en) – pruefe der Reihe nach auf 0xFD44")
+                log("${candidates.size} candidate(s) — checking each for 0xFD44")
                 nextCandidate()
             }
         }, SCAN_DURATION_MS)
@@ -148,7 +148,7 @@ class CaseSoundTester(private val context: Context) {
             scanner.startBudgetedScan(filters, settings, scanCallback)
         } catch (t: Throwable) {
             scanning = false
-            log("FEHLER beim startScan: ${t.message}")
+            log("ERROR in startScan: ${t.message}")
         }
     }
 
@@ -178,7 +178,7 @@ class CaseSoundTester(private val context: Context) {
                 bestAddress = address
             }
 
-            // Einmal je Adresse vormerken (neueste RSSI gewinnt).
+            // Queue each address once (strongest RSSI wins).
             val existing = candidates.indexOfFirst { it.first == address }
             if (existing >= 0) {
                 if (candidates[existing].second < result.rssi) {
@@ -200,22 +200,22 @@ class CaseSoundTester(private val context: Context) {
         close()
         val adapter = context.getSystemService(BluetoothManager::class.java).adapter
         if (adapter == null || !adapter.isEnabled) {
-            log("FEHLER: Bluetooth ist aus")
+            log("ERROR: Bluetooth is off")
             return
         }
 
         connect(TARGET_MAC)
     }
 
-    /** Naechsten Kandidaten verbinden; ohne weitere Kandidaten abbrechen. */
+    /** Connect to the next candidate; stop when none remain. */
     @SuppressLint("MissingPermission")
     private fun nextCandidate() {
         if (candidates.isEmpty()) {
-            log("kein Kandidat mit Service 0xFD44 gefunden")
+            log("no candidate with service 0xFD44 found")
             return
         }
         val (address, rssi) = candidates.removeFirst()
-        log("Kandidat $address (rssi=$rssi) – verbinde …")
+        log("Candidate $address (rssi=$rssi) — connecting …")
         connect(address)
     }
 
@@ -225,7 +225,7 @@ class CaseSoundTester(private val context: Context) {
         val device = adapter.getRemoteDevice(address)
         log("Connect LE -> $address (bondState=${device.bondState})")
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
-        if (gatt == null) log("FEHLER: connectGatt lieferte null")
+        if (gatt == null) log("ERROR: connectGatt returned null")
     }
 
     @SuppressLint("MissingPermission")
@@ -246,14 +246,14 @@ class CaseSoundTester(private val context: Context) {
             log("ConnState: state=$newState status=${hex(status)}")
             when {
                 newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS -> {
-                    log("verbunden, discoverServices()")
+                    log("connected, discoverServices()")
                     g.discoverServices()
                 }
 
                 newState == BluetoothProfile.STATE_DISCONNECTED -> {
-                    log("getrennt (status=${hex(status)})")
+                    log("disconnected (status=${hex(status)})")
                     close()
-                    // Noch kein FD44 gefunden? Dann naechsten Kandidaten probieren.
+                    // Still no FD44 found? Try the next candidate.
                     if (!serviceFound && candidates.isNotEmpty()) nextCandidate()
                 }
             }
@@ -266,7 +266,7 @@ class CaseSoundTester(private val context: Context) {
 
             val characteristic = g.getService(UUID_SVC_FD44)?.getCharacteristic(UUID_CHAR_0002)
             if (characteristic == null) {
-                log("dieses Geraet hat kein 0xFD44/4f860002 – naechster Kandidat")
+                log("this device does not expose 0xFD44/4f860002 — trying next candidate")
                 close()
                 nextCandidate()
                 return
@@ -274,7 +274,7 @@ class CaseSoundTester(private val context: Context) {
 
             val cccd = characteristic.getDescriptor(UUID_CCCD)
             if (cccd == null) {
-                log("FEHLER: CCCD (0x2902) an 4f860002 nicht gefunden")
+                log("ERROR: CCCD (0x2902) not found on 4f860002")
                 close()
                 nextCandidate()
                 return
@@ -285,8 +285,8 @@ class CaseSoundTester(private val context: Context) {
             val notificationsEnabled = g.setCharacteristicNotification(characteristic, true)
             log("setCharacteristicNotification=$notificationsEnabled")
 
-            // Reihenfolge ist Pflicht: der Stack verarbeitet nur eine Operation gleichzeitig,
-            // der Nutzdaten-Write darf erst in onDescriptorWrite starten.
+            // Order is mandatory: the stack processes only one operation at a time,
+            // so the payload write must wait until onDescriptorWrite.
             writeCccd(g, cccd, 0)
         }
 
@@ -294,13 +294,13 @@ class CaseSoundTester(private val context: Context) {
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             log("onDescriptorWrite: status=${hex(status)}")
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                log("CCCD-Write fehlgeschlagen – kein Nutzdaten-Write")
+                log("CCCD write failed — skipping payload write")
                 return
             }
 
             val characteristic = g.getService(UUID_SVC_FD44)?.getCharacteristic(UUID_CHAR_0002)
             if (characteristic == null) {
-                log("FEHLER: Charakteristik nach CCCD-Write nicht gefunden")
+                log("ERROR: characteristic not found after CCCD write")
                 return
             }
 
@@ -341,17 +341,17 @@ class CaseSoundTester(private val context: Context) {
     }
 
     /**
-     * CCCD-Write mit Wiederholung.
+     * CCCD write with retry.
      *
-     * Direkt nach `onServicesDiscovered` ist die GATT-Queue des Stacks regelmæssig noch
-     * beschaeftigt – dann liefert `writeDescriptor` schlicht `false` und es geht **kein**
-     * ATT-Paket raus (der Hook feuert dann auch nicht).
+     * Right after `onServicesDiscovered`, the stack's GATT queue is regularly still
+     * busy — in that case `writeDescriptor` simply returns non-zero and **no** ATT
+     * packet goes out (so the hook does not fire either).
      */
     @SuppressLint("MissingPermission")
     private fun writeCccd(g: BluetoothGatt, cccd: BluetoothGattDescriptor, attempt: Int) {
-        // Rueckgabe ist ein Int: 0 = BluetoothStatusCodes.SUCCESS, alles andere = Fehler.
+        // Return value is an Int: 0 = BluetoothStatusCodes.SUCCESS, anything else = error.
         val requested = g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
-        log("writeDescriptor(CCCD 02 00) rc=$requested (Versuch ${attempt + 1})")
+        log("writeDescriptor(CCCD 02 00) rc=$requested (attempt ${attempt + 1})")
         if (requested != 0 && attempt < 4) {
             handler.postDelayed({ writeCccd(g, cccd, attempt + 1) }, 300L)
         }

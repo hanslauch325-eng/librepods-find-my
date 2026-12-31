@@ -16,31 +16,31 @@ import android.util.Log
 import me.kavishdevar.librepods.core.privileged.PrivilegedShell
 
 /**
- * Ermittelt die lokale Bluetooth-Adresse des Telefons.
+ * Determines the phone's local Bluetooth address.
  *
- * Wird für den AACP-Opcode `0x0014` ([AACPManager.sendConnectPriorityList]) gebraucht:
- * das iPhone schickt dort seine eigenen Adressen an die AirPods. Auszug aus dem
- * HCI-Capture (`bluetoothd-hci-latest.pklg`, t = 150,225 s, mitten im Find-My-Fenster):
+ * Needed for AACP opcode `0x0014` ([AACPManager.sendConnectPriorityList]): the iPhone sends
+ * its own addresses to the AirPods there. Excerpt from the HCI capture
+ * (`bluetoothd-hci-latest.pklg`, t = 150.225 s, in the middle of the Find My window):
  *
  * ```text
  * 04 00 04 00  14 00  02  A1 83 7E A4 4E FC  CC AA A3 AE C0 30
- *                     cnt  └─ Adresse 1 ───┘└─ Adresse 2 ───┘
+ *                     cnt  └─ Address 1 ───┘└─ Address 2 ───┘
  * ```
  *
- * Die Adressbytes stehen — wie bei allen AACP-Paketen — little-endian. Rückwärts gelesen
- * ergeben sich `FC:4E:A4:7E:83:A1` und `30:C0:AE:A3:AA:CC`; die zweite Adresse taucht im
- * selben Capture als eigenes LE-Gerät auf, was die Byte-Reihenfolge bestätigt.
+ * As in all AACP packets, the address bytes are little-endian. Read in reverse they yield
+ * `FC:4E:A4:7E:83:A1` and `30:C0:AE:A3:AA:CC`; the second address appears in the same capture
+ * as a local LE device, confirming the byte order.
  */
 object LocalBluetoothAddress {
 
     private const val TAG = "LocalBtAddress"
 
-    /** Sentinel, den Android zurückgibt, wenn die Adresse nicht herausgegeben wird. */
+    /** Sentinel value returned by Android when the address is withheld. */
     private const val UNAVAILABLE = "02:00:00:00:00:00"
 
     /**
-     * `android.permission.LOCAL_MAC_ADDRESS` ist @SystemApi und daher nicht als Konstante
-     * in [Manifest.permission] vorhanden — im Manifest wird sie als Literal deklariert.
+     * `android.permission.LOCAL_MAC_ADDRESS` is `@SystemApi` and therefore not exposed as a
+     * constant in [Manifest.permission] — it is declared as a literal in the manifest.
      */
     private const val PERMISSION_LOCAL_MAC_ADDRESS = "android.permission.LOCAL_MAC_ADDRESS"
 
@@ -50,49 +50,50 @@ object LocalBluetoothAddress {
     private var cached: String? = null
 
     /**
-     * Liefert die lokale Bluetooth-Adresse im Format `AA:BB:CC:DD:EE:FF` oder `null`.
+     * Returns the local Bluetooth address formatted as `AA:BB:CC:DD:EE:FF`, or `null`.
      *
-     * Reihenfolge:
-     * 1. `BluetoothAdapter.getAddress()` — funktioniert nur mit `LOCAL_MAC_ADDRESS`
-     *    (steht im Manifest; auf den meisten Geräten nicht erteilt).
-     * 2. Root-Fallback über `settings get secure bluetooth_address`. Wird nur ausgeführt,
-     *    wenn wir **nicht** im Main-Thread sind (`waitFor()` blockiert).
+     * Lookup order:
+     * 1. `BluetoothAdapter.getAddress()` — works only with `LOCAL_MAC_ADDRESS`
+     *    (declared in the manifest; not granted on most devices).
+     * 2. Direct `Settings.Secure` read (`bluetooth_address`).
+     * 3. Privileged shell fallback via `settings get secure bluetooth_address`. Only executed
+     *    off the main thread (`waitFor()` blocks).
      */
     fun get(context: Context): String? {
         cached?.let { return it }
 
-        // 1) Offizielle API
+        // 1) Official API
         try {
             if (context.checkSelfPermission(PERMISSION_LOCAL_MAC_ADDRESS) ==
                 PackageManager.PERMISSION_GRANTED
             ) {
                 val address = context.getSystemService(BluetoothManager::class.java)?.adapter?.address
                 if (!address.isNullOrBlank() && address != UNAVAILABLE && MAC_REGEX.matches(address)) {
-                    Log.i(TAG, "Lokale BT-Adresse über LOCAL_MAC_ADDRESS: $address")
+                    Log.i(TAG, "Local BT address via LOCAL_MAC_ADDRESS: $address")
                     cached = address
                     return address
                 }
             } else {
-                Log.d(TAG, "LOCAL_MAC_ADDRESS nicht erteilt")
+                Log.d(TAG, "LOCAL_MAC_ADDRESS not granted")
             }
         } catch (e: Exception) {
-            Log.w(TAG, "getAddress() fehlgeschlagen: ${e.message}")
+            Log.w(TAG, "getAddress() failed: ${e.message}")
         }
 
-        // 2) Direktes Settings.Secure-Lesen (klappt z. B. mit WRITE_SECURE_SETTINGS via Shizuku)
+        // 2) Direct Settings.Secure read (works e.g. with WRITE_SECURE_SETTINGS via Shizuku)
         try {
             val direct = Settings.Secure.getString(context.contentResolver, "bluetooth_address")?.trim()
             if (!direct.isNullOrBlank() && direct != UNAVAILABLE && MAC_REGEX.matches(direct)) {
-                Log.i(TAG, "Lokale BT-Adresse über Settings.Secure: $direct")
+                Log.i(TAG, "Local BT address via Settings.Secure: $direct")
                 cached = direct
                 return direct
             }
         } catch (_: Throwable) {
         }
 
-        // 3) PrivilegedShell: Shizuku zuerst, Root (su) nur als Fallback (nie im Main-Thread)
+        // 3) PrivilegedShell: Shizuku first, root (su) fallback only (never on main thread)
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            Log.d(TAG, "Shell-Fallback übersprungen (Main-Thread)")
+            Log.d(TAG, "Shell fallback skipped (main thread)")
             return null
         }
         try {
@@ -103,16 +104,16 @@ object LocalBluetoothAddress {
             if (res.isSuccess) {
                 val address = res.stdout.lineSequence().firstOrNull()?.trim()
                 if (!address.isNullOrBlank() && address != UNAVAILABLE && MAC_REGEX.matches(address)) {
-                    Log.i(TAG, "Lokale BT-Adresse über ${res.backend}: $address")
+                    Log.i(TAG, "Local BT address via ${res.backend}: $address")
                     cached = address
                     return address
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Shell-Fallback fehlgeschlagen: ${e.message}")
+            Log.w(TAG, "Shell fallback failed: ${e.message}")
         }
 
-        Log.w(TAG, "Lokale BT-Adresse nicht ermittelbar")
+        Log.w(TAG, "Could not determine local BT address")
         return null
     }
 }

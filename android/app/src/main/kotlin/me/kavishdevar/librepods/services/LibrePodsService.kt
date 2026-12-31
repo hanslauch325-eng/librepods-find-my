@@ -102,6 +102,8 @@ import me.kavishdevar.librepods.presentation.overlays.IslandType
 import me.kavishdevar.librepods.presentation.overlays.IslandWindow
 import me.kavishdevar.librepods.presentation.overlays.ProximityCardWindow
 import me.kavishdevar.librepods.presentation.widgets.BatteryWidget
+import me.kavishdevar.librepods.presentation.widgets.CouiWidgetRenderer
+import me.kavishdevar.librepods.presentation.widgets.NoiseControlWidget
 import me.kavishdevar.librepods.utils.MediaController
 import me.kavishdevar.librepods.utils.calculateLevel
 import java.time.ZoneOffset
@@ -149,12 +151,12 @@ class LibrePodsService: Service() {
         (application as LibrePodsApplication).heartRateRepository
     }
 
-    /** Laufendes Workout – geteilt mit dem Workout-Screen. */
+    /** Active workout — shared with the workout screen. */
     private val workoutManager by lazy {
         (application as LibrePodsApplication).workoutManager
     }
 
-    /** „Notify When Left Behind“-Monitor – geteilt mit der normalen Find-My-UI. */
+    /** "Notify When Left Behind" monitor — shared with the standard Find My UI. */
     private val leftBehindMonitor by lazy {
         (application as LibrePodsApplication).leftBehindMonitor
     }
@@ -221,13 +223,13 @@ class LibrePodsService: Service() {
         ColorOsLiveUpdateManager(applicationContext)
     }
 
-    /** `true`, wenn die aktuell sichtbare Karte aus [observeUnpairedAirPods] stammt. */
+    /** `true` if the currently visible card came from [observeUnpairedAirPods]. */
     private var unpairedCardShown = false
 
-    /** Wann die Karte zuletzt über den Unpaired-Pfad gezeigt wurde. */
+    /** Timestamp when the card was last shown via the unpaired path. */
     private var unpairedCardShownAt = 0L
 
-    /** Verzögertes Schließen der Karte nach dem Zuklappen. */
+    /** Delayed closing of the card after closing the lid. */
     private var lidCloseJob: Job? = null
 
     // The pending close and battery updates belong to this device only.
@@ -237,70 +239,69 @@ class LibrePodsService: Service() {
     private val lowBatteryCaseWarningsShown = mutableSetOf<String>()
 
     /**
-     * Gerät, für das Conversation Awareness die Wiedergabe pausiert hat.
+     * Device for which Conversation Awareness paused media playback.
      *
-     * Nur wenn **wir** pausiert haben, wird später auch wieder gestartet – eine Pause des
-     * Nutzers (oder das Pausieren beim Herausnehmen der Buds) darf nicht überschrieben
-     * werden.
+     * Only if **we** paused playback will it be resumed later — a user-initiated pause
+     * (or pausing when removing buds) must not be overridden.
      */
     private var conversationPauseDevice: MacAddress? = null
 
-    /** Laufender Startversuch der automatischen Herzfrequenz-Messung. */
+    /** Ongoing startup attempt for automatic heart-rate monitoring. */
     private var heartRateStartJob: Job? = null
 
-    /** Verzögertes Trennen, wenn die Buds aus dem Ohr genommen wurden. */
+    /** Delayed disconnect when buds were removed from the ear. */
     private var earRemovalJob: Job? = null
 
-    /** Karenzzeit, bevor „nicht im Ohr“ tatsächlich trennt (gegen Fehlmessungen). */
+    /** Grace period before "not in ear" actually disconnects (guards against false readings). */
     private val earRemovalGraceMs = 5_000L
 
-    /** Nach bewusstem Trennen wegen „nicht getragen“ nicht sofort wieder verbinden. */
+    /** Avoid immediate reconnect after deliberately disconnecting due to "not wearing". */
     private val autoConnectAfterEarRemovalMs = 120_000L
 
-    /** Mindestabstand zwischen zwei Trennungen wegen „nicht getragen“. */
+    /** Minimum interval between two disconnects due to "not wearing". */
     private val earRemovalDisconnectCooldownMs = 5 * 60_000L
 
-    /** Zeitpunkt der letzten Trennung wegen „nicht getragen“. */
+    /** Timestamp of the last disconnect due to "not wearing". */
     private var lastEarRemovalDisconnectAt: Long = 0L
 
-    /** Zeitpunkt, bis zu dem kein automatischer Verbindungsaufbau erfolgen soll. */
+    /** Timestamp until which automatic reconnection should be suppressed. */
     private val reconnectBlocks = java.util.concurrent.ConcurrentHashMap<MacAddress, MutableStateFlow<Long>>()
     private fun reconnectBlock(mac: MacAddress) = reconnectBlocks.computeIfAbsent(mac) { MutableStateFlow(0L) }
 
     /**
-     * Geräte, bei denen seit dem letzten Herausnehmen aus dem Case bereits BEIDE Buds
-     * im Ohr erkannt wurden (`EarPresence.FULL`). Erst danach trennt `disconnectWhenNotWearing`
-     * Audio beim Herausnehmen beider Buds – und bleibt aktiv, auch wenn danach nur ein Bud
-     * kurz eingesetzt und wieder herausgenommen wird, bis die Buds ins Case zurückgelegt werden.
+     * Devices where BOTH buds have already been detected in-ear (`EarPresence.FULL`) since
+     * being taken out of the case. Only then does `disconnectWhenNotWearing` disconnect audio
+     * when both buds are removed — and remains armed even if one bud is briefly reinserted
+     * and removed again, until the buds are placed back into the case.
      */
     private val armedForEarRemoval = java.util.concurrent.ConcurrentHashMap.newKeySet<MacAddress>()
 
     /**
-     * Geräte, deren Audio wegen `disconnectWhenNotWearing` getrennt wurde, während beide Buds
-     * außerhalb der Ohren liegen und noch NICHT wieder ins Case gelegt wurden.
-     * Solange dieses Flag gesetzt ist, darf A2DP nicht automatisch wieder verbinden – erst wenn
-     * mindestens ein Bud wieder `IN_EAR` erkannt wird oder die Buds `IN_CASE` gelegt werden.
+     * Devices whose audio was disconnected due to `disconnectWhenNotWearing` while both buds
+     * are out of the ears and have NOT yet been returned to the case.
+     * While this flag is set, A2DP must not automatically reconnect — only when at least one
+     * bud is detected `IN_EAR` again or the buds are placed `IN_CASE`.
      */
     private val outOfEarA2dpBlocked = java.util.concurrent.ConcurrentHashMap.newKeySet<MacAddress>()
 
-    /** Zählt Herzfrequenz-Samples, damit nicht jedes davon ins Log geht. */
+    /** Counts heart-rate samples so not every single one is written to the log. */
     private var heartRateLogCounter: Long = 0L
 
-    /** Wartezeit auf den ersten Wert nach einem Startversuch. */
+    /** Wait time for the first reading after a start attempt. */
     private val hrmStartTimeoutMs = 10_000L
 
-    /** So oft wird der Start wiederholt, bevor aufgegeben wird. */
+    /** Number of start retries before giving up. */
     private val hrmStartAttempts = 6
 
-    /** `LISTENING_MODE`-Wert für Transparenz (1 = Off, 2 = ANC, 3 = Transparenz, 4 = Adaptiv). */
+    /** `LISTENING_MODE` value for Transparency (1 = Off, 2 = ANC, 3 = Transparency, 4 = Adaptive). */
     private val listeningModeTransparency = 3.toByte()
 
     /**
-     * Fordert das Bonding an, sobald das Advertisement den Pairing-Mode meldet.
+     * Requests bonding as soon as the advertisement reports pairing mode.
      *
-     * `mfr[2] == 0x01` heisst „noch nicht bereit“; sobald der Nutzer die Geste ausgeführt
-     * hat, wechselt der Wert (gemessen: `0x07`). Die zugleich gemeldete Adresse ist die
-     * öffentliche BD_ADDR – direkt verwendbar, ohne Discovery.
+     * `mfr[2] == 0x01` means "not ready yet"; once the user performs the gesture,
+     * the value changes (observed: `0x07`). The address reported alongside it is the
+     * public BD_ADDR — directly usable without discovery.
      */
     private fun maybeStartBond(discovery: BLEManager.UnpairedAirPods) {
         if (!autoPairingEnabled) return
@@ -311,13 +312,13 @@ class LibrePodsService: Service() {
         if (now - lastBondAttemptAt < bondRetryCooldownMs) return
         bondRequestedFor = discovery.address
         lastBondAttemptAt = now
-        // Karte bis zum Abschluss des Bonds unterdrücken.
+        // Suppress card until bonding completes.
         suppressCardUntil = now + bondTimeoutMs + 5_000L
-        // Doppeltipp erkannt – die Anweisungskarte verschwindet sofort.
+        // Double tap detected — dismiss the instruction card immediately.
         proximityCardWindow.close()
 
-        // Binder-Aufrufe nicht auf dem Main-Thread: createBond() und bondState können
-        // blockieren und haben im Mitschnitt einen ANR ausgelöst.
+        // Do not run Binder calls on the main thread: createBond() and bondState can
+        // block and triggered an ANR in traces.
         serviceCoroutineScope.launch(Dispatchers.IO) {
             val adapter = getSystemService(BluetoothManager::class.java)?.adapter ?: return@launch
             val device = runCatching { adapter.getRemoteDevice(discovery.address) }.getOrNull()
@@ -326,7 +327,7 @@ class LibrePodsService: Service() {
 
             Log.i(
                 TAG,
-                "Pairing-Mode erkannt (flag=0x${discovery.pairedFlag.toString(16)}) – " +
+                "Pairing mode detected (flag=0x${discovery.pairedFlag.toString(16)}) — " +
                     "createBond(${discovery.address})"
             )
             LibrePodsAccessibilityService.beginPairing(device.name)
@@ -337,17 +338,16 @@ class LibrePodsService: Service() {
                 return@launch
             }
 
-            // Auf Abschluss warten.
+            // Wait for completion.
             //
-            // Das ist der eigentliche Fix: ohne diese Prüfung blieb der Stack bei einem
-            // abgebrochenen Bond in BT_BOND_STATE_BONDING hängen. Danach lehnt
-            // `reject_bond_request_during_bonding` jede weitere Kopplung ab – auch die
-            // normale über die Android-Einstellungen.
+            // This is the actual fix: without this check, an aborted bond left the stack
+            // stuck in BT_BOND_STATE_BONDING. Afterward, `reject_bond_request_during_bonding`
+            // rejects every subsequent pairing attempt — even normal ones via Android Settings.
             val deadline = System.currentTimeMillis() + bondTimeoutMs
             while (System.currentTimeMillis() < deadline) {
                 delay(500)
                 if (device.bondState == BluetoothDevice.BOND_BONDED) {
-                    Log.i(TAG, "Pairing: erfolgreich gekoppelt (${discovery.address})")
+                    Log.i(TAG, "Pairing: successfully bonded (${discovery.address})")
                     LibrePodsAccessibilityService.autoConfirmPairing = false
                     suppressCardUntil = 0L
                     pairingFlowStartedAt = 0L
@@ -356,16 +356,16 @@ class LibrePodsService: Service() {
                 }
             }
 
-            Log.w(TAG, "Pairing: Timeout – Bond wird abgebrochen, damit der Stack frei wird")
+            Log.w(TAG, "Pairing: timeout — cancelling bond so the stack is freed")
             LibrePodsAccessibilityService.autoConfirmPairing = false
             runCatching {
                 val method = BluetoothDevice::class.java.getMethod("cancelBondProcess")
                 method.isAccessible = true
                 method.invoke(device)
             }.onFailure {
-                Log.w(TAG, "Pairing: cancelBondProcess nicht möglich (${it.javaClass.simpleName})")
+                Log.w(TAG, "Pairing: cancelBondProcess not available (${it.javaClass.simpleName})")
             }
-            // Neuen Versuch erst nach der Abklingzeit zulassen.
+            // Only allow a new attempt after the cooldown.
             bondRequestedFor = null
             suppressCardUntil = 0L
             pairingFlowStartedAt = 0L
@@ -373,28 +373,25 @@ class LibrePodsService: Service() {
     }
 
     /**
-     * Zeigt die Proximity-Karte auch für **ungekoppelte** AirPods.
+     * Shows the proximity card for **unpaired** AirPods as well.
      *
-     * Der bekannte Pfad in [observeConnectionState] setzt zwingend ein [AppleDevice] voraus –
-     * also eine bestehende Classic-Kopplung. Beim ersten Pairing existiert die noch nicht,
-     * deshalb wurde bisher nie eine Karte angezeigt. Dieser Collector wertet stattdessen
-     * [BLEManager.unpairedAirPods] aus.
+     * The existing path in [observeConnectionState] strictly requires an [AppleDevice] —
+     * i.e., an existing Classic bond. During first-time pairing that does not exist yet,
+     * so no card was ever shown. This collector evaluates [BLEManager.unpairedAirPods] instead.
      */
     private fun observeUnpairedAirPods() {
         serviceCoroutineScope.launch {
             bleManager.unpairedAirPods.collect { discovery ->
                 if (discovery == null) {
-                    // Case geschlossen bzw. ausser Reichweite – Karte nur dann schliessen,
-                    // wenn sie von diesem Pfad stammt (sonst wuerde eine Karte fuer ein
-                    // gekoppeltes Geraet mitgerissen).
+                    // Case closed or out of range — only close the card if it originated
+                    // from this path (otherwise a card for a paired device would be closed too).
                     //
-                    // Waehrend einer laufenden Pairing-Suche NICHT schliessen: die
-                    // Classic-Discovery stoppt auf vielen Controllern den LE-Scan, dadurch
-                    // bleiben die Advertisements aus und die Karte wuerde im Sekundentakt
-                    // zu- und aufgehen.
+                    // Do NOT close while a pairing search is active: Classic discovery stops
+                    // LE scanning on many controllers, causing advertisements to drop out and
+                    // the card to flicker closed and open every second.
                     if (unpairedCardShown && pairingDiscoveryReceiver == null) {
                         unpairedCardShown = false
-                        Log.i(TAG, "Ungekoppelte AirPods nicht mehr sichtbar – Karte schliessen")
+                        Log.i(TAG, "Unpaired AirPods no longer visible — closing card")
                         proximityCardWindow.close()
                     }
                     bondRequestedFor = null
@@ -402,34 +399,34 @@ class LibrePodsService: Service() {
                     return@collect
                 }
 
-                // ── Link-Sperre ────────────────────────────────────────────────
+                // ── Link guard ─────────────────────────────────────────────────
                 //
-                // Keine Karte, solange ein AACP-/L2CAP-Link steht – und erst 10 s nach dem
-                // letzten. Sonst poppt sie im Sekundentakt auf, weil die AirPods den
-                // Deckelstatus in jedem Advertisement wiederholen und die App nach jedem
-                // Abbruch sofort neu verbindet.
+                // Do not show the card while an AACP/L2CAP link is active — and only after the
+                // grace period following the last one. Otherwise it pops up every second because
+                // AirPods repeat the lid status in every advertisement and the app reconnects
+                // immediately after every drop.
                 if (!proximityCardAllowed()) return@collect
-                // Haengt die Karte seit ueber einer Minute, blockiert der isVisible-Guard
-                // jede weitere Anzeige. Deshalb hart schliessen.
+                // If the card has been stuck for over a minute, the isVisible guard blocks any
+                // further display. Force-close it.
                 if (proximityCardWindow.isVisible && unpairedCardShown &&
                     System.currentTimeMillis() - unpairedCardShownAt > 60_000L
                 ) {
-                    Log.i(TAG, "Proximity-Karte haengt seit >60 s - schliessen")
+                    Log.i(TAG, "Proximity card stuck for >60 s — closing")
                     unpairedCardShown = false
                     proximityCardWindow.close()
                     return@collect
                 }
-                // Bond-Anforderung auch dann prüfen, wenn die Karte schon sichtbar ist –
-                // sonst würde der Wechsel auf flag=0x07 nach dem Doppeltipp nie gesehen.
+                // Check bond request even when the card is already visible — otherwise the
+                // transition to flag=0x07 after the double tap would never be observed.
                 maybeStartBond(discovery)
 
-                // Während der Dialog-Bestätigung keine Karte zeigen – sie würde den
-                // System-Dialog verdecken, den der Accessibility-Service gerade bedienen soll.
+                // Do not show the card during dialog confirmation — it would cover the system
+                // dialog that the accessibility service is about to interact with.
                 if (LibrePodsAccessibilityService.autoConfirmPairing) return@collect
                 if (System.currentTimeMillis() < suppressCardUntil) return@collect
 
-                // Laufender Pairing-Ablauf: Karte nicht erneut anzeigen. Sie wurde bereits
-                // mit der Anweisung gezeigt und würde sonst den System-Dialog verdecken.
+                // Pairing flow in progress: do not show the card again. It was already shown
+                // with the instruction and would otherwise cover the system dialog.
                 if (pairingFlowStartedAt > 0L) {
                     if (System.currentTimeMillis() - pairingFlowStartedAt < pairingFlowMaxMs) {
                         return@collect
@@ -437,7 +434,7 @@ class LibrePodsService: Service() {
                     pairingFlowStartedAt = 0L
                 }
 
-                // Ein bereits bekanntes Gerät hat Vorrang; im Querformat kein Popup anzeigen.
+                // An already known device takes precedence; suppress popup in landscape orientation.
                 if (proximityCardWindow.isVisible) return@collect
                 if (me.kavishdevar.librepods.xposed.coloros.isDisplayLandscape(this@LibrePodsService)) {
                     return@collect
@@ -447,7 +444,7 @@ class LibrePodsService: Service() {
                 val spec = AirPodsSpecs.getSpec(model)
                 Log.i(
                     TAG,
-                    "Ungekoppelte AirPods erkannt: modelId=0x${discovery.modelId.toString(16)} " +
+                    "Unpaired AirPods detected: modelId=0x${discovery.modelId.toString(16)} " +
                         "→ $model (rssi=${discovery.rssi})"
                 )
                 unpairedCardShown = true
@@ -458,8 +455,8 @@ class LibrePodsService: Service() {
                     spec = spec,
                     onConnect = { showPairingInstruction(discovery, model) },
                     airPodsConnected = false,
-                    // Explizit zurücksetzen: `show()` behält sonst die zuletzt gesetzte
-                    // Anweisung und die Karte würde direkt im „Double tap“-Zustand starten.
+                    // Explicitly reset: otherwise `show()` retains the last instruction text
+                    // and the card would start directly in the "Double tap" state.
                     instructionText = null
                 )
             }
@@ -467,11 +464,10 @@ class LibrePodsService: Service() {
     }
 
     /**
-     * Ersetzt den „Connect“-Button durch die modellabhängige Anweisung.
+     * Replaces the "Connect" button with the model-specific pairing instruction.
      *
-     * Ab AirPods Pro 3 / AirPods 4 (ANC) / AirPods 5 genügt ein doppeltes Tippen auf das
-     * Case; ältere Modelle verlangen, die Taste an der Rückseite zu halten, bis die LED
-     * weiß blinkt.
+     * Starting with AirPods Pro 3 / AirPods 4 (ANC) / AirPods 5, a double tap on the case
+     * suffices; older models require holding the button on the back until the LED flashes white.
      */
     private fun showPairingInstruction(
         discovery: BLEManager.UnpairedAirPods,
@@ -482,7 +478,7 @@ class LibrePodsService: Service() {
         } else {
             getString(me.kavishdevar.librepods.R.string.hold_button_until_led_flashes)
         }
-        Log.i(TAG, "Pairing-Anweisung für $model: $instruction")
+        Log.i(TAG, "Pairing instruction for $model: $instruction")
         pairingFlowStartedAt = System.currentTimeMillis()
 
         val spec = AirPodsSpecs.getSpec(model)
@@ -495,86 +491,86 @@ class LibrePodsService: Service() {
             instructionText = instruction
         )
 
-        // Kein startPairingSearch() mehr: die Classic-Inquiry hält den LE-Scan an, und die
-        // BD_ADDR liefert bereits das Advertisement im Pairing-Mode (flag != 0x01).
+        // No startPairingSearch() anymore: Classic inquiry pauses LE scanning, and the
+        // BD_ADDR is already provided by the pairing-mode advertisement (flag != 0x01).
     }
 
     /**
-     * Automatisches Koppeln, sobald das Advertisement den Pairing-Mode meldet.
+     * Automatic pairing as soon as the advertisement reports pairing mode.
      *
-     * Messung am Gerät: nach dem Doppeltipp wechselt `mfr[2]` von `0x01` auf `0x07`, und die
-     * AirPods advertisen dabei mit ihrer **öffentlichen** BD_ADDR (`30:0E:43:4E:6A:48`).
-     * Damit ist weder eine Classic-Inquiry noch eine Adressauflösung nötig.
+     * Observed on device: after double-tapping, `mfr[2]` changes from `0x01` to `0x07`,
+     * and the AirPods advertise using their **public** BD_ADDR (`30:0E:43:4E:6A:48`).
+     * Neither Classic inquiry nor address resolution is needed.
      */
     private val autoPairingEnabled = true
 
-    /** Adresse, für die bereits ein Bond angefordert wurde (verhindert Wiederholungen). */
+    /** Address for which a bond has already been requested (prevents duplicates). */
     private var bondRequestedFor: String? = null
 
-    /** Zeitpunkt des letzten Bond-Versuchs – verhindert Hämmern auf dem Stack. */
+    /** Timestamp of the last bond attempt — prevents hammering the stack. */
     private var lastBondAttemptAt = 0L
 
     /**
-     * Bis zu diesem Zeitpunkt keine Proximity-Karte zeigen.
+     * Suppress proximity card until this timestamp.
      *
-     * Nötig, weil `LibrePodsAccessibilityService.autoConfirmPairing` nach dem Klick sofort
-     * auf `false` geht – danach würde die nächste Advertisement die Karte wieder über den
-     * System-Dialog legen. Erst wenn der Bond durch ist oder der Timeout greift, darf die
-     * Karte zurückkommen.
+     * Necessary because `LibrePodsAccessibilityService.autoConfirmPairing` flips back to
+     * `false` immediately after clicking — without this, the next advertisement would place
+     * the card back over the system dialog. The card may only return once bonding succeeds
+     * or times out.
      */
     private var suppressCardUntil = 0L
 
     /**
-     * Beginn des Pairing-Ablaufs (Tippen auf „Connect“), `0` = kein Ablauf aktiv.
+     * Start of the pairing flow (tapping "Connect"), `0` = no flow active.
      *
-     * Solange gesetzt, wird die Karte **nicht** erneut angezeigt – auch nicht, wenn ein
-     * anderer Pfad (bekanntes Gerät, neue Advertisement) sie zeigen will. Der Ablauf endet
-     * mit erfolgreicher Kopplung oder nach [PAIRING_FLOW_MAX_MS].
+     * While set, the card is **not** shown again — even if another path (known device, new
+     * advertisement) tries to display it. The flow ends upon successful pairing or after
+     * [pairingFlowMaxMs].
      */
     private var pairingFlowStartedAt = 0L
 
-    /** Nach dieser Zeit gilt der Pairing-Ablauf als abgebrochen. */
+    /** After this duration the pairing flow is considered aborted. */
     private val pairingFlowMaxMs = 60_000L
 
     /**
-     * Ab dieser Dauer gilt eine bestehende Verbindung als „echt“ und nicht mehr als Flattern.
+     * Duration after which an existing connection is considered "real" rather than flapping.
      *
-     * Regel für die Karte beim Deckelöffnen: sie erscheint **jedes Mal**, außer es stand
-     * vorher länger als diese Zeit eine L2CAP-/Bluetooth-Verbindung – dann ist das Gerät
-     * bereits verbunden und es gibt nichts zu zeigen.
+     * Rule for the lid-open card: it appears **every time**, unless an L2CAP/Bluetooth link
+     * had already been up longer than this — in that case the device is already connected
+     * and there is nothing to show.
      */
     private val linkStableMs = 5_000L
 
     /**
-     * Sperrfrist nach dem Ende einer solchen „echten“ Verbindung.
+     * Cooldown after such a "real" connection ends.
      *
-     * Erst diese Zeit nach dem letzten stabilen Link darf die Karte wieder erscheinen.
+     * The card may only reappear once this grace period has elapsed after the last stable link.
      */
     private val linkReleaseGraceMs = 1_500L
 
-    /** Beginn der aktuell laufenden Verbindung je Gerät. */
+    /** Start time of the currently active connection per device. */
     private val linkStartedAt = java.util.concurrent.ConcurrentHashMap<MacAddress, Long>()
 
-    /** Ende der letzten Verbindung, die länger als [linkStableMs] bestand – je Gerät. */
+    /** End time of the last connection that lasted longer than [linkStableMs] — per device. */
     private val lastStableLinkEndAt = java.util.concurrent.ConcurrentHashMap<MacAddress, Long>()
 
     /**
-     * `true`, wenn die Karte gerade **nicht** erscheinen darf.
+     * `true` when the card must **not** appear right now.
      *
-     * 1. Eine Verbindung steht und dauert schon länger als [linkStableMs].
-     * 2. Eine solche Verbindung ist vor weniger als [linkReleaseGraceMs] zu Ende gegangen.
+     * 1. A connection is active and has already lasted longer than [linkStableMs].
+     * 2. Such a connection ended less than [linkReleaseGraceMs] ago.
      *
-     * Eine **frische** Verbindung blockiert bewusst nicht: genau in dem Moment öffnet man
-     * den Deckel, und die App verbindet sofort mit.
+     * A **fresh** connection intentionally does not block: that is the exact moment the user
+     * opens the lid and the app connects along with it.
      */
     private fun proximityCardBlockedByLink(): Boolean {
         val now = System.currentTimeMillis()
         devices.value.values.filterIsInstance<AppleDevice>().forEach { device ->
             val mac = device.macAddress
             if (device.connectionState.value == ConnectionState.CONNECTED) {
-                // Kein Eintrag = Dauer unbekannt (z. B. direkt nach einem Dienststart).
-                // Konservativ blocken, sonst zeigt die Karte nach jedem App-Neustart
-                // einmal, obwohl die AirPods längst verbunden sind.
+                // No entry = unknown duration (e.g., right after service start).
+                // Block conservatively; otherwise the card pops up once after every app restart
+                // even though the AirPods have long been connected.
                 val began = linkStartedAt[mac] ?: return true
                 if (now - began >= linkStableMs) return true
             } else {
@@ -585,14 +581,14 @@ class LibrePodsService: Service() {
         return false
     }
 
-    /** Bequemer Lesefluss an den Aufrufstellen. */
+    /** Convenience helper for readability at call sites. */
     private fun proximityCardAllowed(): Boolean = !proximityCardBlockedByLink()
 
     /**
-     * Verfolgt Beginn und Ende der Verbindung je Gerät.
+     * Tracks the start and end of connections per device.
      *
-     * Nötig, weil die Karten-Pfade nur bei Ereignissen laufen: ohne diesen Takt wüsste die
-     * Sperre weder, wie lange eine Verbindung schon steht, noch wann sie geendet hat.
+     * Necessary because the card paths only run on events: without this polling loop, the
+     * guard would know neither how long a connection has been up nor when it ended.
      */
     private fun observeLinkPresence() {
         serviceCoroutineScope.launch {
@@ -607,9 +603,9 @@ class LibrePodsService: Service() {
 
                 connected.forEach { mac ->
                     if (linkStartedAt.containsKey(mac)) return@forEach
-                    // Beim Dienststart ist die tatsächliche Linkdauer unbekannt: als
-                    // „steht schon lange“ (0) eintragen, damit die Karte nicht sofort
-                    // erscheint, nur weil der Dienst neu gestartet ist.
+                    // At service start the actual link duration is unknown: record as
+                    // "already up for a long time" (0) so the card does not pop up
+                    // immediately just because the service restarted.
                     linkStartedAt[mac] = if (firstPoll) 0L else now
                 }
 
@@ -626,10 +622,10 @@ class LibrePodsService: Service() {
         }
     }
 
-    /** Wie lange auf `BOND_BONDED` gewartet wird, bevor abgebrochen wird. */
+    /** How long to wait for `BOND_BONDED` before cancelling. */
     private val bondTimeoutMs = 30_000L
 
-    /** Mindestabstand zwischen zwei Bond-Versuchen. */
+    /** Minimum interval between two bond attempts. */
     private val bondRetryCooldownMs = 60_000L
 
     // ────────────────────────── Pairing ──────────────────────────
@@ -638,14 +634,14 @@ class LibrePodsService: Service() {
     private var pairingSearchTimeout: Job? = null
 
     /**
-     * Startet die Classic-Discovery, um die **BD_ADDR** der AirPods zu finden.
+     * Starts Classic discovery to find the AirPods' **BD_ADDR**.
      *
-     * Über BLE sehen wir nur eine RPA, die sich nicht verbinden lässt. Im Pairing-Mode
-     * melden sich die AirPods zusätzlich über Classic mit Klarnamen – daraus beziehen wir
-     * die Adresse für [BluetoothDevice.createBond].
+     * Over BLE we only see an RPA that cannot be connected to. In pairing mode, AirPods
+     * also advertise over Classic with their readable name — we obtain the address for
+     * [BluetoothDevice.createBond] from that.
      *
-     * Der System-Dialog wird nicht unterdrückt, sondern vom Accessibility-Service
-     * bestätigt ([LibrePodsAccessibilityService.autoConfirmPairing]).
+     * The system dialog is not suppressed, but confirmed by the accessibility service
+     * ([LibrePodsAccessibilityService.autoConfirmPairing]).
      */
     private fun startPairingSearch() {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter ?: return
@@ -661,19 +657,19 @@ class LibrePodsService: Service() {
                 val name = device.name ?: return
                 if (!looksLikeAppleHeadphones(name)) return
 
-                Log.i(TAG, "Pairing: Kandidat '$name' (${device.address})")
+                Log.i(TAG, "Pairing: candidate '$name' (${device.address})")
                 stopPairingSearch()
                 LibrePodsAccessibilityService.beginPairing(device.name)
                 val started = device.createBond()
                 Log.i(TAG, "Pairing: createBond() -> $started")
                 if (started) {
-                    // Der System-Dialog uebernimmt ab hier; die Karte hat ihren Zweck erfuellt.
+                    // The system dialog takes over from here; the card has served its purpose.
                     unpairedCardShown = false
                     proximityCardWindow.close()
                     serviceCoroutineScope.launch {
                         delay(20.seconds)
                         if (LibrePodsAccessibilityService.autoConfirmPairing) {
-                            Log.i(TAG, "Pairing: kein Dialog erschienen – Auto-Bestaetigung aus")
+                            Log.i(TAG, "Pairing: no dialog appeared — disabling auto-confirmation")
                             LibrePodsAccessibilityService.autoConfirmPairing = false
                         }
                     }
@@ -688,15 +684,15 @@ class LibrePodsService: Service() {
         val started = try {
             adapter.startDiscovery()
         } catch (e: Exception) {
-            Log.w(TAG, "Pairing: startDiscovery fehlgeschlagen", e)
+            Log.w(TAG, "Pairing: startDiscovery failed", e)
             false
         }
-        Log.i(TAG, "Pairing: Discovery gestartet -> $started")
+        Log.i(TAG, "Pairing: discovery started -> $started")
 
         pairingSearchTimeout = serviceCoroutineScope.launch {
             delay(30.seconds)
             if (pairingDiscoveryReceiver != null) {
-                Log.i(TAG, "Pairing: Discovery-Timeout – keine AirPods gefunden")
+                Log.i(TAG, "Pairing: discovery timeout — no AirPods found")
                 LibrePodsAccessibilityService.autoConfirmPairing = false
                 stopPairingSearch()
             }
@@ -713,7 +709,7 @@ class LibrePodsService: Service() {
         }
     }
 
-    /** AirPods und Beats melden sich im Pairing-Mode mit diesen Namen. */
+    /** AirPods and Beats advertise with these names in pairing mode. */
     private fun looksLikeAppleHeadphones(name: String): Boolean {
         val n = name.lowercase()
         return n.contains("airpods") || n.contains("beats") || n.contains("powerbeats")
@@ -791,10 +787,10 @@ class LibrePodsService: Service() {
             if (state == TelephonyManager.CALL_STATE_RINGING) {
                 isCallRinging = true
                 attemptConnect("phone")
-                // Bewusst nur ein **verbundenes** Gerät: der frühere Fallback auf
-                // „irgendein bekanntes AppleDevice“ ließ Toast und Gestenerkennung auch
-                // ohne AirPods anlaufen. Ohne AACP-Verbindung kommen aber keine
-                // Sensordaten an, die Geste könnte also nie auslösen.
+                // Intentionally only a **connected** device: the previous fallback to
+                // "any known AppleDevice" started the toast and gesture detection even
+                // without AirPods connected. Without an AACP link no sensor data arrives,
+                // so the gesture could never trigger.
                 val connectedDevice = connectedAppleDevice()
 
                 if (connectedDevice != null) {
@@ -842,7 +838,7 @@ class LibrePodsService: Service() {
                         }
                     }
                 } else {
-                    Log.i(TAG, "Incoming call ringing, aber keine AirPods verbunden – keine Kopfgesten")
+                    Log.i(TAG, "Incoming call ringing, but no AirPods connected — skipping head gestures")
                 }
             } else {
                 if (isCallRinging) {
@@ -858,11 +854,11 @@ class LibrePodsService: Service() {
     }
 
     /**
-     * Das aktuell **verbundene** Apple-Gerät, oder `null`, wenn keines verbunden ist.
+     * The currently **connected** Apple device, or `null` if none is connected.
      *
-     * Kopfgesten (Toast, Erkennung) dürfen nur bei einer stehenden AACP-Verbindung
-     * aktiviert werden – sonst verspricht der Toast etwas, das technisch nicht passieren
-     * kann, und die Erkennung läuft auf einem Gerät ohne Datenquelle.
+     * Head gestures (toast, detection) must only be enabled when an AACP link is active —
+     * otherwise the toast promises something technically impossible and detection runs on a
+     * device with no data source.
      */
     private fun connectedAppleDevice(): AppleDevice? =
         _devices.value.values
@@ -922,6 +918,12 @@ class LibrePodsService: Service() {
         registerBluetoothReceivers()
 
         loadDevices()
+        updateWidgets()
+        serviceCoroutineScope.launch {
+            ownerKeepAliveManager.state.collect {
+                updateWidgets()
+            }
+        }
 
         val initialConnectedApple = devices.value.values
             .filterIsInstance<AppleDevice>()
@@ -1015,41 +1017,26 @@ class LibrePodsService: Service() {
 
                 LibrePodsIntents.ACTION_CONNECT -> {
                     val macAddress = intent.getStringExtra(LibrePodsIntents.Extras.MAC_ADDRESS)?.let { raw ->
-                    if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(raw.uppercase())) return START_NOT_STICKY
-                    MacAddress(raw.uppercase())
-                }
-                    val device = devices.value[macAddress]
-                    device?.connect()
+                        if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(raw.uppercase())) return START_NOT_STICKY
+                        MacAddress(raw.uppercase())
+                    }
+                    handleConnectFromWidget(macAddress)
                 }
                 LibrePodsIntents.ACTION_SET_ANC_MODE -> {
-                val appWidgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1)
+                    val appWidgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1)
                     val macAddress = intent.getStringExtra(LibrePodsIntents.Extras.MAC_ADDRESS)?.let { raw ->
-                    if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(raw.uppercase())) return START_NOT_STICKY
-                    MacAddress(raw.uppercase())
-                }
-
-                    val ancMode = intent.getIntExtra(LibrePodsIntents.Extras.ANC_MODE, -1)
-                    val device =
-                        widgetConfigRepository.widgetConfigs.value.find { it.appWidgetId == appWidgetId }
-                            ?.let { config ->
-                                devices.value[config.macAddress]
-                            } ?: devices.value[macAddress]
-                        ?: devices.value.values.firstOrNull { it.connectionState.value == ConnectionState.CONNECTED }
-
-                    if (device != null && ancMode in 1..4) {
-                        Log.i(
-                            TAG,
-                            "Setting ANC mode to $ancMode for device ${device.macAddress.toRedactedString()}"
-                        )
-                        when (device) {
-                            is AppleDevice -> device.setControlCommand(
-                                ControlCommandIdentifier.LISTENING_MODE,
-                                ancMode
-                            )
-                        }
-                    } else {
-                        Log.w(TAG, "No connected Apple device found or invalid ANC mode: $ancMode")
+                        if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(raw.uppercase())) return START_NOT_STICKY
+                        MacAddress(raw.uppercase())
                     }
+                    val ancMode = intent.getIntExtra(LibrePodsIntents.Extras.ANC_MODE, -1)
+                    handleSetAncModeFromWidget(appWidgetId, ancMode, macAddress)
+                }
+                LibrePodsIntents.ACTION_CYCLE_ANC_MODE -> {
+                    val macAddress = intent.getStringExtra(LibrePodsIntents.Extras.MAC_ADDRESS)?.let { raw ->
+                        if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(raw.uppercase())) return START_NOT_STICKY
+                        MacAddress(raw.uppercase())
+                    }
+                    handleCycleAncOrConnectFromWidget(macAddress)
                 }
             }
         }
@@ -1067,6 +1054,11 @@ class LibrePodsService: Service() {
                 Intent.ACTION_SCREEN_OFF -> bleManager.setScreenInteractive(false)
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateWidgets()
     }
 
     override fun onDestroy() {
@@ -1131,9 +1123,9 @@ class LibrePodsService: Service() {
 
     private fun onDeviceDisconnected(mac: MacAddress) {
         Log.i(TAG, "Device disconnected: $mac")
-        // Eine offene CA-Pause darf nicht auf ein späteres Wiederverbinden „warten“.
+        // An open CA pause must not "wait" for a later reconnect.
         if (conversationPauseDevice == mac) conversationPauseDevice = null
-        // Ein laufender HRM-Startversuch ist mit dieser Verbindung hinfällig.
+        // Any ongoing HRM start attempt is obsolete for this connection.
         heartRateStartJob?.cancel()
         a2dpSuspendRecoveryJob?.cancel()
         a2dpSuspendRecoveryJob = null
@@ -1165,12 +1157,12 @@ class LibrePodsService: Service() {
     private val bluetoothReceiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
         override fun onReceive(context: Context?, intent: Intent) {
-            // Bewusst **nicht** auf dem Main-Thread ausführen.
+            // Intentionally do **not** run on the main thread.
             //
-            // onDeviceConnected() ruft Shizuku-Binder (setConnectionPolicy), die Datenbank
-            // und device.connect(). Im Mitschnitt brauchte dieser Receiver dadurch bis zu
-            // 36 s – das blockiert den Main-Thread und lässt die Proximity-Karte einfrieren
-            // („dynamic_receiver cost time = 22064“ + dumpMsgWhenAnr).
+            // onDeviceConnected() calls Shizuku Binder (setConnectionPolicy), the database,
+            // and device.connect(). In traces this receiver took up to 36 s as a result —
+            // blocking the main thread and freezing the proximity card
+            // ("dynamic_receiver cost time = 22064" + dumpMsgWhenAnr).
             serviceCoroutineScope.launch(Dispatchers.IO) {
                 handleBluetoothBroadcast(intent)
             }
@@ -1533,6 +1525,7 @@ class LibrePodsService: Service() {
                     it.connectionState.value == ConnectionState.CONNECTED
                 }
                 bleManager.setL2capConnected(anyConnected)
+                updateWidgets()
                 if (device is AppleDevice && ownsPopup(device) && proximityCardWindow.isVisible) {
                     proximityCardWindow.updateConnectionState(state == ConnectionState.CONNECTED)
                 }
@@ -1685,14 +1678,14 @@ class LibrePodsService: Service() {
     }
 
     /**
-     * Startet die Herzfrequenz-Messung automatisch, sobald sie eingeschaltet ist
-     * (`hrmAutoStart` oder der Herzfrequenz-Alarm) und die AirPods verbunden sind.
+     * Automatically starts heart-rate monitoring as soon as it is enabled
+     * (`hrmAutoStart` or the heart-rate alert) and the AirPods are connected.
      *
-     * Bewusst ein eigener Collector statt eines Checks beim Verbinden: die Einstellungen
-     * kommen asynchron aus der Datenbank, die AACP-Verbindung steht zu einem anderen
-     * Zeitpunkt – ein einzelner Check läge je nach Timing daneben. Ausgelöst wird nur bei
-     * einem Verbindungsaufbau oder beim Einschalten der Option, damit ein bewusstes
-     * Stoppen der Messung nicht sofort wieder gestartet wird.
+     * Intentionally a dedicated collector instead of a check on connect: settings
+     * arrive asynchronously from the database and the AACP link comes up at a different
+     * time — a single check would miss depending on timing. Triggers only on connection
+     * establishment or when the option is turned on, so deliberately stopping measurement
+     * does not immediately restart it.
      */
     private fun observeAutoHeartRate(device: AppleDevice) {
         serviceCoroutineScope.launch {
@@ -1726,7 +1719,7 @@ class LibrePodsService: Service() {
                     ) {
                         Log.i(
                             TAG,
-                            "hrmAutoStart aktiv – starte Herzfrequenz-Messung für " +
+                            "hrmAutoStart active — starting heart-rate monitoring for " +
                                 device.macAddress.toRedactedString()
                         )
                         startHeartRateWithRetries(device)
@@ -1736,38 +1729,36 @@ class LibrePodsService: Service() {
     }
 
     /**
-     * Startet die Herzfrequenz-Messung und fasst nach, wenn binnen [hrmStartTimeoutMs] kein
-     * Wert ankommt.
+     * Starts heart-rate monitoring and retries if no reading arrives within [hrmStartTimeoutMs].
      *
-     * Der Start wird direkt beim Verbindungsaufbau gesendet – zu einem Zeitpunkt, an dem die
-     * AACP-Sitzung noch initialisiert (`connectService4`, Feature-Capabilities, Magic Keys)
-     * und das Sensor-Buddy womöglich noch mit Head Tracking beschäftigt ist. In genau diesem
-     * Fenster geht das Kommando regelmäßig verloren, ohne dass die AirPods einen Fehler
-     * melden; deshalb fällt die Messung nur „selten“ an. Der Versuch wird darum bis zu
-     * [hrmStartAttempts]-mal im 10-s-Takt wiederholt.
+     * The start command is sent right at connection time — while the AACP session is still
+     * initializing (`connectService4`, feature capabilities, Magic Keys) and the sensor buddy
+     * may still be busy with head tracking. In that window the command is frequently dropped
+     * without AirPods reporting an error, causing measurements to start only "rarely".
+     * Therefore, the attempt is repeated up to [hrmStartAttempts] times at 10 s intervals.
      */
     private fun startHeartRateWithRetries(device: AppleDevice) {
         heartRateStartJob?.cancel()
         heartRateStartJob = serviceCoroutineScope.launch {
             repeat(hrmStartAttempts) { attempt ->
                 if (device.connectionState.value != ConnectionState.CONNECTED) {
-                    Log.i(TAG, "HRM-Start abgebrochen: Gerät nicht verbunden")
+                    Log.i(TAG, "HRM start aborted: device not connected")
                     return@launch
                 }
                 if (device.state.value.hrmState == BuddyState.ACTIVE) {
-                    Log.i(TAG, "HRM läuft bereits – kein weiterer Versuch")
+                    Log.i(TAG, "HRM already running — no further attempt")
                     return@launch
                 }
 
-                // Nur auf **neue** Werte warten: ein alter Sample aus einer früheren
-                // Sitzung darf den Versuch nicht fälschlich als erfolgreich werten.
+                // Wait only for **new** readings: a stale sample from an earlier
+                // session must not falsely mark the attempt as successful.
                 val previousTimestamp = device.state.value.currentHeartRate?.timestamp
 
                 val sent = device.startHr()
                 Log.i(
                     TAG,
-                    "HRM-Start Versuch ${attempt + 1}/$hrmStartAttempts " +
-                        "gesendet=$sent (${device.macAddress.toRedactedString()})"
+                    "HRM start attempt ${attempt + 1}/$hrmStartAttempts " +
+                        "sent=$sent (${device.macAddress.toRedactedString()})"
                 )
 
                 val sample = withTimeoutOrNull(hrmStartTimeoutMs) {
@@ -1778,17 +1769,17 @@ class LibrePodsService: Service() {
                 }
 
                 if (sample != null) {
-                    Log.i(TAG, "HRM liefert Werte (${sample.bpm} bpm)")
+                    Log.i(TAG, "HRM delivering readings (${sample.bpm} bpm)")
                     return@launch
                 }
 
                 Log.w(
                     TAG,
-                    "Kein Herzfrequenzwert nach ${hrmStartTimeoutMs / 1000} s – neuer Versuch"
+                    "No heart-rate reading after ${hrmStartTimeoutMs / 1000} s — retrying"
                 )
             }
 
-            Log.w(TAG, "HRM-Start nach $hrmStartAttempts Versuchen aufgegeben")
+            Log.w(TAG, "HRM start abandoned after $hrmStartAttempts attempts")
         }
     }
 
@@ -1829,6 +1820,13 @@ class LibrePodsService: Service() {
         val spec = AirPodsSpecs.getSpec(device.metadata.value.model)
         if (spec.caseImageRes == null) return true // Over-ear headset (e.g. AirPods Max)
         if (state.componentState.any { it.status == ComponentStatus.IN_CASE }) return true
+        // If BLE 0x07 reports either bud as CHARGING / OPTIMIZED_CHARGING, that bud is physically
+        // inside the charging case even if cached componentState still reports OUT_OF_EAR.
+        if (state.battery.any {
+                (it.component == BatteryComponent.LEFT || it.component == BatteryComponent.RIGHT) &&
+                    (it.status == BatteryStatus.CHARGING || it.status == BatteryStatus.OPTIMIZED_CHARGING)
+            }
+        ) return true
         // When disconnected (before AACP reports component placement), BLE 0x07 may only carry
         // caseLidOpen + battery levels without explicit IN_CASE yet. Allow popup unless both buds
         // are explicitly known to be OUT_OF_EAR / IN_EAR.
@@ -1852,12 +1850,14 @@ class LibrePodsService: Service() {
                     val old = previous
                     previous = state
                     val opened = state.caseLidOpen && !old.caseLidOpen
+                    val closed = old.caseLidOpen && !state.caseLidOpen
                     val inEar = state.componentState.any { it.status == ComponentStatus.IN_EAR }
                     val now = android.os.SystemClock.elapsedRealtime()
                     val bleSilentOver3s = lastHandled > 0L && (now - lastHandled) > 3_000L
-                    // Reset one-shot popup lock ONLY when the lid is actually closed (and BLE silent >3s)
-                    // or when a bud is inserted into an ear. Never reset while caseLidOpen == true!
-                    if (!state.caseLidOpen && bleSilentOver3s) {
+                    // Reset one-shot popup lock whenever the lid actually closed OR BLE has been
+                    // silent for >3s (AirPods often stop advertising on lid close without emitting
+                    // caseLidOpen=false, which otherwise left shownInCurrentOpen stuck at true!).
+                    if (bleSilentOver3s || (closed && !state.caseLidOpen)) {
                         shownInCurrentOpen = false
                         pendingLidOpenForBattery = false
                     }
@@ -1891,29 +1891,9 @@ class LibrePodsService: Service() {
                         proximityCardWindow.updateBatteries(state.battery)
                     }
                     val canShowPopupData = hasValidBudBattery(state) && hasBudInCase(device, state)
-                    if (!me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(this@LibrePodsService)) {
-                        if (seen > lastHandled && seen > 0L) {
-                            session.receive(seen, now)
-                            lastHandled = seen
-                        }
-                        if (!state.caseLidOpen) pendingLidOpenForBattery = false
-                        if (opened && !shownInCurrentOpen && !session.isDismissed(now)) {
-                            if (canShowPopupData) {
-                                pendingLidOpenForBattery = false
-                                shownInCurrentOpen = true
-                                showProximityCardOnLidOpen(device, state)
-                            } else {
-                                pendingLidOpenForBattery = true
-                            }
-                        } else if (pendingLidOpenForBattery && !shownInCurrentOpen && state.caseLidOpen && canShowPopupData && !session.isDismissed(now)) {
-                            pendingLidOpenForBattery = false
-                            shownInCurrentOpen = true
-                            showProximityCardOnLidOpen(device, state)
-                        } else if (ours && old.caseLidOpen && !state.caseLidOpen) {
-                            scheduleProximityCardClose(device)
-                        }
-                        return@collect
-                    }
+                    val colorOsEnabled =
+                        me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(this@LibrePodsService)
+
                     if (unpairedCardShown) return@collect
                     val budEnteredCase = hasBudInCase(device, state) && !hasBudInCase(device, old)
                     if (!canShowPopupData && !(ours && proximityCardWindow.isVisible)) {
@@ -1926,6 +1906,9 @@ class LibrePodsService: Service() {
                             session.receive(seen, now)
                             lastHandled = seen
                         }
+                        if (!colorOsEnabled && ours && closed) {
+                            scheduleProximityCardClose(device)
+                        }
                         return@collect
                     }
 
@@ -1936,17 +1919,23 @@ class LibrePodsService: Service() {
                         isNew
                     } else false
 
-                    // Trigger ONCE per open-lid session (either via fresh BLE or AACP lid-open /
-                    // bud-placed-in-case / delayed-battery). Once shownInCurrentOpen is true,
-                    // never reopen until lid closes (>3s BLE silence) or in-ear is detected!
-                    val aacpTrigger = (opened || budEnteredCase || pendingLidOpenForBattery) &&
+                    // Trigger ONCE per open-lid session (either via fresh BLE after >3s silence, or
+                    // via lid-open / bud-placed-in-case / delayed-battery). Works identically and
+                    // instantaneously for BOTH ColorOS and non-ColorOS bottom popups!
+                    val stateTrigger = (opened || budEnteredCase || pendingLidOpenForBattery) &&
                         !session.isDismissed(now) &&
                         (state.caseLidOpen || (seen > 0L && now - seen < 3_000L))
 
-                    if (!shownInCurrentOpen && (newBleSession || aacpTrigger) && (!proximityCardWindow.isVisible || ours)) {
+                    if (!shownInCurrentOpen && (newBleSession || stateTrigger) && (!proximityCardWindow.isVisible || ours)) {
                         pendingLidOpenForBattery = false
                         shownInCurrentOpen = true
-                        showProximityCard(device, state)
+                        if (colorOsEnabled) {
+                            showProximityCard(device, state)
+                        } else {
+                            showProximityCardOnLidOpen(device, state)
+                        }
+                    } else if (!colorOsEnabled && ours && closed) {
+                        scheduleProximityCardClose(device)
                     }
                     if (!ownsPopup(device) || !proximityCardWindow.isVisible) return@collect
                     val closeDelay = session.remaining(now).takeIf { it > 0L } ?: 3_000L
@@ -1987,12 +1976,11 @@ class LibrePodsService: Service() {
 
 
 
-                // Conversation Awareness ebenfalls VOR der `when`-Kette behandeln.
+                // Handle Conversation Awareness BEFORE the `when` chain as well.
                 //
-                // Beim Gesprächsbeginn ändern sich der CA-Zustand **und** der Listening Mode
-                // (Wechsel auf Transparenz) in derselben Emission. Innerhalb der Kette gewann
-                // dann der `controlStates`-Zweig, die CA-Behandlung wurde übersprungen und die
-                // Wiedergabe lief einfach weiter.
+                // When speech starts, the CA state **and** listening mode (switch to Transparency)
+                // change in the same emission. Inside the chain, the `controlStates` branch won,
+                // skipping CA handling and leaving media playing.
                 if (state.conversationAwarenessState != previousState.conversationAwarenessState) {
                     Log.i(
                         TAG,
@@ -2028,8 +2016,8 @@ class LibrePodsService: Service() {
                         }
                     }
 
-                    // Zusätzlich zur Lautstärkeabsenkung: Wiedergabe pausieren, solange
-                    // das Gespräch läuft (Einstellung, standardmäßig aus).
+                    // In addition to volume ducking: pause media playback while the
+                    // conversation is ongoing (setting, disabled by default).
                     handleConversationAwarenessMedia(
                         device = device,
                         caState = state.conversationAwarenessState,
@@ -2037,9 +2025,9 @@ class LibrePodsService: Service() {
                     )
                 }
 
-                // Zweiter Auslöser zum Fortsetzen: Rückkehr aus dem Transparenz-Modus, den
-                // die AirPods während des Gesprächs halten (1 = Off, 2 = ANC, 3 = Transparenz,
-                // 4 = Adaptiv). Kommt kein Endpaket an, wird dadurch trotzdem fortgesetzt.
+                // Second trigger to resume: returning from Transparency mode, which
+                // AirPods hold during a conversation (1 = Off, 2 = ANC, 3 = Transparency,
+                // 4 = Adaptive). If no end packet arrives, playback still resumes.
                 val listeningModeNow =
                     state.controlStates[ControlCommandIdentifier.LISTENING_MODE]?.getOrNull(0)
                 val listeningModeBefore =
@@ -2172,15 +2160,16 @@ class LibrePodsService: Service() {
                             appleRepository.saveCacheFromState(device.macAddress, state)
                         }
 
-                        Log.d(TAG, "updating notification")
+                        Log.d(TAG, "updating notification and widgets")
                         updateDeviceNotification(device = device)
+                        updateWidgets()
                     }
 
                     state.currentHeartRate?.timestamp != previousState.currentHeartRate?.timestamp -> {
                         state.currentHeartRate?.let { heartRateSample ->
-                            // Nur jedes 20. Sample loggen: Herzfrequenz kommt im Sekundentakt
-                            // und frisst sonst die Log-Quote des Prozesses (LOG_FLOWCTRL),
-                            // wodurch echte Ereignisse wie Abbrüche verworfen werden.
+                            // Log only every 20th sample: heart rate arrives once per second
+                            // and otherwise exhausts the process log quota (LOG_FLOWCTRL),
+                            // causing real events like disconnects to be dropped.
                             if (heartRateLogCounter++ % 20L == 0L) {
                                 Log.d(
                                     TAG,
@@ -2195,8 +2184,8 @@ class LibrePodsService: Service() {
                                 alertThreshold = deviceSettings.hrmAlertThreshold
                             )
 
-                            // Workout mitzeichnen, sofern eines läuft. Der Zustand ist ein
-                            // StateFlow – der Collector unten aktualisiert Notification und UI.
+                            // Record into workout if one is running. State is a StateFlow —
+                            // the collector below updates the notification and UI.
                             workoutManager.record(heartRateSample)
                         }
                     }
@@ -2231,14 +2220,12 @@ class LibrePodsService: Service() {
     }
 
     /**
-     * Zeigt die Proximity-Karte beim Deckelöffnen.
+     * Shows the proximity card on lid open.
      *
-     * Die Prüfung „beide Buds im Case“ (Einstellung `requireBothBudsInCase`) hing früher am
-     * Ladezustand (`status == CHARGING`/`IN_CASE`). Sind die Buds voll und lädt nichts,
-     * fällt beides weg und die Karte blieb aus, obwohl der Deckel offen war. Jetzt blockiert
-     * nur noch ein eindeutiger Gegenbeweis: ein Bud, der als „im Ohr“ gemeldet ist.
-     *
-
+     * The "both buds in case" check (`requireBothBudsInCase` setting) previously relied on
+     * charging state (`status == CHARGING`/`IN_CASE`). When the buds are full and not
+     * charging, both drop away and the card stayed hidden even with the lid open. Now only
+     * clear counter-evidence blocks it: a bud reported as "in ear".
      */
     private fun showProximityCardOnLidOpen(
         device: AppleDevice,
@@ -2247,7 +2234,7 @@ class LibrePodsService: Service() {
         if (me.kavishdevar.librepods.xposed.coloros.isDisplayLandscape(this)) {
             Log.i(
                 TAG,
-                "Gerät im Querformat – Bottom-Popup unterdrückt (${device.macAddress.toRedactedString()})"
+                "Device in landscape — bottom popup suppressed (${device.macAddress.toRedactedString()})"
             )
             return
         }
@@ -2261,8 +2248,8 @@ class LibrePodsService: Service() {
         ) {
             Log.i(
                 TAG,
-                "Deckel offen, aber Verbindung steht/stand (>3 s bzw. <3 s beendet) " +
-                    "– keine Karte (${device.macAddress.toRedactedString()})"
+                "Lid open, but connection is/was active (>3 s or ended <3 s ago) " +
+                    "— no card (${device.macAddress.toRedactedString()})"
             )
             return
         }
@@ -2270,7 +2257,7 @@ class LibrePodsService: Service() {
         if (state.componentState.any { it.status == ComponentStatus.IN_EAR }) {
             Log.i(
                 TAG,
-                "Deckel offen, aber ein Bud ist im Ohr – keine Karte " +
+                "Lid open, but a bud is in ear — no card " +
                     "(${device.macAddress.toRedactedString()})"
             )
             return
@@ -2283,14 +2270,14 @@ class LibrePodsService: Service() {
         if (me.kavishdevar.librepods.xposed.coloros.isDisplayLandscape(this)) {
             Log.i(
                 TAG,
-                "Gerät im Querformat – Bottom-Popup unterdrückt (${device.macAddress.toRedactedString()})"
+                "Device in landscape — bottom popup suppressed (${device.macAddress.toRedactedString()})"
             )
             return
         }
         if (!hasValidBudBattery(state) || !hasBudInCase(device, state)) {
             Log.d(
                 TAG,
-                "Bottom-Popup unterdrückt: Bud-Akkus oder Bud im Case fehlt (${device.macAddress.toRedactedString()})"
+                "Bottom popup suppressed: bud batteries or bud in case missing (${device.macAddress.toRedactedString()})"
             )
             return
         }
@@ -2369,8 +2356,8 @@ class LibrePodsService: Service() {
     }
 
     /**
-     * Schließt die Karte nach dem Zuklappen – kurz verzögert, damit ein einzelnes
-     * „Deckel zu“-Paket die Karte nicht mitten im Öffnen wieder wegnimmt.
+     * Closes the card after lid close — briefly delayed so a single "lid closed" packet
+     * doesn't dismiss the card mid-open.
      */
     private fun scheduleProximityCardClose(device: AppleDevice) {
         if (!ownsPopup(device)) return
@@ -2691,8 +2678,8 @@ class LibrePodsService: Service() {
     }
 
     /**
-     * Hält die Live-Benachrichtigung des Workouts aktuell und stellt sicher, dass die
-     * Herzfrequenz-Messung läuft, sobald ein Workout aktiv ist.
+     * Keeps the live workout notification up to date and ensures heart-rate monitoring
+     * is running whenever a workout is active.
      */
     private fun observeWorkout() {
         serviceCoroutineScope.launch {
@@ -2715,9 +2702,8 @@ class LibrePodsService: Service() {
     private fun ensureWorkoutChannel() {
         val notificationManager = getSystemService(NotificationManager::class.java)
         if (notificationManager.getNotificationChannel(WORKOUT_CHANNEL_ID) == null) {
-            // IMPORTANCE_HIGH ist nötig, damit die Notification als "Live Update"
-            // (Pille/Statusleiste) promotet werden kann; Ton und Vibration bleiben aus,
-            // damit die sekündlichen Updates nicht stören.
+            // IMPORTANCE_HIGH is required so the notification can be promoted as a "Live Update"
+            // (status bar pill); sound and vibration remain off so per-second updates don't disturb.
             notificationManager.createNotificationChannel(
                 NotificationChannel(
                     WORKOUT_CHANNEL_ID,
@@ -2841,9 +2827,9 @@ class LibrePodsService: Service() {
             ).build()
         )
 
-        // Android 16+ ("rich ongoing notification"): ProgressStyle zeigt die Herzfrequenz-Zonen
-        // als farbige Segmente in der ausgeklappten Card an. Die Pille in der Statusleiste
-        // zeigt die aktuelle bpm via shortCriticalText.
+        // Android 16+ ("rich ongoing notification"): ProgressStyle renders heart-rate zones
+        // as colored segments in the expanded card. The status bar pill shows current bpm
+        // via shortCriticalText.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             builder.setRequestPromotedOngoing(true)
             if (bpm != null) builder.setShortCriticalText(bpm.toString())
@@ -2862,13 +2848,13 @@ class LibrePodsService: Service() {
     @RequiresApi(Build.VERSION_CODES.BAKLAVA)
     private fun buildWorkoutProgressStyle(state: WorkoutState): Notification.ProgressStyle {
         val style = Notification.ProgressStyle()
-        // false: die Pille in der Statusleiste zeigt den shortCriticalText (bpm) statt des
-        // Fortschritts in Prozent. Der Balken selbst bleibt erhalten.
+        // false: the status bar pill displays shortCriticalText (bpm) instead of
+        // percentage progress. The bar itself is kept.
         style.setStyledByProgress(false)
         style.setProgressIndeterminate(false)
         style.setProgressTrackerIcon(Icon.createWithResource(this, R.drawable.ic_airpods))
 
-        // Segmente = Anteil jeder Zone an der Workout-Zeit (Summe 100).
+        // Segments = share of each zone in total workout time (sums to 100).
         val filled = HeartRateZone.entries.filter { state.zoneCount(it) > 0 }
         var remaining = 100
         val segments = filled.mapIndexedNotNull { index, zone ->
@@ -2886,7 +2872,7 @@ class LibrePodsService: Service() {
 
         if (segments.isNotEmpty()) style.setProgressSegments(segments)
 
-        // Marker (AirPods) wandert mit der aktuellen Herzfrequenz über den Balken.
+        // Marker (AirPods) moves along the bar with the current heart rate.
         state.latestBpm?.let { bpm ->
             style.setProgress(((bpm.coerceIn(30, 200) - 30) * 100) / 170)
         }
@@ -2927,7 +2913,7 @@ class LibrePodsService: Service() {
         axisLow = axisLow.coerceAtLeast(30)
         axisHigh = axisHigh.coerceAtMost(200)
 
-        // Hintergrund
+        // Background
         val bgPaint = android.graphics.Paint().apply {
             color = 0xFF232529.toInt()
             style = android.graphics.Paint.Style.FILL
@@ -2946,7 +2932,7 @@ class LibrePodsService: Service() {
         fun xOf(index: Int): Float = gutter + chartWidth * (index / total)
         fun yOf(bpm: Int): Float = bottomY - chartHeight * ((bpm - axisLow) / span)
 
-        // Gitterlinien
+        // Grid lines
         val gridPaint = android.graphics.Paint().apply {
             color = 0x26FFFFFF.toInt()
             strokeWidth = 2f
@@ -2964,7 +2950,7 @@ class LibrePodsService: Service() {
             canvas.drawText(value.toString(), 8f, y + 7f, textPaint)
         }
 
-        // Fläche unter der Kurve
+        // Area under the curve
         val fillPath = android.graphics.Path()
         val linePath = android.graphics.Path()
 
@@ -3071,120 +3057,75 @@ class LibrePodsService: Service() {
         }
     }
 
-    fun updateWidgets() {
-        // TODO: Room
-        val widgetMobileBatteryEnabled = getSharedPreferences(
-            "settings",
-            MODE_PRIVATE
-        ).getBoolean("show_phone_battery_in_widget", false)
+    fun handleSetAncModeFromWidget(appWidgetId: Int, ancMode: Int, explicitMac: MacAddress? = null) {
+        val device =
+            widgetConfigRepository.widgetConfigs.value.find { it.appWidgetId == appWidgetId }
+                ?.let { config -> devices.value[config.macAddress] }
+                ?: explicitMac?.let { devices.value[it] }
+                ?: devices.value.values.firstOrNull { it.connectionState.value == ConnectionState.CONNECTED }
+                ?: devices.value.values.filterIsInstance<AppleDevice>().firstOrNull()
 
-        val appWidgetManager = AppWidgetManager.getInstance(this)
-        val componentName = ComponentName(this, BatteryWidget::class.java)
-        val widgetIds = appWidgetManager.getAppWidgetIds(componentName)
-
-        val remoteViews = RemoteViews(packageName, R.layout.battery_widget).also { it ->
-            val openActivityIntent = PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            it.setOnClickPendingIntent(R.id.battery_widget, openActivityIntent)
-
-            // TODO: device-specific widgets
-            val device =
-                devices.value.values.firstOrNull { it is AppleDevice && it.state.value.battery.any { it.level > 0 } } as? AppleDevice
-
-            Log.d(TAG, "picked device: ${device?.macAddress?.toRedactedString()} for widget update")
-
-            val leftBattery =
-                device?.state?.value?.battery?.find { it.component == BatteryComponent.LEFT }
-            val rightBattery =
-                device?.state?.value?.battery?.find { it.component == BatteryComponent.RIGHT }
-            val liveCaseBattery =
-                device?.state?.value?.battery?.find { it.component == BatteryComponent.CASE }
-            val bestCaseReading = (application as? LibrePodsApplication)
-                ?.ownerKeepAliveManager?.bestExactCaseBattery()
-            val caseBattery = when {
-                liveCaseBattery != null &&
-                    liveCaseBattery.level in 1..100 &&
-                    liveCaseBattery.status != BatteryStatus.DISCONNECTED &&
-                    (bestCaseReading == null || liveCaseBattery.timestamp >= bestCaseReading.timestampMs) ->
-                    liveCaseBattery
-                bestCaseReading != null && bestCaseReading.isExact ->
-                    me.kavishdevar.librepods.core.devices.Battery(
-                        component = BatteryComponent.CASE,
-                        level = bestCaseReading.percent!!,
-                        status = if (bestCaseReading.chargingStatus == BatteryStatus.DISCONNECTED) {
-                            BatteryStatus.NOT_CHARGING
-                        } else {
-                            bestCaseReading.chargingStatus
-                        },
-                        source = if (bestCaseReading.source == me.kavishdevar.librepods.findmy.CaseBatterySource.AAP) {
-                            me.kavishdevar.librepods.core.devices.BatterySource.AACP
-                        } else {
-                            me.kavishdevar.librepods.core.devices.BatterySource.CASE_ADVERT
-                        },
-                        timestamp = bestCaseReading.timestampMs
-                    )
-                else -> liveCaseBattery
-            }
-
-            it.setTextViewText(R.id.left_battery_widget, leftBattery?.let {
-                "${it.level}%"
-            } ?: "")
-            it.setProgressBar(
-                R.id.left_battery_progress, 100, leftBattery?.level ?: 0, false
-            )
-            it.setViewVisibility(
-                R.id.left_charging_icon,
-                if (leftBattery?.status == BatteryStatus.CHARGING || leftBattery?.status == BatteryStatus.OPTIMIZED_CHARGING) View.VISIBLE else View.GONE
-            )
-
-            it.setTextViewText(R.id.right_battery_widget, rightBattery?.let {
-                "${it.level}%"
-            } ?: "")
-            it.setProgressBar(
-                R.id.right_battery_progress, 100, rightBattery?.level ?: 0, false
-            )
-            it.setViewVisibility(
-                R.id.right_charging_icon,
-                if (rightBattery?.status == BatteryStatus.CHARGING || rightBattery?.status == BatteryStatus.OPTIMIZED_CHARGING) View.VISIBLE else View.GONE
-            )
-
-            it.setTextViewText(R.id.case_battery_widget, caseBattery?.let {
-                "${it.level}%"
-            } ?: "")
-            it.setProgressBar(
-                R.id.case_battery_progress, 100, caseBattery?.level ?: 0, false
-            )
-            it.setViewVisibility(
-                R.id.case_charging_icon,
-                if (caseBattery?.status == BatteryStatus.CHARGING || caseBattery?.status == BatteryStatus.OPTIMIZED_CHARGING) View.VISIBLE else View.GONE
-            )
-
-            it.setViewVisibility(
-                R.id.phone_battery_widget_container,
-                if (widgetMobileBatteryEnabled) View.VISIBLE else View.GONE
-            )
-            if (widgetMobileBatteryEnabled) {
-                val batteryManager = getSystemService(BatteryManager::class.java)
-                val batteryLevel =
-                    batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                val charging =
-                    batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATUS) == BatteryManager.BATTERY_STATUS_CHARGING
-                it.setTextViewText(
-                    R.id.phone_battery_widget, "$batteryLevel%"
-                )
-                it.setViewVisibility(
-                    R.id.phone_charging_icon, if (charging) View.VISIBLE else View.GONE
-                )
-                it.setProgressBar(
-                    R.id.phone_battery_progress, 100, batteryLevel, false
-                )
-            }
+        if (device is AppleDevice && ancMode in 1..4) {
+            Log.i(TAG, "Widget setting ANC mode to $ancMode for ${device.macAddress.toRedactedString()}")
+            device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE, ancMode)
+            updateWidgets()
+        } else {
+            Log.w(TAG, "Widget ANC command ignored: device=$device ancMode=$ancMode")
         }
-        appWidgetManager.updateAppWidget(widgetIds, remoteViews)
+    }
+
+    fun handleConnectFromWidget(explicitMac: MacAddress? = null) {
+        val device = explicitMac?.let { devices.value[it] }
+            ?: devices.value.values.filterIsInstance<AppleDevice>().firstOrNull()
+        if (device != null) {
+            Log.i(TAG, "Widget connecting device ${device.macAddress.toRedactedString()}")
+            device.connect()
+            updateWidgets()
+        } else {
+            Log.w(TAG, "Widget connect ignored: no device available")
+        }
+    }
+
+    fun handleCycleAncOrConnectFromWidget(explicitMac: MacAddress? = null) {
+        val device = explicitMac?.let { devices.value[it] as? AppleDevice }
+            ?: devices.value.values.filterIsInstance<AppleDevice>().firstOrNull {
+                it.connectionState.value == ConnectionState.CONNECTED
+            }
+            ?: devices.value.values.filterIsInstance<AppleDevice>().firstOrNull()
+
+        if (device == null) {
+            Log.w(TAG, "Widget cycle ANC ignored: no AppleDevice available")
+            return
+        }
+        if (device.connectionState.value != ConnectionState.CONNECTED) {
+            Log.i(TAG, "Compact widget tapped while disconnected -> connecting ${device.macAddress.toRedactedString()}")
+            device.connect()
+            updateWidgets()
+            return
+        }
+
+        val current = device.state.value
+            .controlStates[ControlCommandIdentifier.LISTENING_MODE]
+            ?.getOrNull(0)?.toInt()?.and(0xFF) ?: 2
+        val allowOff = device.state.value
+            .controlStates[ControlCommandIdentifier.ALLOW_OFF_OPTION]
+            ?.getOrNull(0) == 0x01.toByte()
+        val cycleOrder = if (allowOff) listOf(2, 4, 3, 1) else listOf(2, 4, 3)
+        val nextIndex = (cycleOrder.indexOf(current) + 1) % cycleOrder.size
+        val nextMode = cycleOrder[nextIndex]
+        Log.i(TAG, "Compact widget cycling ANC $current -> $nextMode for ${device.macAddress.toRedactedString()}")
+        device.setControlCommand(ControlCommandIdentifier.LISTENING_MODE, nextMode)
+        updateWidgets()
+    }
+
+    fun updateWidgets() {
+        CouiWidgetRenderer.updateAllWidgets(this, widgetConfigRepository.widgetConfigs.value)
+        runCatching {
+            android.service.quicksettings.TileService.requestListeningState(
+                this,
+                ComponentName(this, AirPodsQSService::class.java)
+            )
+        }
     }
 
     private fun processComponentStateChange(
@@ -3196,8 +3137,8 @@ class LibrePodsService: Service() {
         val old = earPresenceOf(previousComponentState)
         val new = earPresenceOf(newComponentState)
 
-        // Wenn mindestens ein Bud zurück ins Case gelegt wird, heben wir die Out-of-Ear-A2DP-Sperre
-        // und den „beide im Ohr“-Arm-Status sauber auf (auch wenn EarPresence NONE -> NONE bleibt!).
+        // When at least one bud is placed back into the case, cleanly clear the out-of-ear A2DP block
+        // and the "both in ear" armed state (even if EarPresence stays NONE -> NONE!).
         val anyInCase = newComponentState.any { it.status == ComponentStatus.IN_CASE }
         if (anyInCase) {
             if (outOfEarA2dpBlocked.remove(device.macAddress)) {
@@ -3209,8 +3150,8 @@ class LibrePodsService: Service() {
             }
         }
 
-        // Sobald beide Buds gleichzeitig im Ohr erkannt wurden, ist das automatische Trennen
-        // beim Herausnehmen scharf (und bleibt es auch nach erneutem 1-Bud-Einsetzen bis IN_CASE).
+        // Once both buds have been detected in-ear simultaneously, auto-disconnect on removal
+        // is armed (and stays armed even after reinserting a single bud until IN_CASE).
         if (new == EarPresence.FULL) {
             armedForEarRemoval.add(device.macAddress)
         }
@@ -3244,8 +3185,8 @@ class LibrePodsService: Service() {
 
         when {
             old == EarPresence.NONE -> {
-                // Buds sind wieder im Ohr – ein eventuell laufendes „Trennen wegen
-                // nicht getragen“ abbrechen und Audio (A2DP) wieder verbinden.
+                // Buds are back in ear — cancel any pending "disconnect when not wearing"
+                // timer and reconnect audio (A2DP).
                 earRemovalJob?.cancel()
                 Log.d(
                     TAG,
@@ -3272,7 +3213,7 @@ class LibrePodsService: Service() {
             new == EarPresence.NONE -> {
                 MediaController.sendPause(force = true)
                 if (disconnectWhenNotWearing && armedForEarRemoval.contains(device.macAddress)) {
-                    // Nicht sofort trennen: kurze Karenzzeit gegen Fehlmessungen beim Zurechtrücken.
+                    // Do not disconnect immediately: short grace period against false readings when adjusting.
                     earRemovalJob?.cancel()
                     earRemovalJob = serviceCoroutineScope.launch {
                         delay(earRemovalGraceMs)
@@ -3280,7 +3221,7 @@ class LibrePodsService: Service() {
                             ?.state?.value?.componentState
                             ?: newComponentState
                         if (earPresenceOf(currentComponents) != EarPresence.NONE) {
-                            Log.d(TAG, "Buds wieder im Ohr – Trennen abgebrochen")
+                            Log.d(TAG, "Buds back in ear — disconnect cancelled")
                             return@launch
                         }
 
@@ -3288,7 +3229,7 @@ class LibrePodsService: Service() {
                         if (now - lastEarRemovalDisconnectAt < earRemovalDisconnectCooldownMs) {
                             Log.d(
                                 TAG,
-                                "Trennen wegen „nicht getragen“ übersprungen (Cooldown aktiv)"
+                                "Disconnect due to 'not wearing' skipped (cooldown active)"
                             )
                             return@launch
                         }
@@ -3301,8 +3242,8 @@ class LibrePodsService: Service() {
                                 "because user took out all components (disconnectWhenNotWearing=true, outOfCase=$stillOutOfCase)"
                         )
                         if (stillOutOfCase) {
-                            // Solange beide Buds out-of-ear sind und nicht wieder ins Case gelegt wurden,
-                            // darf A2DP nicht automatisch wieder zu ihnen verbinden.
+                            // As long as both buds are out of ear and have not been returned to the case,
+                            // A2DP must not automatically reconnect to them.
                             outOfEarA2dpBlocked.add(device.macAddress)
                             reconnectBlock(device.macAddress).value = Long.MAX_VALUE
                         } else {
@@ -3336,16 +3277,16 @@ class LibrePodsService: Service() {
     }
 
     /**
-     * Pausiert die Medienwiedergabe, solange Conversation Awareness ein Gespräch erkennt,
-     * und setzt sie erst fort, wenn das Gespräch vorbei ist.
+     * Pauses media playback while Conversation Awareness detects speech,
+     * and resumes only once the conversation ends.
      *
-     * Die Zustandswerte der AirPods:
-     *  - **1** Gespräch erkannt, **2/3** Lautstärke-Zwischenschritte **im laufenden**
-     *    Gespräch, **6..9** Gespräch beendet.
+     * AirPods state values:
+     *  - **1** speech detected, **2/3** intermediate volume steps **during**
+     *    speech, **6..9** speech ended.
      *
-     * Ein früheres Fortsetzen bei „allem außer 1“ hat die Wiedergabe direkt nach dem
-     * Pausieren wieder gestartet, weil die AirPods während des Gesprächs mehrmals 2/3
-     * senden. Deshalb wird nur bei 6..9 fortgesetzt.
+     * Previously resuming on "anything other than 1" restarted playback right after
+     * pausing because AirPods send 2/3 repeatedly during a conversation. Therefore
+     * playback only resumes on 6..9.
      */
     private fun handleConversationAwarenessMedia(
         device: AppleDevice,
@@ -3367,15 +3308,15 @@ class LibrePodsService: Service() {
         } else if (caState in 6..9) {
             resumeAfterConversationAwareness(device)
         } else {
-            Log.d(TAG, "Conversation awareness state $caState – keine Aktion")
+            Log.d(TAG, "Conversation awareness state $caState — no action")
         }
     }
 
     /**
-     * Setzt die Wiedergabe fort, wenn **wir** sie für Conversation Awareness pausiert haben.
+     * Resumes playback if **we** paused it for Conversation Awareness.
      *
-     * Zweiter Auslöser neben dem Endpaket: die AirPods wechseln beim Gesprächsende zurück
-     * nach ANC/Adaptive. Kommt kein Endpaket an, wird dadurch trotzdem fortgesetzt.
+     * Second trigger alongside the end packet: AirPods switch back to ANC/Adaptive
+     * when speech ends. If no end packet arrives, playback still resumes.
      */
     private fun resumeAfterConversationAwareness(device: AppleDevice) {
         if (conversationPauseDevice != device.macAddress) return
@@ -3540,8 +3481,8 @@ class LibrePodsService: Service() {
         isVoipCallRinging = true
         activeVoipInfo = info
 
-        // Nur bei verbundenen AirPods: ohne AACP-Verbindung gibt es keine Sensordaten,
-        // die Geste könnte nie auslösen – und der Toast wäre schlicht falsch.
+        // Only with connected AirPods: without an AACP connection there is no sensor data,
+        // the gesture could never trigger — and the toast would simply be misleading.
         val connectedDevice = connectedAppleDevice()
 
         if (connectedDevice != null) {
@@ -3591,7 +3532,7 @@ class LibrePodsService: Service() {
         } else {
             Log.i(
                 TAG,
-                "VoIP call ringing (${info.packageName}), aber keine AirPods verbunden – keine Kopfgesten"
+                "VoIP call ringing (${info.packageName}), but no AirPods connected — skipping head gestures"
             )
         }
     }
@@ -3642,7 +3583,7 @@ class LibrePodsService: Service() {
             } catch (t: Throwable) {
                 Log.w(
                     TAG,
-                    "Privileged-Fallback für VoIP-PendingIntent nicht möglich: " +
+                    "Privileged fallback for VoIP PendingIntent not possible: " +
                         "${t.javaClass.simpleName}: ${t.message}"
                 )
             }

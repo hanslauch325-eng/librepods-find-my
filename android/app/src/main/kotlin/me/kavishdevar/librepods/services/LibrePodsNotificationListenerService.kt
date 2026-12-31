@@ -119,10 +119,10 @@ class LibrePodsNotificationListenerService : NotificationListenerService() {
                 notificationText.contains("anrufe") || notificationTitle.contains("wählt") ||
                 notificationTitle.contains("calling") || notificationTitle.contains("anrufe")
 
-        // `fullScreenIntent` setzt der Anrufer-Bildschirm – ein zweites, sprachunabhängiges
-        // Signal dafür, dass es klingelt. Manche VoIP-Apps posten die Annahme-Aktion nicht
-        // (mehr) unter dem erwarteten Titel oder übersetzen sie anders; dann blieben die
-        // Kopfgesten bisher aus, obwohl der Anruf klingelte.
+        // `fullScreenIntent` is set by the incoming-call screen — a second, language-independent
+        // signal that the call is ringing. Some VoIP apps no longer post the accept action under
+        // the expected title or translate it differently; previously, head gestures would fail to
+        // trigger even though the call was ringing.
         val hasFullScreenCallUi = notification.fullScreenIntent != null
 
         val isIncomingRingingCall = isCallCategory &&

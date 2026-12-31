@@ -102,8 +102,8 @@ fun ProximityCardContent(
     onClosed: () -> Unit,
     airPodsConnected: Boolean = false,
     /**
-     * Anweisung, die nach dem Tippen auf „Connect“ anstelle des Buttons erscheint
-     * (z. B. „Double tap the case to connect“). `null` = Button zeigen.
+     * Instruction shown in place of the button after tapping "Connect"
+     * (e.g., "Double tap the case to connect"). `null` = show button.
      */
     instructionText: String? = null
 ) {

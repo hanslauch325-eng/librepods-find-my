@@ -92,9 +92,9 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
 
-        // Nur 64-Bit: `:findmy` bringt CPython mit, und Chaquopy liefert es ausschliesslich
-        // fuer arm64-v8a/x86_64. Ohne diese Einschraenkung wuerde das Merging mit :findmy
-        // fehlschlagen (und die 32-Bit-ABIs waeren ohne Python ohnehin kaputt).
+        // 64-bit only: `:findmy` bundles CPython, and Chaquopy ships it exclusively
+        // for arm64-v8a/x86_64. Without this restriction, merging with :findmy would
+        // fail (and 32-bit ABIs would be broken without Python anyway).
         ndk {
             abiFilters.clear()
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -112,8 +112,8 @@ android {
                     arguments += "-DCMAKE_BUILD_TYPE=Release"
                 }
             }
-            // Immer signieren (Release-Keystore falls vorhanden, sonst Debug-Keystore mit V1+V2+V3),
-            // damit erzeugte Release-APKs auf jedem Geraet direkt installierbar sind.
+            // Always sign (release keystore if available, otherwise debug keystore with V1+V2+V3)
+            // so generated release APKs are directly installable on any device.
             signingConfig = if (releaseSigningAvailable) {
                 signingConfigs.getByName("release")
             } else {
@@ -177,9 +177,9 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.accompanist.permissions)
     implementation(libs.androidx.core.ktx)
-    // Periodischer Standort-Abruf im Hintergrund (Find My).
+    // Periodic background location fetch (Find My).
     implementation(libs.androidx.work.runtime.ktx)
-    // Karte ohne API-Key und ohne Play Services - wichtig fuer den Foss-Build.
+    // Map without an API key or Play Services — essential for the FOSS build.
     implementation(libs.osmdroid)
     implementation(libs.androidx.foundation.layout)
     implementation(libs.androidx.lifecycle.process)

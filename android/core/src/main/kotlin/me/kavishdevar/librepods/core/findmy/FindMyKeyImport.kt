@@ -22,24 +22,24 @@ import java.time.Instant
 import java.util.Base64
 
 /**
- * Importiert Schlüsselmaterial aus einem **beliebig formatierten** Export-Text.
+ * Imports key material from **arbitrarily formatted** export text.
  *
- * Gedacht für Copy-Paste des Blocks, den der PC-Export (OpenTagViewer/FindMy.py) ausgibt –
- * egal ob JSON, Plist-XML oder eine Log-Zeile. Bewusst kein echter JSON-/Plist-Parser:
- * das Format variiert je nach Export-Weg, und ein toleranter Schlüssel/Wert-Scanner ist
- * robuster gegen formatierte Ausgaben mit Zeilenumbrüchen und Einrückung.
+ * Intended for copy-pasting the block produced by PC export tools (OpenTagViewer/FindMy.py) —
+ * whether JSON, Plist XML, or a log line. Deliberately not a strict JSON/Plist parser:
+ * the format varies by export method, and a tolerant key/value scanner is more resilient
+ * to formatted output with line breaks and indentation.
  *
- * Unterstützt **mehrere Records** je Text (bei AirPods Pro 3 tauchen Case und Buds oft als
- * getrennte `OwnedBeacons`-Einträge mit eigenem `privateKey` auf).
+ * Supports **multiple records** per text (on AirPods Pro 3, the case and buds often appear
+ * as separate `OwnedBeacons` entries, each with its own `privateKey`).
  */
 object FindMyKeyImport {
 
     /**
-     * Erkennt beide Schreibweisen:
+     * Recognizes both formats:
      *
      * ```text
      * "privateKey": "<base64>"            JSON
-     * <key>privateKey</key><data>…</data>  Plist-XML
+     * <key>privateKey</key><data>…</data>  Plist XML
      * ```
      */
     private val FIELD = Regex(
@@ -53,10 +53,10 @@ object FindMyKeyImport {
     private const val SECRET_BYTES = 32
 
     /**
-     * Liest alle vollständigen Datensätze aus [text].
+     * Reads all complete records from [text].
      *
-     * Datensätze ohne brauchbaren `privateKey`/`sharedSecret` werden verworfen – der
-     * Aufrufer bekommt also nur Material, mit dem sich rechnen lässt.
+     * Records without usable `privateKey`/`sharedSecret` values are discarded so the caller
+     * only receives material that can actually be computed with.
      */
     fun parse(text: String): List<BeaconKeyMaterial> {
         if (text.isBlank()) return emptyList()
@@ -75,7 +75,7 @@ object FindMyKeyImport {
 
         val records = mutableListOf<Pending>()
         var current: Pending? = null
-        // Felder, die vor dem ersten privateKey stehen, gehören zum ersten Record.
+        // Fields appearing before the first privateKey belong to the first record.
         val leading = Pending()
 
         for (match in FIELD.findAll(text)) {
@@ -102,7 +102,7 @@ object FindMyKeyImport {
                 "sharedsecret" ->
                     if (target.sharedSecret == null) target.sharedSecret = decodeBytes(token)
 
-                // Apple nennt das Feld je nach Zubehör `secureLocationsSharedSecret`.
+                // Depending on the accessory, Apple names this field `secureLocationsSharedSecret`.
                 "secondarysharedsecret", "securelocationssharedsecret" ->
                     if (target.secondary == null) target.secondary = decodeBytes(token)
 
@@ -130,9 +130,9 @@ object FindMyKeyImport {
         return records.mapNotNull { record ->
             val rawPrivateKey = record.privateKey ?: return@mapNotNull null
 
-            // Original-`OwnedBeacons`-Plists stellen dem eigentlichen `d₀` den Public Key
-            // voran. In dem Fall zählen die **letzten** 28 Byte; `matchesPublicKey`
-            // verifiziert das später.
+            // Original `OwnedBeacons` plists prepend the public key before `d₀`.
+            // In that case, the **last** 28 bytes are the private key; `matchesPublicKey`
+            // verifies this later.
             val privateKey = when {
                 rawPrivateKey.size == PRIVATE_KEY_BYTES -> rawPrivateKey
                 rawPrivateKey.size > PRIVATE_KEY_BYTES ->
@@ -162,10 +162,10 @@ object FindMyKeyImport {
     }
 
     /**
-     * Dekodiert einen Token als Hex oder Base64 (Apple speichert `Data` als Base64).
+     * Decodes a token as hex or Base64 (Apple stores `Data` as Base64).
      *
-     * Hex wird zuerst geprüft: ein 56-stelliger Hex-String besteht ebenfalls nur aus
-     * Base64-tauglichen Zeichen und würde sonst falsch interpretiert.
+     * Hex is checked first: a 56-character hex string consists solely of valid Base64
+     * characters and would otherwise be misdecoded.
      */
     internal fun decodeBytes(token: String): ByteArray? {
         val value = token.trim().trim('"', '\'', '<', '>')
@@ -184,7 +184,7 @@ object FindMyKeyImport {
         return runCatching { Base64.getDecoder().decode(value) }.getOrNull()
     }
 
-    /** Akzeptiert Epoch-Sekunden, Epoch-Millisekunden und ISO-8601. */
+    /** Accepts epoch seconds, epoch milliseconds, and ISO-8601 timestamps. */
     internal fun decodeDate(token: String): Long? {
         val value = token.trim().trim('"', '\'', '<', '>')
         value.toLongOrNull()?.let { numeric ->

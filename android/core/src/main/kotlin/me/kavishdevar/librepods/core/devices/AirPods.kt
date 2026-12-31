@@ -55,30 +55,29 @@ enum class AirPodsModel {
         }
 
         /**
-         * Ordnet die Modell-Bytes aus dem Apple **Proximity-Pairing**-Advertisement zu
-         * (Manufacturer-Typ `0x07`, `mfr[3] shl 8 or mfr[4]`).
+         * Maps the model bytes from the Apple **Proximity Pairing** advertisement
+         * (manufacturer type `0x07`, `mfr[3] shl 8 or mfr[4]`).
          *
-         * Für **ungekoppelte** AirPods ist das die einzige Modellquelle – AACP steht noch
-         * nicht zur Verfügung. Die Bytes liegen vor dem verschlüsselten 16-Byte-Block und
-         * sind deshalb ohne `ENC_KEY` lesbar.
+         * For **unpaired** AirPods this is the only model source — AACP is not yet available.
+         * These bytes precede the encrypted 16-byte block and are therefore readable without
+         * `ENC_KEY`.
          *
-         * Bislang belegt: `0x2720` = AirPods Pro 3 (`bluetoothd-hci-latest.pklg`, t = 116 s,
-         * und nRF Connect am selben Gerät). Unbekannte IDs liefern `UNKNOWN` – dann zeigt
-         * die Proximity-Karte den generischen Text.
+         * Confirmed so far: `0x2720` = AirPods Pro 3 (`bluetoothd-hci-latest.pklg`, t = 116 s,
+         * and nRF Connect on the same device). Unknown IDs return `UNKNOWN`, in which case the
+         * proximity card shows generic text.
          */
         fun fromProximityModelId(modelId: Int): AirPodsModel = when (modelId) {
             0x2720 -> AIRPODS_PRO_3
-            // Weitere IDs hier ergänzen, sobald gemessen:
+            // Add further IDs here once measured:
             // 0x???? -> AIRPODS_4_ANC
             // 0x???? -> AIRPODS_5
             else -> UNKNOWN
         }
 
         /**
-         * Modelle, bei denen zum Koppeln die **Case-Taste doppelt getippt** wird.
+         * Models that require **double-tapping the case** to enter pairing mode.
          *
-         * Alle älteren Modelle verlangen stattdessen, die Taste an der Rückseite so lange
-         * zu halten, bis die LED weiß blinkt.
+         * All older models instead require holding the rear button until the LED flashes white.
          */
         fun usesDoubleTapToPair(model: AirPodsModel): Boolean = when (model) {
             AIRPODS_PRO_3,

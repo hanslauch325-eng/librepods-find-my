@@ -98,7 +98,7 @@ fun OwnerDebugCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                 } else MaterialButtonStyle.Outlined,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Random-Slot (Ratchet-MAC)", color = Color.Black, textAlign = TextAlign.Center)
+                Text("Random Slot (Ratchet MAC)", color = Color.Black, textAlign = TextAlign.Center)
             }
             StyledButton(
                 onClick = { selectedSlot = OwnerKeepAliveTester.Slot.PUBLIC },
@@ -111,7 +111,7 @@ fun OwnerDebugCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                 } else MaterialButtonStyle.Outlined,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Public-Slot\n78:79:84:2C:FD:25", textAlign = TextAlign.Center)
+                Text("Public Slot\n78:79:84:2C:FD:25", textAlign = TextAlign.Center)
             }
         }
 
@@ -129,7 +129,7 @@ fun OwnerDebugCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                 materialButtonStyle = MaterialButtonStyle.Filled,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Owner-Keep-Alive testen", color = Color.Black, textAlign = TextAlign.Center)
+                Text("Test Owner Keep-Alive", color = Color.Black, textAlign = TextAlign.Center)
             }
             StyledButton(
                 onClick = { soundController.play(materials, selectedSlot) },
@@ -139,7 +139,7 @@ fun OwnerDebugCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                 modifier = Modifier.weight(1f)
             ) {
                 Text(
-                    if (soundBusy) "Sende Case-Ton…" else "Case-Ton abspielen (Experimentell)",
+                    if (soundBusy) "Sending Case Sound…" else "Play Case Sound (Experimental)",
                     textAlign = TextAlign.Center
                 )
             }
@@ -152,13 +152,13 @@ fun OwnerDebugCard(backdrop: Backdrop = rememberLayerBackdrop()) {
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                if (soundBusy) "Classic GATT wird geprüft …" else "Classic GATT (PSM 0x001F) prüfen",
+                if (soundBusy) "Inspecting Classic GATT…" else "Inspect Classic GATT (PSM 0x001F)",
                 textAlign = TextAlign.Center
             )
         }
 
         Text(
-            text = "Experimentell · Case-Ton: $soundStatus",
+            text = "Experimental · Case Sound: $soundStatus",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -167,10 +167,10 @@ fun OwnerDebugCard(backdrop: Backdrop = rememberLayerBackdrop()) {
             onClick = { tester.close() },
             backdrop = backdrop,
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Owner-Verbindung trennen", textAlign = TextAlign.Center) }
+        ) { Text("Disconnect Owner Connection", textAlign = TextAlign.Center) }
 
         Text(
-            text = if (logs.isEmpty()) "Noch kein Owner-Test ausgeführt."
+            text = if (logs.isEmpty()) "No owner test run yet."
             else logs.joinToString("\n"),
             style = MaterialTheme.typography.bodySmall.copy(
                 fontFamily = FontFamily.Monospace,
@@ -188,18 +188,18 @@ fun OwnerDebugCard(backdrop: Backdrop = rememberLayerBackdrop()) {
         StyledButton(
             onClick = {
                 val text = if (logs.isEmpty()) {
-                    "Noch kein Owner-Test ausgeführt."
+                    "No owner test run yet."
                 } else {
                     logs.joinToString("\n")
                 }
                 val clipboard = context.getSystemService(ClipboardManager::class.java)
                 clipboard?.setPrimaryClip(ClipData.newPlainText("LibrePods Owner Debug Log", text))
-                Toast.makeText(context, "Owner-Log kopiert", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Owner log copied", Toast.LENGTH_SHORT).show()
             },
             backdrop = backdrop,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Owner-Log kopieren", textAlign = TextAlign.Center)
+            Text("Copy Owner Log", textAlign = TextAlign.Center)
         }
     }
 }

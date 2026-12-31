@@ -1,0 +1,448 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/coui_cc_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/coui_widget_card_bg"
+    android:clipToOutline="true"
+    android:orientation="vertical"
+    android:paddingHorizontal="14dp"
+    android:paddingVertical="12dp"
+    tools:ignore="ContentDescription">
+
+    <!-- Top Header: Product Artwork + Device Title/Status + L/R/Case Battery Bars -->
+    <LinearLayout
+        android:id="@+id/coui_cc_header"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/coui_cc_artwork"
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/img_airpods_pro_3_detail" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <!-- Name + Status Pill / Connect Button -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/coui_cc_title"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
+                    android:singleLine="true"
+                    android:text="AirPods Pro 3"
+                    android:textColor="@color/coui_widget_label_primary"
+                    android:textSize="15sp"
+                    tools:ignore="HardcodedText" />
+
+                <LinearLayout
+                    android:id="@+id/coui_cc_status_pill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/coui_widget_pill_status"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="3dp">
+
+                    <ImageView
+                        android:id="@+id/coui_cc_status_dot"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:src="@drawable/coui_widget_dot_connected" />
+
+                    <TextView
+                        android:id="@+id/coui_cc_status_text"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="5dp"
+                        android:singleLine="true"
+                        android:text="@string/widget_status_connected"
+                        android:textColor="@color/coui_widget_label_secondary"
+                        android:textSize="10sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/coui_cc_connect_btn"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/coui_widget_pill_primary"
+                    android:clickable="true"
+                    android:fontFamily="sans-serif-medium"
+                    android:paddingHorizontal="11dp"
+                    android:paddingVertical="4dp"
+                    android:singleLine="true"
+                    android:text="@string/connect"
+                    android:textColor="@color/coui_widget_on_primary"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <!-- Compact L / R / Case Battery Capsules -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:baselineAligned="false"
+                android:orientation="horizontal">
+
+                <!-- Left -->
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="5dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/coui_widget_tile_bg"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="5dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="L"
+                            android:textColor="@color/coui_widget_label_secondary"
+                            android:textSize="10sp"
+                            tools:ignore="HardcodedText" />
+
+                        <ImageView
+                            android:id="@+id/coui_cc_bolt_left"
+                            android:layout_width="10dp"
+                            android:layout_height="10dp"
+                            android:layout_marginStart="2dp"
+                            android:src="@drawable/ic_coui_bolt"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/coui_cc_pct_left"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:fontFamily="sans-serif-medium"
+                            android:gravity="end"
+                            android:singleLine="true"
+                            android:text="98%"
+                            android:textColor="@color/coui_widget_label_primary"
+                            android:textSize="11sp"
+                            tools:ignore="HardcodedText" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/coui_cc_bar_left"
+                        android:layout_width="match_parent"
+                        android:layout_height="4dp"
+                        android:layout_marginTop="4dp"
+                        android:scaleType="fitXY"
+                        android:src="@drawable/coui_widget_bar_preview" />
+                </LinearLayout>
+
+                <!-- Right -->
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="5dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/coui_widget_tile_bg"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="5dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="R"
+                            android:textColor="@color/coui_widget_label_secondary"
+                            android:textSize="10sp"
+                            tools:ignore="HardcodedText" />
+
+                        <ImageView
+                            android:id="@+id/coui_cc_bolt_right"
+                            android:layout_width="10dp"
+                            android:layout_height="10dp"
+                            android:layout_marginStart="2dp"
+                            android:src="@drawable/ic_coui_bolt"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/coui_cc_pct_right"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:fontFamily="sans-serif-medium"
+                            android:gravity="end"
+                            android:singleLine="true"
+                            android:text="96%"
+                            android:textColor="@color/coui_widget_label_primary"
+                            android:textSize="11sp"
+                            tools:ignore="HardcodedText" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/coui_cc_bar_right"
+                        android:layout_width="match_parent"
+                        android:layout_height="4dp"
+                        android:layout_marginTop="4dp"
+                        android:scaleType="fitXY"
+                        android:src="@drawable/coui_widget_bar_preview" />
+                </LinearLayout>
+
+                <!-- Case -->
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@drawable/coui_widget_tile_bg"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="5dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="C"
+                            android:textColor="@color/coui_widget_label_secondary"
+                            android:textSize="10sp"
+                            tools:ignore="HardcodedText" />
+
+                        <ImageView
+                            android:id="@+id/coui_cc_bolt_case"
+                            android:layout_width="10dp"
+                            android:layout_height="10dp"
+                            android:layout_marginStart="2dp"
+                            android:src="@drawable/ic_coui_bolt"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/coui_cc_pct_case"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:fontFamily="sans-serif-medium"
+                            android:gravity="end"
+                            android:singleLine="true"
+                            android:text="84%"
+                            android:textColor="@color/coui_widget_label_primary"
+                            android:textSize="11sp"
+                            tools:ignore="HardcodedText" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/coui_cc_bar_case"
+                        android:layout_width="match_parent"
+                        android:layout_height="4dp"
+                        android:layout_marginTop="4dp"
+                        android:scaleType="fitXY"
+                        android:src="@drawable/coui_widget_bar_preview" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- COUI Hairline Divider -->
+    <ImageView
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginVertical="8dp"
+        android:background="@color/coui_widget_divider" />
+
+    <!-- Bottom Row: COUI 17 Circular Noise Control Controls -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="false"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <!-- ANC -->
+        <LinearLayout
+            android:id="@+id/coui_cc_anc_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:id="@+id/coui_cc_anc_circle"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:background="@drawable/coui_widget_circle_active">
+
+                <ImageView
+                    android:id="@+id/coui_cc_anc_icon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_noise_cancellation"
+                    android:tint="@color/coui_widget_on_primary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/coui_cc_anc_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:singleLine="true"
+                android:text="@string/widget_short_anc"
+                android:textColor="@color/coui_widget_label_primary"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- Adaptive -->
+        <LinearLayout
+            android:id="@+id/coui_cc_adaptive_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:id="@+id/coui_cc_adaptive_circle"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:background="@drawable/coui_widget_circle_inactive">
+
+                <ImageView
+                    android:id="@+id/coui_cc_adaptive_icon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_adaptive"
+                    android:tint="@color/coui_widget_label_primary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/coui_cc_adaptive_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="@string/widget_short_adaptive"
+                android:textColor="@color/coui_widget_label_secondary"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- Transparency -->
+        <LinearLayout
+            android:id="@+id/coui_cc_transparency_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:id="@+id/coui_cc_transparency_circle"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:background="@drawable/coui_widget_circle_inactive">
+
+                <ImageView
+                    android:id="@+id/coui_cc_transparency_icon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_transparency"
+                    android:tint="@color/coui_widget_label_primary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/coui_cc_transparency_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="@string/widget_short_transparency"
+                android:textColor="@color/coui_widget_label_secondary"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- Off -->
+        <LinearLayout
+            android:id="@+id/coui_cc_off_button"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:id="@+id/coui_cc_off_circle"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:background="@drawable/coui_widget_circle_inactive">
+
+                <ImageView
+                    android:id="@+id/coui_cc_off_icon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_noise_off"
+                    android:tint="@color/coui_widget_label_primary" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/coui_cc_off_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="@string/widget_short_off"
+                android:textColor="@color/coui_widget_label_secondary"
+                android:textSize="10sp" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

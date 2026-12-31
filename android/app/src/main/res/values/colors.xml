@@ -11,4 +11,21 @@
     <color name="light_blue_600">#FF039BE5</color>
     <color name="light_blue_900">#FF01579B</color>
     <color name="colorBackground">#FFFFFF</color>
+
+    <!-- COUI 17 Widget Design Tokens (Light) -->
+    <color name="coui_widget_surface">#F2FFFFFF</color>
+    <color name="coui_widget_surface_stroke">#14000000</color>
+    <color name="coui_widget_tile_bg">#0A000000</color>
+    <color name="coui_widget_circle_inactive">#12000000</color>
+    <color name="coui_widget_primary">#FF0080FF</color>
+    <color name="coui_widget_primary_soft">#1F0080FF</color>
+    <color name="coui_widget_on_primary">#FFFFFFFF</color>
+    <color name="coui_widget_label_primary">#E6000000</color>
+    <color name="coui_widget_label_secondary">#8A000000</color>
+    <color name="coui_widget_label_tertiary">#59000000</color>
+    <color name="coui_widget_divider">#14000000</color>
+    <color name="coui_widget_success">#FF00BD13</color>
+    <color name="coui_widget_warning">#FFFF7700</color>
+    <color name="coui_widget_error">#FFDB382C</color>
+    <color name="coui_widget_status_disconnected">#42000000</color>
 </resources>

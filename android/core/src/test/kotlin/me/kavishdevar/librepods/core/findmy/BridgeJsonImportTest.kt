@@ -23,15 +23,15 @@ import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 /**
- * Der Import muss die JSON-Form lesen, die die iCloud-Bruecke liefert.
+ * The importer must parse the JSON format returned by the iCloud bridge.
  *
- * Der Fall kam aus einem Geraetelauf: von vier Records wurde genau **einer** importiert, die
- * anderen drei galten als "privateKey/sharedSecret fehlt". Diese Testdatei haelt die Form fest,
- * damit das nicht wieder unbemerkt passiert.
+ * Regression from an on-device run: out of four records, only **one** was imported while the
+ * other three were rejected as "missing privateKey/sharedSecret". This test locks down that
+ * shape so it cannot regress unnoticed.
  */
 class BridgeJsonImportTest {
 
-    /** Ein Record so, wie `_flatten_beacon` ihn schreibt (kompakt, wie JSONArray.toString()). */
+    /** A record in the compact format written by `_flatten_beacon` (like `JSONArray.toString()`). */
     private fun record(
         identifier: String,
         name: String,
@@ -54,7 +54,7 @@ class BridgeJsonImportTest {
         append("\"name\":\"").append(name).append("\",\"emoji\":\"\uD83D\uDE00\"}")
     }
 
-    /** 85 Byte: 57 Byte Public-Key-Praefix plus 28 Byte `d0`. */
+    /** 85 bytes: 57-byte public-key prefix plus 28-byte `d0`. */
     private val privateKey85 = "BIRWYjL6DUtFa+Umbe6n7NjdWvAybu2cPR58fue8YtXCNH20NuX56/ig" +
         "C2XWzJuwjDnpWr5qkaHnOVR3sT6ZO+5h/PaIB3J9nvuv7QRW2a56s7yW1g=="
     private val sharedSecret32 = "PuuWvNvo0tV47UNuKvCbfh39x/7nxpa05Qt9hJ49oC8="
@@ -75,13 +75,13 @@ class BridgeJsonImportTest {
 
         val materials = FindMyKeyImport.parse(payload)
 
-        assertEquals("jeder Record mit Schluesselmaterial muss ankommen", 4, materials.size)
+        assertEquals("every record with key material must be imported", 4, materials.size)
         materials.forEach { material ->
             assertEquals(28, material.privateKey.size)
             assertEquals(32, material.sharedSecret.size)
-            assertNotNull("pairingDate fehlt", material.pairingDateEpochMs)
+            assertNotNull("pairingDate missing", material.pairingDateEpochMs)
         }
         assertEquals(32, materials[1].secondarySharedSecret?.size)
-        assertNotNull("alignmentDate des zweiten Records fehlt", materials[1].alignmentDateEpochMs)
+        assertNotNull("alignmentDate of second record missing", materials[1].alignmentDateEpochMs)
     }
 }

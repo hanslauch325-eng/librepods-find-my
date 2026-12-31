@@ -124,12 +124,12 @@ fun FindMyEnrollmentCard(
                     pickedFileName = uri.lastPathSegment ?: "payload.bin"
                     Toast.makeText(
                         context,
-                        "Payload geladen (${bytes.size} Bytes)",
+                        "Payload loaded (${bytes.size} bytes)",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
             } catch (e: Exception) {
-                Toast.makeText(context, "Fehler beim Laden: ${e.message}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Error loading file: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -143,7 +143,7 @@ fun FindMyEnrollmentCard(
 
     StyledList(
         title = "Find My Enrollment (Experimental)",
-        description = "Testet die Apple 0xFD44 BLE-Enrollment-Sequenz direkt gegen die feste (oder rotierende) AirPods-BLE-Adresse."
+        description = "Tests the Apple 0xFD44 BLE enrollment sequence directly against the fixed (or rotating) AirPods BLE address."
     ) {
         item { _, _ ->
             Column(
@@ -154,8 +154,8 @@ fun FindMyEnrollmentCard(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Nur mit eigenen Geräten und autorisierten Captures verwenden. " +
-                        "Das Replay-Payload beweist keine Registrierung im eigenen Apple-Account.",
+                    text = "Use only with your own devices and authorized captures. " +
+                        "The replay payload does not prove registration in your own Apple account.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -164,7 +164,7 @@ fun FindMyEnrollmentCard(
                 OutlinedTextField(
                     value = macInput,
                     onValueChange = { macInput = it },
-                    label = { Text("Ziel BLE-MAC-Adresse") },
+                    label = { Text("Target BLE MAC address") },
                     placeholder = { Text("AA:BB:CC:DD:EE:FF") },
                     singleLine = true,
                     enabled = !state.isRunning,
@@ -195,8 +195,8 @@ fun FindMyEnrollmentCard(
                         pickedBinaryPayload = null
                         pickedFileName = null
                     },
-                    label = { Text("Replay-Payload Hex (optional, sonst assets/)") },
-                    placeholder = { Text("00 00 01 F6 … oder mehrzeilig pro Write") },
+                    label = { Text("Replay payload hex (optional, otherwise assets/)") },
+                    placeholder = { Text("00 00 01 F6 … or one line per write") },
                     maxLines = 4,
                     enabled = !state.isRunning,
                     modifier = Modifier.fillMaxWidth()
@@ -215,8 +215,8 @@ fun FindMyEnrollmentCard(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = pickedFileName?.let { "Datei: $it (${pickedBinaryPayload?.size ?: 0} B)" }
-                                ?: "Payload-Datei (.bin/.hex) wählen",
+                            text = pickedFileName?.let { "File: $it (${pickedBinaryPayload?.size ?: 0} B)" }
+                                ?: "Choose payload file (.bin/.hex)",
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1
                         )
@@ -293,7 +293,7 @@ fun FindMyEnrollmentCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Eingebautes Replay-Payload verwenden",
+                        text = "Use bundled replay payload",
                         style = MaterialTheme.typography.labelLarge,
                         textAlign = TextAlign.Center
                     )
@@ -308,7 +308,7 @@ fun FindMyEnrollmentCard(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Abbrechen",
+                            text = "Cancel",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onError
                         )
@@ -342,13 +342,13 @@ fun FindMyEnrollmentCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Technisches Ergebnis: ${state.outcome.name}",
+                        text = "Technical outcome: ${state.outcome.name}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     state.negotiatedMtu?.let { mtu ->
                         Text(
-                            text = "Ausgehandelte MTU: $mtu Bytes",
+                            text = "Negotiated MTU: $mtu bytes",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -362,7 +362,7 @@ fun FindMyEnrollmentCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Live-Log (TAG: FindMyEnroll)",
+                        text = "Live Log (TAG: FindMyEnroll)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -373,13 +373,13 @@ fun FindMyEnrollmentCard(
                             enabled = logText.isNotEmpty() && !state.isRunning,
                             materialButtonStyle = MaterialButtonStyle.Outlined
                         ) {
-                            Text("Leeren", style = MaterialTheme.typography.labelSmall)
+                            Text("Clear", style = MaterialTheme.typography.labelSmall)
                         }
                         StyledButton(
                             onClick = {
                                 val full = manager.getFullLog()
                                 if (full.isEmpty()) {
-                                    Toast.makeText(context, "Log ist leer", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Log is empty", Toast.LENGTH_SHORT).show()
                                 } else {
                                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                                     clipboard?.setPrimaryClip(
@@ -387,7 +387,7 @@ fun FindMyEnrollmentCard(
                                     )
                                     Toast.makeText(
                                         context,
-                                        "FindMy-Log in Zwischenablage kopiert",
+                                        "FindMy log copied to clipboard",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
@@ -396,7 +396,7 @@ fun FindMyEnrollmentCard(
                             enabled = logText.isNotEmpty(),
                             materialButtonStyle = MaterialButtonStyle.Tonal
                         ) {
-                            Text("Log kopieren", style = MaterialTheme.typography.labelSmall)
+                            Text("Copy log", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -411,7 +411,7 @@ fun FindMyEnrollmentCard(
                 ) {
                     SelectionContainer {
                         Text(
-                            text = logText.ifEmpty { "Noch keine Logs. Starte einen Enrollment-Test oben." },
+                            text = logText.ifEmpty { "No logs yet. Start an enrollment test above." },
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,

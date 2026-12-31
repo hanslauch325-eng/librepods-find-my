@@ -51,12 +51,12 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
 
 /**
- * Gemeinsame, wiederverwendbare Ratchet- und BLE-Matching-Engine für:
- * - [NearbyFinder] (Live-RSSI-Näherungssuche)
- * - [LeftBehindMonitor] (15-Sekunden-Verifikations-Scan beim Zurücklassen)
+ * Shared, reusable ratchet and BLE matching engine for:
+ * - [NearbyFinder] (live RSSI proximity finding)
+ * - [LeftBehindMonitor] (15-second left-behind verification scan)
  *
- * Vermeidet doppelte Krypto-/Ratchet-Logik und teilt gelernte Ratchet-Offsets
- * sowie den prozessweiten 15-Minuten-Cache zwischen beiden Features.
+ * Avoids duplicate crypto/ratchet logic and shares learned ratchet offsets
+ * as well as the process-wide 15-minute cache between both features.
  */
 object FindMyBeaconMatcher {
     private const val TAG = "FindMyBeaconMatcher"
@@ -64,7 +64,7 @@ object FindMyBeaconMatcher {
     const val APPLE_COMPANY_ID = 0x004C
     const val SUBTYPE_PROXIMITY_PAIRING = 0x07
     const val SUBTYPE_OFFLINE_FINDING = 0x12
-    const val OFFLINE_FINDING_LONG_LEN = 0x19 // 25 Byte (Separated)
+    const val OFFLINE_FINDING_LONG_LEN = 0x19 // 25 bytes (Separated)
     const val OFFLINE_FINDING_SHORT_MIN_LEN = 2 // 0x12 0x02 (Nearby)
 
     val DULT_PARCEL: ParcelUuid =
@@ -142,10 +142,10 @@ object FindMyBeaconMatcher {
     }
 
     /**
-     * Lädt die `BeaconStore`-Keys aus [FindMyKeyVault] und leitet parallel auf mehreren CPU-Kernen
-     * die aktuell gültigen rotierenden 28-Byte-P-224-Ziel-MACs (oberste 2 Bits = `0xC0`) ab.
-     * Enthält mindestens das vorherige, aktuelle und nächste 15-Minuten-Fenster (`±primaryHalfWindow`),
-     * Secondary-Schritte ab 0 sowie gelernte Offsets.
+     * Loads the `BeaconStore` keys from [FindMyKeyVault] and derives the currently valid
+     * rotating 28-byte P-224 target MACs (top 2 bits = `0xC0`) in parallel across CPU cores.
+     * Includes at least the previous, current, and next 15-minute windows (`±primaryHalfWindow`),
+     * secondary steps starting from 0, and learned offsets.
      */
     suspend fun loadAndDeriveTable(
         context: Context,
@@ -233,7 +233,7 @@ object FindMyBeaconMatcher {
                     val summaryPart =
                         "${rec.kind.label}(${rec.rawName}:p=${centersPrimary.joinToString("/")},s=${centersSecondary.joinToString("/")})"
 
-                    // 1) Primary 15-Minuten-Fenster (immer mind. vorheriges, aktuelles, nächstes Fenster)
+                    // 1) Primary 15-minute window (always at least previous, current, and next window)
                     val safePrimaryHalf = maxOf(primaryHalfWindow, 2)
                     for ((label, secret) in rec.primarySecrets) {
                         val mat = BeaconKeyMaterial(rec.privateKey, secret)
@@ -263,7 +263,7 @@ object FindMyBeaconMatcher {
                         }
                     }
 
-                    // 2) Secondary-Fenster (AirPods Left/Right 27-Byte 0xFCB2 über secondarySharedSecret)
+                    // 2) Secondary window (AirPods Left/Right 27-byte 0xFCB2 via secondarySharedSecret)
                     for ((label, secSecret) in rec.secondarySecrets) {
                         val mat = BeaconKeyMaterial(rec.privateKey, secSecret, secSecret)
                         val rawRanges = mutableListOf<IntRange>()
@@ -339,10 +339,10 @@ object FindMyBeaconMatcher {
     val wideSearchDispatcher = Dispatchers.Default.limitedParallelism(1)
 
     /**
-     * Gestaffelte Nachsuche für unerwartete 0xFCB2-/0x12-MACs:
-     * 1) Secondary-Secrets (0..60 + ±30) — ~30 ms
-     * 2) Primary-Secrets ±60 (~150 ms)
-     * 3) Primary-Secrets ±240
+     * Staged fallback search for unexpected 0xFCB2 / 0x12 MACs:
+     * 1) Secondary secrets (0..60 + ±30) — ~30 ms
+     * 2) Primary secrets ±60 (~150 ms)
+     * 3) Primary secrets ±240
      */
     fun wideSearchMac(
         context: Context,
@@ -357,7 +357,7 @@ object FindMyBeaconMatcher {
         val sharedPairing = records.firstNotNullOfOrNull { it.pairingDateEpochMs }
         val prioritized = records.sortedBy { if (it.kind in alreadyMatchedKinds) 1 else 0 }
 
-        // Stufe 1: Secondary zuerst (extrem schnell)
+        // Stage 1: Secondary first (extremely fast)
         for (rec in prioritized) {
             if (shouldAbort()) return null
             val sCenters = candidateSecondaryDays(appCtx, rec, sharedPairing, nowEpochMs)
@@ -393,7 +393,7 @@ object FindMyBeaconMatcher {
             }
         }
 
-        // Stufe 2 & 3: Primary gestaffelt
+        // Stages 2 & 3: Primary in progressive windows
         for (halfWin in intArrayOf(WIDE_PRIMARY_FAST_HALF_WINDOW, WIDE_PRIMARY_HALF_WINDOW)) {
             for (rec in prioritized) {
                 if (shouldAbort()) return null
@@ -511,7 +511,7 @@ object FindMyBeaconMatcher {
         return centers.toList()
     }
 
-    /** Explizite 1-Byte-Wildcard-Filter (Qualcomm/APCF-kompatibel) für 0x004C & 0xFCB2. */
+    /** Explicit 1-byte wildcard filters (Qualcomm/APCF-compatible) for 0x004C & 0xFCB2. */
     fun buildScanFilters(): List<ScanFilter> = buildCaseAndFindMyScanFilters()
 
     /**
@@ -659,7 +659,7 @@ object FindMyBeaconMatcher {
         return out.toList()
     }
 
-    /** Legacy 1M `SCAN_MODE_LOW_LATENCY` für 100 % Duty-Cycle auf Kanälen 37/38/39. */
+    /** Legacy 1M `SCAN_MODE_LOW_LATENCY` for 100% duty cycle on channels 37/38/39. */
     fun buildLowLatencyScanSettings(): ScanSettings {
         val builder = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)

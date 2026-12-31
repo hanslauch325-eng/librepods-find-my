@@ -36,14 +36,14 @@ class CaseSoundController(
     private val _busy = MutableStateFlow(false)
     val busy = _busy.asStateFlow()
 
-    private val _status = MutableStateFlow("Aus")
+    private val _status = MutableStateFlow("Off")
     val status = _status.asStateFlow()
 
     @SuppressLint("MissingPermission")
     fun play(materials: List<BeaconKeyMaterial>, slot: OwnerKeepAliveTester.Slot) {
         if (_busy.value) return
         _busy.value = true
-        _status.value = "Verbinde …"
+        _status.value = "Connecting …"
         job?.cancel()
         job = scope.launch {
             try {
@@ -60,10 +60,10 @@ class CaseSoundController(
                     delay(12_000L)
                 }
             } catch (t: Throwable) {
-                log("Fehler: " + t.javaClass.simpleName + ": " + (t.message ?: "unbekannt"))
+                log("Error: " + t.javaClass.simpleName + ": " + (t.message ?: "unknown"))
             } finally {
                 _busy.value = false
-                if (!_status.value.startsWith("Fehler")) _status.value = "Aus"
+                if (!_status.value.startsWith("Error")) _status.value = "Off"
             }
         }
     }
@@ -73,7 +73,7 @@ class CaseSoundController(
         job = null
         ownerTester.close()
         _busy.value = false
-        _status.value = "Aus"
+        _status.value = "Off"
     }
 
     /**
@@ -99,7 +99,7 @@ class CaseSoundController(
                 }.discover()
                 _status.value = result
             } catch (t: Throwable) {
-                _status.value = "Classic GATT Fehler: ${t.javaClass.simpleName}: ${t.message ?: "unbekannt"}"
+                _status.value = "Classic GATT error: ${t.javaClass.simpleName}: ${t.message ?: "unknown"}"
             } finally {
                 _busy.value = false
             }
@@ -114,7 +114,7 @@ class CaseSoundController(
         val result = ClassicGattOverBrEdrClient(adapter, device) { message ->
             _status.value = message
         }.discover()
-        _status.value = "$result; Sound benötigt Char1-Attestation"
+        _status.value = "$result; Sound requires Char1 attestation"
     }
 
     @SuppressLint("MissingPermission")

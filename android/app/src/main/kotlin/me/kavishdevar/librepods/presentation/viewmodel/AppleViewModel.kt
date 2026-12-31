@@ -65,21 +65,20 @@ class AppleViewModel(
     private val _heartRateRange = MutableStateFlow<ClosedRange<Long>?>(null)
 
     /**
-     * Die Aufnahmen aus dem App-Verzeichnis.
+     * Recordings from the app directory.
      *
-     * Bisher wurde die Liste bei jeder Recomposition direkt von der Platte gelesen
-     * (`recordingRepository.recordings()`), also auf dem Main-Thread – und sie änderte
-     * sich nie, wenn eine Aufnahme gelöscht wurde. Jetzt ein Flow, der im IO-Scope neu
-     * geladen wird.
+     * Previously the list was read straight from disk on every recomposition
+     * (`recordingRepository.recordings()`), i.e., on the main thread — and it never updated
+     * when a recording was deleted. Now a Flow reloaded on the IO dispatcher.
      */
     private val _recordings = MutableStateFlow<List<Recording>>(emptyList())
 
     /**
-     * Live-Verlauf der Herzfrequenz für den Graphen.
+     * Live heart rate history for the graph.
      *
-     * Quelle ist der vom Gerät gemeldete `currentHeartRate` (ein Wert je Messung), nicht die
-     * Datenbank: so ist der Graph ohne Verzögerung aktuell. Die Liste hält die letzten
-     * [HR_WINDOW_MINUTES] Minuten und wird entprellt über den Zeitstempel dedupliziert.
+     * Sourced from the device-reported `currentHeartRate` (one value per measurement) rather
+     * than the database so the graph stays up to date without lag. The list retains the last
+     * [HR_WINDOW_MINUTES] minutes and deduplicates by timestamp.
      */
     private val _heartRateSamples = MutableStateFlow<List<HeartRateSample>>(emptyList())
 
@@ -191,14 +190,14 @@ class AppleViewModel(
 
     fun disconnect() = device.disconnect()
 
-    /** Lädt die Aufnahmen neu (nach dem Aufnehmen oder Löschen). */
+    /** Reloads recordings (after recording or deleting). */
     fun refreshRecordings() {
         viewModelScope.launch(Dispatchers.IO) {
             _recordings.value = recordingRepository.recordings()
         }
     }
 
-    /** Löscht eine Aufnahme und aktualisiert die Liste. */
+    /** Deletes a recording and refreshes the list. */
     fun deleteRecording(recording: Recording) {
         viewModelScope.launch(Dispatchers.IO) {
             recordingRepository.delete(recording)

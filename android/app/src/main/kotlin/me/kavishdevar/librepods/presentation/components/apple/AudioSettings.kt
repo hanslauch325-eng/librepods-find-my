@@ -73,7 +73,7 @@ fun AudioSettings(
                     enabled = isPremium,
                 )
 
-                // Unteroption: Nur sinnvoll, wenn Conversation Awareness selbst an ist.
+                // Sub-option: only makes sense when Conversation Awareness itself is enabled.
                 styledToggle(
                     label = "Pause media during conversations",
                     description = "Stops playback as soon as Conversation Awareness detects " +

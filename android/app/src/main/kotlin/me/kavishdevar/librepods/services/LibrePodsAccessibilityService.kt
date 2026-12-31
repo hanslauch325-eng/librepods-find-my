@@ -33,10 +33,10 @@ class LibrePodsAccessibilityService: AccessibilityService() {
         val isCameraOpen = MutableStateFlow(false)
 
         /**
-         * Wenn `true`, bestätigt der Dienst den System-Pairing-Dialog automatisch.
+         * When `true`, the service automatically confirms the system pairing dialog.
          *
-         * Wird nur gesetzt, während die Proximity-Karte ein Pairing eingeleitet hat – sonst
-         * würden auch fremde Kopplungsanfragen ungefragt bestätigt.
+         * Only set while the proximity card has initiated pairing — otherwise unrelated
+         * pairing requests would also be confirmed without asking.
          */
         @Volatile
         var autoConfirmPairing = false
@@ -689,13 +689,13 @@ class LibrePodsAccessibilityService: AccessibilityService() {
     }
 
     /**
-     * Versucht wiederholt, die positive Schaltfläche des Pairing-Dialogs zu treffen.
+     * Attempts to click the positive button of the pairing dialog.
      *
-     * Beim `TYPE_WINDOW_STATE_CHANGED` ist der Node-Baum oft noch leer – deshalb wird
-     * mehrfach im Abstand von 300 ms nachgesehen, insgesamt ~2 s lang.
+     * At `TYPE_WINDOW_STATE_CHANGED`, the node tree is often still empty — therefore this
+     * check is repeated every 300 ms for a total of ~2 s.
      *
-     * Es wird bewusst nicht auf den Klassennamen geprüft: ColorOS und andere OEMs
-     * benennen ihren Pairing-Dialog anders als AOSP.
+     * Intentionally does not check the class name: ColorOS and other OEMs name their
+     * pairing dialog differently than AOSP.
      */
     private fun confirmPairing(window: Int, pkg: String) {
         val expected = pairingName ?: return

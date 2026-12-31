@@ -8,10 +8,11 @@ import me.kavishdevar.librepods.core.data.heartrate.HeartRateSample
 import kotlin.time.Instant
 
 /**
- * Herzfrequenz-Zonen eines Workouts: [from] inklusive, [to] exklusiv.
+ * Heart-rate zones for a workout: [from] inclusive, [to] exclusive.
  *
- * Die Grenzen sind bewusst fest und decken den plausiblen Messbereich der AirPods ab
- * (30–180 bpm). Werte außerhalb zählen in keine Zone, bleiben aber im Graphen sichtbar.
+ * The bounds are intentionally fixed and cover the plausible AirPods measurement range
+ * (30–180 bpm). Values outside this range do not count toward any zone, but remain visible
+ * in the graph.
  */
 enum class HeartRateZone(val from: Int, val to: Int) {
     ZONE_30_60(30, 60),
@@ -20,17 +21,17 @@ enum class HeartRateZone(val from: Int, val to: Int) {
     ZONE_120_150(120, 150),
     ZONE_150_180(150, 180);
 
-    /** Anzeige-Label, z. B. `30–60`. */
+    /** Display label, e.g. `30–60`. */
     val label: String get() = "$from–$to"
 
-    /** ARGB-Farbe der Zone – auch für die Segmente der Notification. */
+    /** ARGB color of the zone — also used for the notification segments. */
     val argb: Int
         get() = when (this) {
-            ZONE_30_60 -> 0xFF34C759.toInt()     // grün
-            ZONE_60_90 -> 0xFFFFCC00.toInt()     // gelb
+            ZONE_30_60 -> 0xFF34C759.toInt()     // green
+            ZONE_60_90 -> 0xFFFFCC00.toInt()     // yellow
             ZONE_90_120 -> 0xFFFF9500.toInt()    // orange
-            ZONE_120_150 -> 0xFFFF3B30.toInt()   // rot
-            ZONE_150_180 -> 0xFF0A0A0A.toInt()   // schwarz
+            ZONE_120_150 -> 0xFFFF3B30.toInt()   // red
+            ZONE_150_180 -> 0xFF0A0A0A.toInt()   // black
         }
 
     companion object {
@@ -44,11 +45,11 @@ data class WorkoutSample(
 )
 
 /**
- * Zustand eines Workouts.
+ * State of a workout.
  *
- * [samples] enthält jede Messung (eine pro Sekunde, wie sie das Gerät liefert) – daraus
- * entstehen Graph und Zonen. [zoneCounts] wird inkrementell mitgeführt, damit die
- * Prozentwerte nicht bei jedem Frame über alle Messwerte laufen müssen.
+ * [samples] contains every reading (one per second, as delivered by the device) — the graph
+ * and zones are derived from this. [zoneCounts] is maintained incrementally so percentages
+ * do not need to iterate over all samples on every frame.
  */
 data class WorkoutState(
     val active: Boolean = false,
@@ -58,7 +59,7 @@ data class WorkoutState(
 ) {
     val running: Boolean get() = active && !paused
 
-    /** Gemessene Sekunden – ein Messwert je Sekunde. */
+    /** Measured seconds — one reading per second. */
     val measuredSeconds: Int get() = samples.size
 
     val latestBpm: Int? get() = samples.lastOrNull()?.bpm
@@ -78,18 +79,18 @@ data class WorkoutState(
 }
 
 /**
- * Hält das laufende Workout.
+ * Holds the active workout.
  *
- * Der Manager lebt als Singleton in der Application, damit Service (Messung,
- * Benachrichtigung) und UI (Workout-Screen) denselben Zustand sehen – ohne Binder oder
- * Datenbank-Roundtrip. Die einzelnen Messwerte landen zusätzlich wie bisher in der
- * Herzfrequenz-Datenbank.
+ * The manager lives as a singleton in the Application so the service (measurement,
+ * notification) and UI (workout screen) share the same state — without a Binder or
+ * database round trip. Individual readings are still stored in the heart-rate database
+ * as before.
  */
 class WorkoutManager {
     private val _state = MutableStateFlow(WorkoutState())
     val state: StateFlow<WorkoutState> = _state.asStateFlow()
 
-    /** Startet ein neues Workout und verwirft die Werte des vorherigen. */
+    /** Starts a new workout and discards the previous workout's readings. */
     fun start() {
         _state.value = WorkoutState(active = true)
     }
@@ -103,14 +104,14 @@ class WorkoutManager {
     }
 
     /**
-     * Beendet das Workout. Die Messwerte bleiben erhalten, damit Graph und Zonen nach
-     * dem Stoppen noch ausgewertet werden können.
+     * Ends the workout. Readings are retained so the graph and zones can still be
+     * reviewed after stopping.
      */
     fun stop() {
         _state.update { it.copy(active = false, paused = false) }
     }
 
-    /** Nimmt eine Messung auf – nur wenn das Workout gerade läuft. */
+    /** Records a measurement — only while the workout is running. */
     fun record(sample: HeartRateSample) {
         _state.update { state ->
             if (!state.running) return@update state

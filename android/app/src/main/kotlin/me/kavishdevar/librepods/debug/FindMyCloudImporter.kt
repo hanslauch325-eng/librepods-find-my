@@ -25,50 +25,50 @@ import me.kavishdevar.librepods.findmy.AnisetteHeaders
 import me.kavishdevar.librepods.findmy.FindMyPython
 
 /**
- * Die Grenze zur iCloud-Escrow.
+ * Boundary to the iCloud escrow.
  *
- * Bewusst nur JSON-Strings und Primitive: keine `PyObject`-Instanzen, kein `AppleAccount`,
- * keine 2FA-Methode wandert nach Kotlin. Die laufende Sitzung lebt in Python und wird von
- * [resetSession] verworfen.
+ * Intentionally uses only JSON strings and primitives: no `PyObject` instances, no `AppleAccount`,
+ * and no 2FA method objects cross into Kotlin. The active session lives in Python and is
+ * discarded by [resetSession].
  *
- * Jede Methode liefert ein JSON-Objekt:
+ * Every method returns a JSON object:
  * ```
  * { "ok": true,  ... }
- * { "ok": false, "code": "<code>", "message": "<ohne Secrets>" }
+ * { "ok": false, "code": "<code>", "message": "<without secrets>" }
  * ```
  */
 interface FindMyCloudImporter {
 
-    /** Meldet an. `status` ist `authenticated`, `needs_2fa` (mit Methodenliste) oder ein Fehler. */
+    /** Signs in. `status` is `authenticated`, `needs_2fa` (with method list), or an error. */
     suspend fun login(appleId: String, password: String): String
 
-    /** Löst den Trusted-Device-Prompt bzw. die SMS für die gewählte Methode aus. */
+    /** Triggers the trusted-device prompt or SMS for the selected method. */
     suspend fun request2fa(methodIndex: Int): String
 
-    /** Prüft den Code; liefert `dsid`, `searchPartyToken` und die Escrow-Geräte. */
+    /** Verifies the code; returns `dsid`, `searchPartyToken`, and the escrow devices. */
     suspend fun submit2fa(methodIndex: Int, code: String): String
 
-    /** Entschlüsselt den BeaconStore mit dem iPhone-Passcode. Ausgabe passt zu [FindMyKeyImport]. */
+    /** Decrypts the BeaconStore with the iPhone passcode. Output matches [FindMyKeyImport]. */
     suspend fun exportBeacons(devicePasscode: String, escrowRecordId: String? = null): String
 
-    /** Verwirft Sitzung und Account. */
+    /** Discards the session and account. */
     suspend fun resetSession(): String
 }
 
 /**
- * Implementierung über die eingebettete Python-Brücke (`librepods_findmy_bridge`).
+ * Implementation backed by the embedded Python bridge (`librepods_findmy_bridge`).
  *
- * Alle Aufrufe laufen auf [Dispatchers.IO]: der erste Python-Start entpackt die
- * Chaquopy-Assets, und jeder Netzaufruf blockiert.
+ * All calls run on [Dispatchers.IO]: the first Python startup unpacks the Chaquopy assets,
+ * and every network call blocks.
  */
 class PythonFindMyCloudImporter(
     private val context: Context,
     /**
-     * Nur fuer Tests: eine abweichende Anisette-Quelle.
+     * For tests only: an alternate Anisette source.
      *
-     * Im Normalbetrieb bleibt das `null` - `FindMyPython.ensureStarted` registriert zentral
-     * `MacAdiAnisetteHeaders`, und ein zweiter Satz Dummy-Header waere genau der Fehler, den
-     * die zentrale Registrierung verhindern soll.
+     * In normal operation this stays `null` — `FindMyPython.ensureStarted` centrally registers
+     * `MacAdiAnisetteHeaders`, and a second set of dummy headers would be the exact bug that
+     * centralized registration is meant to prevent.
      */
     private val anisette: AnisetteHeaders? = null
 ) : FindMyCloudImporter {
@@ -76,12 +76,12 @@ class PythonFindMyCloudImporter(
     private suspend fun call(function: String, vararg args: Any?): String =
         withContext(Dispatchers.IO) {
             runCatching {
-                // Identitaet und Caches gehoeren ins App-Storage, nicht ins Benutzerprofil.
+                // Identity and caches belong in app storage, not in the user profile.
                 FindMyPython.setStorageDir(context, context.filesDir.absolutePath + "/findmy")
                 anisette?.let { FindMyPython.setAnisetteHeaderSource(context, it) }
                 FindMyPython.callJson(context, function, *args)
             }.getOrElse { error ->
-                // Schon der CPython-Start oder der Modulimport ist gescheitert.
+                // Even CPython startup or module import failed.
                 """{"ok":false,"code":"bridge_failure","message":"${error.javaClass.simpleName}: ${error.message}"}"""
             }
         }
@@ -101,24 +101,25 @@ class PythonFindMyCloudImporter(
     override suspend fun resetSession(): String = call("reset_session")
 
     /**
-     * `dsid` + `searchPartyToken` + Export-Zustand - **nur zum Verschlüsseln**.
+     * `dsid` + `searchPartyToken` + export state - **for encryption only**.
      *
-     * Der Rückgabewert enthält echte Credentials und darf weder geloggt noch angezeigt werden.
+     * The return value contains real credentials and must never be logged or displayed.
      */
     suspend fun accountSnapshot(): String = call("account_snapshot")
 
     /**
-     * Erneuert den `searchPartyToken` ohne Passwort und 2FA - geht nur, solange die Sitzung
-     * in diesem App-Lauf lebt. Der Rueckgabewert enthaelt echte Credentials: speichern, nicht zeigen.
+     * Refreshes `searchPartyToken` without password or 2FA — only works while the session
+     * is still alive in this app run. The return value contains real credentials: store it,
+     * do not display it.
      */
     suspend fun refreshTokens(): String = call("refresh_tokens")
 }
 
 /**
- * Die frueher hier stehenden Dummy-Header.
+ * The dummy headers that previously lived here.
  *
- * Bewusst entfernt statt umbenannt: seit `FindMyPython.ensureStarted` zentral
- * `MacAdiAnisetteHeaders` registriert, darf es keinen zweiten, stillen Platzhalter mehr geben,
- * der versehentlich wieder aktiv wird. Wer fuer einen Test feste Header braucht, uebergibt
- * sie explizit an [PythonFindMyCloudImporter].
+ * Intentionally removed rather than renamed: since `FindMyPython.ensureStarted` centrally
+ * registers `MacAdiAnisetteHeaders`, there must not be a second silent placeholder that
+ * could accidentally become active again. Tests that need fixed headers should pass them
+ * explicitly to [PythonFindMyCloudImporter].
  */

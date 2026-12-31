@@ -31,9 +31,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Pflicht für "Live Updates" (promotete Ongoing-Notifications, z. B. Workout).
-         Ohne diese Permission liefert NotificationManager.canPostPromotedNotifications()
-         false und die Notification bleibt eine normale Benachrichtigung. -->
+    <!-- Required for "Live Updates" (promoted ongoing notifications, e.g. workout).
+         Without this permission, NotificationManager.canPostPromotedNotifications()
+         returns false and the notification remains a regular notification. -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -68,10 +68,10 @@
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- Find My: acsnservice/fetch laeuft ueber HTTPS. -->
+    <!-- Find My: acsnservice/fetch runs over HTTPS. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Notify When Left Behind: LocationManager-Exit-Trigger, WLAN-Safe-Zone & 15s-Scan-WakeLock -->
+    <!-- Notify When Left Behind: LocationManager exit trigger, Wi-Fi safe zone & 15s scan WakeLock -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
@@ -97,6 +97,7 @@
         tools:ignore="UnusedAttribute" >
         <receiver
             android:name=".presentation.widgets.NoiseControlWidget"
+            android:label="@string/widget_noise_control_label"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -109,6 +110,7 @@
 
         <receiver
             android:name=".presentation.widgets.BatteryWidget"
+            android:label="@string/widget_battery_label"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -117,6 +119,58 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/battery_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".presentation.widgets.CouiBatteryWidget"
+            android:label="@string/widget_coui_battery_label"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/coui_battery_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".presentation.widgets.CouiNoiseControlWidget"
+            android:label="@string/widget_coui_noise_control_label"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/coui_listening_mode_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".presentation.widgets.CouiControlCenterWidget"
+            android:label="@string/widget_control_center_label"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/coui_control_center_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".presentation.widgets.CouiCompactWidget"
+            android:label="@string/widget_compact_label"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/coui_compact_widget_info" />
         </receiver>
 
         <service

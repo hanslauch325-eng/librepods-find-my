@@ -77,18 +77,17 @@ import kotlin.coroutines.resume
 import kotlin.math.abs
 
 /**
- * Kern-Engine für „Notify When Left Behind“ (Benachrichtigung beim Zurücklassen) in der
- * normalen LibrePods-App:
+ * Core engine for "Notify When Left Behind" in the standard LibrePods app:
  *
- * 1. Persistenter Last-Seen-Anker (`lastSeenTimestamp`, `lastSeenLocation`, optionales WLAN,
- *    `lastKnownBudState`) bei aktiver Bluetooth/AAP-Verbindung sowie bei Find-My-(`0x12`/`0xFCB2`)
- *    oder Continuity-(`0x07`)-Treffern.
- * 2. Akkuschonender Exit-Trigger über [LocationManager] (kein Google Play Services, kein
- *    Dauer-BLE-Scan) mit 120–150 m Radius um `lastSeenLocation`.
- * 3. Bei Exit-Trigger einmaliger 15-Sekunden-Ratchet-Verifikations-Scan (`SCAN_MODE_LOW_LATENCY`
- *    + `PARTIAL_WAKE_LOCK`), der [FindMyBeaconMatcher] wiederverwendet.
- * 4. Safe-Zone-Prüfung (GPS-Radius + optional WLAN-SSID), High-Priority-Notification mit
- *    Anti-Spam-Flag und Direkt-Aktionen („Auf Karte zeigen“ & „Diesen Ort ignorieren“).
+ * 1. Persistent last-seen anchor (`lastSeenTimestamp`, `lastSeenLocation`, optional Wi-Fi,
+ *    `lastKnownBudState`) during active Bluetooth/AAP connections as well as on Find My
+ *    (`0x12`/`0xFCB2`) or Continuity (`0x07`) matches.
+ * 2. Battery-friendly exit trigger via [LocationManager] (no Google Play Services, no
+ *    continuous BLE scan) with a 120–150 m radius around `lastSeenLocation`.
+ * 3. On exit trigger, a one-shot 15-second ratchet verification scan (`SCAN_MODE_LOW_LATENCY`
+ *    + `PARTIAL_WAKE_LOCK`) that reuses [FindMyBeaconMatcher].
+ * 4. Safe Zone check (GPS radius + optional Wi-Fi SSID), high-priority notification with
+ *    anti-spam flag, and direct actions ("Show on map" & "Ignore this place").
  */
 class LeftBehindMonitor(context: Context) {
 
@@ -275,9 +274,9 @@ class LeftBehindMonitor(context: Context) {
         }
     }
 
-    // ── Service-Lifecycle & Geräte-Events ─────────────────────────────────────────
+    // ── Service lifecycle & device events ─────────────────────────────────────────
 
-    /** Wird beim Start von [LibrePodsService] aufgerufen, um persistierten Zustand fortzusetzen. */
+    /** Called when [LibrePodsService] starts to resume persisted state. */
     fun onServiceStarted(currentlyConnectedDevice: AppleDevice?) {
         ensureNotificationChannel()
         refreshKeyStatus()
@@ -308,7 +307,7 @@ class LeftBehindMonitor(context: Context) {
         verifyJob?.cancel()
         verifyJob = null
 
-        // Anti-Spam-Flag & aktive Warnung zurücksetzen
+        // Reset anti-spam flag & active alert
         if (store.isNotifiedForCurrentSeparation()) {
             store.setNotifiedForCurrentSeparation(false)
         }
@@ -334,7 +333,7 @@ class LeftBehindMonitor(context: Context) {
         }
         updateCaseWatch(device)
 
-        // Während aktiver Verbindung Anker sanft mitführen (kein BLE-Scan, nur alle 90s Last-Known-Fix)
+        // Gently update anchor during active connection (no BLE scan, just last-known fix every 90 s)
         connectedRefreshJob?.cancel()
         connectedRefreshJob = scope.launch {
             while (isActive && isConnectedNow) {
@@ -391,7 +390,7 @@ class LeftBehindMonitor(context: Context) {
     }
 
     fun onDeviceDisconnected(device: AppleDevice?) {
-        // Prüfen, ob noch ein anderes Apple-Gerät verbunden ist
+        // Check whether another Apple device is still connected
         val stillConnected = LibrePodsService.instance?.devices?.value?.values
             ?.filterIsInstance<AppleDevice>()
             ?.any { it !== device && it.connectionState.value == ConnectionState.CONNECTED } == true
@@ -416,7 +415,7 @@ class LeftBehindMonitor(context: Context) {
         val devName = device?.let(::deviceNameOf) ?: _state.value.lastSeenAnchor?.deviceName
 
         scope.launch {
-            // Letzten Standort direkt beim Trennen festhalten
+            // Record last location immediately upon disconnect
             captureAnchorNow(
                 source = "Bluetooth disconnected",
                 budStateOverride = budState,
@@ -429,8 +428,8 @@ class LeftBehindMonitor(context: Context) {
     }
 
     /**
-     * Wird von [NearbyFinder] oder Continuity (`0x07`) bei jedem verifizierten BLE-Treffer aufgerufen,
-     * um den Last-Seen-Anker aktuell zu halten und das Anti-Spam-Flag zurückzusetzen.
+     * Called by [NearbyFinder] or Continuity (`0x07`) on every verified BLE match
+     * to keep the last-seen anchor up to date and reset the anti-spam flag.
      */
     fun onBleTargetSeen(kind: NearbyTargetKind, sourceLabel: String) {
         val nowElapsed = SystemClock.elapsedRealtime()
@@ -495,7 +494,7 @@ class LeftBehindMonitor(context: Context) {
         return Result.success(zone)
     }
 
-    /** Wird vom Notification-Button „Diesen Ort ignorieren“ aufgerufen. */
+    /** Called by the "Ignore this place" notification action button. */
     fun ignoreLastSeenLocationAsSafeZone(
         alertLocation: LastSeenLocation? = null,
         alertWifiSsid: String? = null
@@ -537,16 +536,16 @@ class LeftBehindMonitor(context: Context) {
         recomputeStatusOnly()
     }
 
-    // ── Debug / Test-Simulation ───────────────────────────────────────────────────
+    // ── Debug / test simulation ───────────────────────────────────────────────────
 
     /**
-     * Startet sofort den echten 15-Sekunden-Ratchet-Verifikations-Scan am Schreibtisch,
-     * wertet Case-/Bud-Treffer, Safe Zones und Benachrichtigung aus.
+     * Immediately starts the real 15-second ratchet verification scan on the desk,
+     * evaluating case/bud matches, Safe Zones, and notification behavior.
      */
     fun simulateExitTriggerNow() {
         if (verifyJob?.isActive == true) return
         scope.launch {
-            // Falls noch kein Anker vorliegt, aktuellen Standort als Test-Anker sichern
+            // If no anchor exists yet, capture the current location as a test anchor
             if (_state.value.lastSeenAnchor?.location == null) {
                 captureAnchorNow(source = "Test simulation", force = true)
             }
@@ -561,7 +560,7 @@ class LeftBehindMonitor(context: Context) {
         recomputeStatusOnly()
     }
 
-    // ── Exit-Trigger (LocationManager, ohne Play Services, kein Dauer-BLE-Scan) ──
+    // ── Exit trigger (LocationManager, no Play Services, no continuous BLE scan) ──
 
     private fun recomputeAndSyncTrigger() {
         val st = _state.value
@@ -588,7 +587,7 @@ class LeftBehindMonitor(context: Context) {
     private fun armExitTrigger() {
         val lm = locationManager ?: return
         if (!hasLocationPermission()) {
-            Log.w(TAG, "Kann Exit-Trigger nicht aktivieren: Standortberechtigung fehlt")
+            Log.w(TAG, "Cannot arm exit trigger: location permission missing")
             _state.value = _state.value.copy(
                 triggerDetail = "Location permission missing for exit trigger"
             )
@@ -634,7 +633,7 @@ class LeftBehindMonitor(context: Context) {
                 }
                 registeredAny = true
             }.onFailure {
-                Log.w(TAG, "LocationManager provider $provider nicht registrierbar: ${it.message}")
+                Log.w(TAG, "LocationManager provider $provider could not be registered: ${it.message}")
             }
         }
 
@@ -642,7 +641,7 @@ class LeftBehindMonitor(context: Context) {
         val radius = _state.value.exitRadiusMeters.toInt()
         Log.i(
             TAG,
-            "Exit-Trigger aktiviert=$registeredAny (Radius ${radius}m um %.5f, %.5f, Provider=$providers)"
+            "Exit trigger armed=$registeredAny (radius ${radius}m around %.5f, %.5f, providers=$providers)"
                 .format(Locale.US, anchor.latitude, anchor.longitude)
         )
         _state.value = _state.value.copy(
@@ -745,7 +744,7 @@ class LeftBehindMonitor(context: Context) {
         if (exitTriggerArmed) {
             runCatching { locationManager?.removeUpdates(exitLocationListener) }
             exitTriggerArmed = false
-            Log.i(TAG, "Exit-Trigger abgemeldet")
+            Log.i(TAG, "Exit trigger disarmed")
         }
     }
 
@@ -758,8 +757,8 @@ class LeftBehindMonitor(context: Context) {
         val dist = anchorLoc.distanceToMeters(location.latitude, location.longitude)
         _state.value = _state.value.copy(lastDistanceMeters = dist)
 
-        // 1) Same-WiFi Guard: Solange das Handy noch mit demselben WLAN verbunden ist wie beim Anker,
-        //    hat der Nutzer den Ort nicht verlassen (jeder >120 m Sprung ist Indoor-Ortungssprung!).
+        // 1) Same-Wi-Fi guard: as long as the phone is still on the same Wi-Fi as the anchor,
+        //    the user has not left the place (any >120 m jump is an indoor location jump!).
         val anchorWifi = anchor.wifiSsid
         val currentWifi = readCurrentWifiSsid()
         if (!anchorWifi.isNullOrBlank() && anchorWifi.equals(currentWifi, ignoreCase = true)) {
@@ -768,19 +767,19 @@ class LeftBehindMonitor(context: Context) {
                 firstOutsideElapsedMs = 0L
             }
             if (dist >= radius) {
-                Log.d(TAG, "Exit-Jump ignoriert (noch im selben WLAN '$currentWifi', dist=${dist.toInt()}m)")
+                Log.d(TAG, "Exit jump ignored (still on same Wi-Fi '$currentWifi', dist=${dist.toInt()}m)")
             }
             return
         }
 
-        // 2) Ungenaue Indoor-/Funkzellen-Fixes strikt verwerfen (> 85 m Genauigkeit)
+        // 2) Strictly discard inaccurate indoor/cell fixes (> 85 m accuracy)
         val locAcc = if (location.hasAccuracy()) location.accuracy else 25f
         if (locAcc > EXIT_MAX_ACCURACY_M) {
-            Log.d(TAG, "Exit-Fix ignoriert (ungenau: acc=${locAcc.toInt()}m, dist=${dist.toInt()}m)")
+            Log.d(TAG, "Exit fix ignored (inaccurate: acc=${locAcc.toInt()}m, dist=${dist.toInt()}m)")
             return
         }
 
-        // 3) Konservative Untergrenze inkl. Anker- & Fix-Unsicherheit prüfen
+        // 3) Check conservative lower bound including anchor & fix uncertainty
         val combinedUncertainty = locAcc + (anchorLoc.accuracyMeters.coerceIn(0f, 80f) * 0.5f)
         val conservativeOutside = dist >= radius && (dist - combinedUncertainty) >= (radius * 0.45f)
         if (!conservativeOutside) {
@@ -791,9 +790,9 @@ class LeftBehindMonitor(context: Context) {
             return
         }
 
-        // 4) Hysterese: 2 aufeinanderfolgende Bestätigungen (mind. 8 s Abstand), damit ein einzelner
-        //    GPS-/Network-Spike niemals einen Fehlalarm auslöst. Ausnahme: sehr präziser Fix (< 25 m)
-        //    mit klarer Entfernung (> 2x Radius, z. B. im Auto).
+        // 4) Hysteresis: 2 consecutive confirmations (at least 8 s apart) so a single
+        //    GPS/network spike never triggers a false alarm. Exception: very precise fix (< 25 m)
+        //    at clear distance (> 2x radius, e.g., in a car).
         val nowEl = SystemClock.elapsedRealtime()
         val highConfidenceFarAway = locAcc <= 25f && dist >= radius * 2.0f
         if (!highConfidenceFarAway) {
@@ -802,7 +801,7 @@ class LeftBehindMonitor(context: Context) {
                 firstOutsideElapsedMs = nowEl
                 Log.i(
                     TAG,
-                    "Exit-Kandidat #1 (dist=${dist.toInt()}m, acc=${locAcc.toInt()}m, radius=${radius.toInt()}m) – warte auf Bestätigung"
+                    "Exit candidate #1 (dist=${dist.toInt()}m, acc=${locAcc.toInt()}m, radius=${radius.toInt()}m) — waiting for confirmation"
                 )
                 return
             }
@@ -815,7 +814,7 @@ class LeftBehindMonitor(context: Context) {
         firstOutsideElapsedMs = 0L
         Log.i(
             TAG,
-            "Exit-Trigger bestätigt! Distanz=${dist.toInt()}m (acc=${locAcc.toInt()}m) >= ${radius.toInt()}m"
+            "Exit trigger confirmed! Distance=${dist.toInt()}m (acc=${locAcc.toInt()}m) >= ${radius.toInt()}m"
         )
         disarmExitTrigger()
         scope.launch {
@@ -827,7 +826,7 @@ class LeftBehindMonitor(context: Context) {
         }
     }
 
-    // ── 15-Sekunden-Ratchet-Verifikations-Scan ────────────────────────────────────
+    // ── 15-second ratchet verification scan ───────────────────────────────────────
 
     @SuppressLint("MissingPermission")
     private fun runVerificationScan(
@@ -843,7 +842,7 @@ class LeftBehindMonitor(context: Context) {
             }.getOrNull()
 
             try {
-                // 1) Prüfen, ob BeaconStore-Keys importiert sind (ohne Keys keine Fehlalarme!)
+                // 1) Check whether BeaconStore keys are imported (no false alarms without keys!)
                 val table = withContext(Dispatchers.Default) {
                     FindMyBeaconMatcher.loadAndDeriveTable(
                         context = appContext,
@@ -877,7 +876,7 @@ class LeftBehindMonitor(context: Context) {
                     return@launch
                 }
 
-                // Falls während echter Trennung doch wieder verbunden -> abbrechen
+                // Abort if reconnected during an actual separation
                 if (!simulated && isConnectedNow && caseCheck == null) {
                     recomputeStatusOnly()
                     return@launch
@@ -895,12 +894,12 @@ class LeftBehindMonitor(context: Context) {
                     anchor?.budState ?: BudPresenceState()
                 }
 
-                // Erwartete Ziele bestimmen:
-                // - Das Case wird immer geprüft (sofern Case-Key vorhanden).
-                // - Linker/rechter Bud werden NUR dann separat verlangt, wenn sie laut letztem
-                //   Bud-Status außerhalb des Cases waren (oder kein Case-Key existiert).
-                //   Liegen die Buds im geschlossenen Case, deckt der Case-Treffer sie ab und
-                //   verhindert Fehlalarme für schlafende Buds im Case!
+                // Determine expected targets:
+                // - The case is always checked (if a case key exists).
+                // - Left/right buds are ONLY required separately if they were out of the case
+                //   according to the last bud status (or if no case key exists).
+                //   When buds are inside the closed case, matching the case covers them and
+                //   prevents false alarms for sleeping buds inside the case!
                 val hasCaseKey = NearbyTargetKind.CASE in table.targetKinds
                 val expectedTargets = if (caseCheck != null) setOf(NearbyTargetKind.CASE) else buildSet {
                     if (hasCaseKey || table.targetKinds.isEmpty()) {
@@ -964,14 +963,14 @@ class LeftBehindMonitor(context: Context) {
                 fun markMatched(kind: NearbyTargetKind, detail: String) {
                     matchedTargets.add(kind)
                     matchedDetails.putIfAbsent(kind, detail)
-                    Log.i(TAG, "15s-Scan Treffer: $kind ($detail)")
+                    Log.i(TAG, "15s scan match: $kind ($detail)")
                     if (expectedTargets.all { it in matchedTargets } && !allFoundSignal.isCompleted) {
                         allFoundSignal.complete(Unit)
                     }
                 }
 
-                // Aktive Verbindung oder sehr frische Case-Sichtung (< 90 s via OwnerKeepAlive/BLEManager)
-                // zählt im Echtbetrieb als Treffer!
+                // Active connection or very recent case sighting (< 90 s via OwnerKeepAlive/BLEManager)
+                // counts as a match in live operation!
                 if (!simulated) {
                     val active = activeAppleDevice()
                     if (caseCheck == null && active != null &&
@@ -1040,7 +1039,7 @@ class LeftBehindMonitor(context: Context) {
                     }
                         Log.i(
                             TAG,
-                            "15s-Ratchet-Verifikations-Scan gestartet (simulated=$simulated, expected=$expectedTargets, macs=${table.byMac.size})"
+                            "15s ratchet verification scan started (simulated=$simulated, expected=$expectedTargets, macs=${table.byMac.size})"
                         )
 
                         val startElapsed = SystemClock.elapsedRealtime()
@@ -1051,7 +1050,7 @@ class LeftBehindMonitor(context: Context) {
                                 scanSecondsRemaining = ((remainingMs + 999L) / 1000L).toInt()
                             )
                             if (remainingMs <= 0L) break
-                            // Wenn alle erwarteten Teile gefunden wurden, nach kurzem Feedback sauber beenden
+                            // Once all expected parts are found, stop cleanly after brief feedback
                             if (allFoundSignal.isCompleted && elapsed >= 2_500L) break
                         if (scanFailed.get()) return@launch
                             delay(400L)
@@ -1195,7 +1194,7 @@ class LeftBehindMonitor(context: Context) {
                                 }
                             }
                         } else if (device != null && FindMyBeaconMatcher.isVerifiedDeviceRpa(macUpper, device, rpaCache)) {
-                            // Verifizierte AirPods-RPA: nur als Bud-Fallback, wenn nicht getrennte Bud-Keys fehlen
+                            // Verified AirPods RPA: only as bud fallback when separate bud keys aren't missing
                             val outBuds = listOf(NearbyTargetKind.LEFT_BUD, NearbyTargetKind.RIGHT_BUD)
                                 .filter { FindMyBeaconMatcher.isBudOutOfCase(FindMyBeaconMatcher.componentStatusOf(device, it)) }
                             if (outBuds.size == 1) {
@@ -1208,7 +1207,7 @@ class LeftBehindMonitor(context: Context) {
             }
         }
 
-        // 2) Near-Owner DULT (0xFCB2) oder direkte Ratchet-MAC-Übereinstimmung
+        // 2) Near-Owner DULT (0xFCB2) or direct ratchet MAC match
         if (!matchedFindMy) {
             val hits = table.byMac[macUpper]
             if (!hits.isNullOrEmpty()) {
@@ -1276,7 +1275,7 @@ class LeftBehindMonitor(context: Context) {
         // The buds disconnected or went back into the case during the scan: the regular path takes over.
         if (caseAnchor != null && caseWatchAnchor !== caseAnchor) return
 
-        // Für alle im 15s-Scan gefundenen Teile sofort die aktuelle lokale Position als Sichtung speichern
+        // Immediately save current local position as sighting for all parts found during the 15s scan
         val currentScanLoc = triggerLocation?.toLastSeenLocation()
             ?: fetchBestLocation(allowActiveFix = false)
             ?: anchor?.location
@@ -1297,7 +1296,7 @@ class LeftBehindMonitor(context: Context) {
             )
         }
 
-        // Fall A: Alle erwarteten Teile sind bei mir!
+        // Case A: All expected parts are with me!
         if (missingTargets.isEmpty()) {
             val newLoc = currentScanLoc
             val updatedAnchor = LastSeenAnchor(
@@ -1339,8 +1338,8 @@ class LeftBehindMonitor(context: Context) {
             return
         }
 
-        // Schutz gegen Fehlalarme im Echtbetrieb:
-        // 1) Noch im selben WLAN wie beim Anker -> Indoor-GPS-Sprung, kein Verlassen!
+        // False-alarm protection in live operation:
+        // 1) Still on the same Wi-Fi as the anchor -> indoor GPS jump, not left behind!
         val currentWifi = readCurrentWifiSsid()
         if (!simulated && !anchor?.wifiSsid.isNullOrBlank() &&
             anchor?.wifiSsid.equals(currentWifi, ignoreCase = true)
@@ -1367,8 +1366,8 @@ class LeftBehindMonitor(context: Context) {
             return
         }
 
-        // 2) Wenn der 15s-BLE-Scan im Hintergrund buchstäblich 0 Pakete von irgendeinem Gerät erhielt,
-        //    hat Android/ColorOS den Hintergrund-BLE-Scan gedrosselt -> keinen blinden Fehlalarm auslösen!
+        // 2) If the 15s background BLE scan received literally 0 packets from any device,
+        //    Android/ColorOS throttled background BLE scanning -> do not trigger a blind false alarm!
         if (!simulated && totalBlePacketsSeen == 0) {
             val summary = "Verification skipped: the BLE scan returned 0 packets (background throttling by the system); false alarm prevented."
             val outcome = LeftBehindScanOutcome(
@@ -1392,7 +1391,7 @@ class LeftBehindMonitor(context: Context) {
             return
         }
 
-        // Fall B: Mindestens ein erwartetes Teil fehlt (Case oder einzelner Bud)!
+        // Case B: At least one expected part is missing (case or individual bud)!
         val matchingZone = findMatchingSafeZone(
             anchor?.location,
             anchor?.wifiSsid,
@@ -1425,7 +1424,7 @@ class LeftBehindMonitor(context: Context) {
             return
         }
 
-        // Keine Safe Zone greift -> Benachrichtigung auslösen (Anti-Spam beachten!)
+        // No Safe Zone applies -> trigger notification (respect anti-spam!)
         val shouldNotify = simulated || !store.isNotifiedForCurrentSeparation()
         if (shouldNotify) {
             val addressLine = anchor?.location?.let { resolveAddressLine(it) }
@@ -1480,7 +1479,7 @@ class LeftBehindMonitor(context: Context) {
         Log.w(TAG, summary)
     }
 
-    // ── High-Priority Notification & Direkt-Aktionen ──────────────────────────────
+    // ── High-Priority Notification & Direct Actions ───────────────────────────────
 
     @SuppressLint("MissingPermission")
     private fun postLeftBehindNotification(
@@ -1490,7 +1489,7 @@ class LeftBehindMonitor(context: Context) {
     ) {
         ensureNotificationChannel()
         if (!hasNotificationPermission()) {
-            Log.w(TAG, "POST_NOTIFICATIONS fehlt — kann Warnung nicht anzeigen")
+            Log.w(TAG, "POST_NOTIFICATIONS missing — cannot display alert")
             return
         }
         val nm = notificationManager ?: return
@@ -1512,7 +1511,7 @@ class LeftBehindMonitor(context: Context) {
             appContext.getString(R.string.left_behind_body, deviceTitle, whatText, placeStr)
         }
 
-        // Aktion 1: „Auf Karte zeigen“ -> öffnet normale LibrePods Find-My-Karte direkt auf lastSeenLocation
+        // Action 1: "Show on map" -> opens standard LibrePods Find My map centered on lastSeenLocation
         val mapIntent = Intent(appContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_OPEN_FIND_MY, true)
@@ -1530,7 +1529,7 @@ class LeftBehindMonitor(context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Aktion 2: „Diesen Ort ignorieren“ -> speichert lastSeenLocation direkt als neue Safe Zone
+        // Action 2: "Ignore this place" -> saves lastSeenLocation directly as a new Safe Zone
         val ignoreIntent = Intent(appContext, LeftBehindActionReceiver::class.java).apply {
             action = LeftBehindActionReceiver.ACTION_IGNORE_LOCATION
             anchor?.location?.let {
@@ -1560,14 +1559,14 @@ class LeftBehindMonitor(context: Context) {
             .build()
 
         runCatching { nm.notify(NOTIFICATION_ID, notification) }
-            .onFailure { Log.e(TAG, "Notification konnte nicht angezeigt werden", it) }
+            .onFailure { Log.e(TAG, "Failed to display notification", it) }
     }
 
     fun cancelAlertNotification() {
         runCatching { notificationManager?.cancel(NOTIFICATION_ID) }
     }
 
-    // ── Standort, WLAN & Hilfsmethoden ────────────────────────────────────────────
+    // ── Location, Wi-Fi & helper methods ──────────────────────────────────────────
 
     private suspend fun captureAnchorNow(
         source: String,
@@ -1674,7 +1673,7 @@ class LeftBehindMonitor(context: Context) {
             return bestLast?.toLastSeenLocation()
         }
 
-        // Einmaligen frischen Fix anfordern (Timeout 4 s)
+        // Request a one-shot fresh fix (4 s timeout)
         val activeProvider = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) -> LocationManager.FUSED_PROVIDER
@@ -1703,7 +1702,7 @@ class LeftBehindMonitor(context: Context) {
     @Suppress("DEPRECATION")
     private fun readCurrentWifiSsid(): String? {
         if (!hasFineLocationPermission()) return null
-        // 1) Moderne API via ConnectivityManager + NetworkCapabilities
+        // 1) Modern API via ConnectivityManager + NetworkCapabilities
         runCatching {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             val net = cm?.activeNetwork
@@ -1714,7 +1713,7 @@ class LeftBehindMonitor(context: Context) {
                 if (cleaned != null) return cleaned
             }
         }
-        // 2) Fallback über WifiManager
+        // 2) Fallback via WifiManager
         return runCatching {
             val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             cleanWifiSsid(wm?.connectionInfo?.ssid)
@@ -1827,7 +1826,7 @@ class LeftBehindMonitor(context: Context) {
         provider = provider.orEmpty()
     )
 
-    // ── Berechtigungs-Checks ──────────────────────────────────────────────────────
+    // ── Permission checks ─────────────────────────────────────────────────────────
 
     fun hasScanPermission(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

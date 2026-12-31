@@ -61,24 +61,24 @@ fun RenameScreen(
     val textFieldState = rememberTextFieldState(initialText = metadata.name)
 
     /**
-     * Umbenennen **einmal beim Verlassen** des Screens.
+     * Rename **once when leaving** the screen.
      *
-     * Vorher lief ein `LaunchedEffect(textFieldState.text)` und schickte damit pro
-     * Tastendruck ein AACP-Rename-Paket – zusätzlich eines beim ersten Aufbau. Die
-     * Verbindung wurde dadurch überflutet und brach ab.
+     * Previously a `LaunchedEffect(textFieldState.text)` ran and sent an AACP rename packet
+     * on every keystroke—plus one on initial composition. That flooded the connection
+     * and caused it to drop.
      *
-     * Gebunden an `onDispose` statt an den Zurück-Button: `onDispose` läuft bei **jeder**
-     * Art zu verlassen – Zurück-Schaltfläche, System-Geste, Navigation.
+     * Bound to `onDispose` instead of the back button: `onDispose` runs on **every**
+     * way of leaving—back button, system gesture, navigation.
      */
     /**
-     * Umbenennen mit Entprellung: ein Paket pro Tipp-Pause.
+     * Rename with debouncing: one packet per typing pause.
      *
-     * Vorher lief es in `onDispose`, also beim Verlassen des Screens. Genau dann wird die
-     * AACP-Verbindung abgebaut – im Log folgte 7 s später „Device disconnected“ und
-     * „Can't send packet: Socket is null“, der Name wurde zurückgesetzt.
+     * Previously this ran in `onDispose`, i.e., when leaving the screen. That is right when
+     * the AACP connection is torn down—7 s later the log showed "Device disconnected" and
+     * "Can't send packet: Socket is null", and the name was reverted.
      *
-     * Pro Tastendruck zu senden (der frühere Zustand) hat die Verbindung ebenfalls
-     * überlastet. Die Entprellung liegt dazwischen.
+     * Sending on every keystroke (the earlier behavior) also overloaded the connection.
+     * Debouncing sits in between.
      */
     LaunchedEffect(textFieldState) {
         snapshotFlow { textFieldState.text.toString().trim() }

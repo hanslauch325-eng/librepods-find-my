@@ -20,12 +20,11 @@ import java.net.URL
 import java.util.Base64
 
 /**
- * Ein Location Report, so wie Apple ihn liefert — noch **verschlüsselt**.
+ * A location report as returned by Apple — still **encrypted**.
  *
- * Die Koordinaten stecken im [payloadBase64] und lassen sich nur mit dem privaten
- * Beacon-Schlüssel `dᵢ` des passenden Zeitfensters entschlüsseln. Deshalb ist dieser
- * Datentyp bewusst roh: er beweist, dass der Abruf funktioniert, und trennt das Netzwerk-
- * Problem von der Krypto.
+ * The coordinates reside in [payloadBase64] and can only be decrypted using the private
+ * beacon key `dᵢ` of the matching time window. This type is intentionally kept raw: it proves
+ * that fetching works and separates networking concerns from cryptography.
  */
 data class RawLocationReport(
     val id: String,
@@ -35,22 +34,22 @@ data class RawLocationReport(
 )
 
 /**
- * Ergebnis eines Abrufs.
+ * Result of a fetch request.
  *
- * @param httpStatus 200 = Token gültig und Anfrage verarbeitet. 401 = Token abgelehnt
- *   (typisch, wenn die Anisette-Machine-ID nicht zur Client-Plattform passt). 0 = die
- *   Anfrage hat das Netzwerk nie erreicht.
- * @param error Nur gesetzt, wenn gar keine Antwort ausgewertet werden konnte.
+ * @param httpStatus 200 = token valid and request processed. 401 = token rejected
+ *   (typically when the Anisette machine ID does not match the client platform). 0 = the
+ *   request never reached the network.
+ * @param error Only set when no response could be evaluated at all.
  */
 data class FindMyFetchResult(
     val httpStatus: Int,
     val reports: List<RawLocationReport> = emptyList(),
     val error: String? = null,
     /**
-     * Was die Antwort **strukturell** enthielt - Laenge, Schluessel, Anzahl Eintraege.
+     * What the response **structurally** contained — length, keys, entry count.
      *
-     * Ohne das ist „0 Reports" nicht von „Parser sucht am falschen Schluessel" zu
-     * unterscheiden: beides sieht im Bericht gleich aus.
+     * Without this, "0 reports" is indistinguishable from "parser looking at the wrong key":
+     * both look identical in logs.
      */
     val summary: String? = null
 ) {
@@ -58,9 +57,9 @@ data class FindMyFetchResult(
 }
 
 /**
- * Ruft Location Reports aus Apples Find-My-Backend ab.
+ * Fetches location reports from Apple's Find My backend.
  *
- * Der Ablauf, soweit öffentlich dokumentiert und in OpenHaystack/FindMy.py belegt:
+ * Flow, as publicly documented and verified in OpenHaystack/FindMy.py:
  *
  * ```text
  * POST https://gateway.icloud.com/acsnservice/fetch
@@ -69,64 +68,60 @@ data class FindMyFetchResult(
  *                   "ids": ["<base64(SHA256(publicKey.X||Y))>", …]}]}
  * ```
  *
- * Wichtig: die Kennung ist `SHA256(Pᵢ.X)[0:28]` – ausschließlich die X-Koordinate, gekürzt
- * auf 28 Byte. Aus dem 28-Byte-Beacon auf der Luft lässt sie sich nicht bilden, der volle
- * Punkt ist nötig. Deshalb liefert [BeaconKeySource] `d₀`/`SK₀`, nicht den Beacon.
+ * Important: the identifier is derived from `Pᵢ.X`. It cannot be computed from the 28-byte
+ * over-the-air beacon without the master key material, which is why [BeaconKeySource] supplies
+ * `d₀`/`SK₀` rather than the beacon itself.
  *
- * Der Abruf allein genügt nicht: ohne `dᵢ` bleibt der Payload unlesbar. Diese Klasse macht
- * deshalb genau einen Schritt — und meldet ehrlich, was das Backend geantwortet hat.
+ * Fetching alone is not enough: without `dᵢ` the payload remains unreadable. This class
+ * therefore performs exactly one step — and reports truthfully what the backend returned.
  */
 object FindMyFetcher {
 
     private const val TAG = "FindMyFetcher"
     /**
-     * Die **v2**-Schnittstelle, nicht `acsnservice/fetch`.
+     * The **v2** endpoint, not `acsnservice/fetch`.
      *
-     * <p>Der alte Pfad nimmt `{"search": [{"ids": …}]}` entgegen und antwortet mit HTTP 200 und
-     * leerem `results` - ein Erfolg, der nichts bedeutet. Die Referenz (FindMy.py,
-     * `_ENDPOINT_REPORTS_FETCH`) spricht diese URL an und schickt `primaryIds`/`secondaryIds`
-     * getrennt, weil der Server beide Ratchets unterschiedlich behandelt.
+     * The legacy path accepts `{"search": [{"ids": …}]}` and replies with HTTP 200 and an
+     * empty `results` array — a meaningless success. The reference implementation (FindMy.py,
+     * `_ENDPOINT_REPORTS_FETCH`) hits this URL and sends `primaryIds`/`secondaryIds`
+     * separately because the server handles the two ratchets differently.
      */
     private const val ENDPOINT = "https://gateway.icloud.com/findmyservice/v2/fetch"
 
-    /** Apples eigener Client-Name; ohne ihn behandelt der Dienst die Anfrage anders. */
+    /** Apple's own client bundle identifier; without it, the service treats the request differently. */
     private const val CLIENT_BUNDLE = "com.apple.icloud.searchpartyuseragent"
 
-    /** Bei 200 mit leerem Body (FindMy.py #185). */
+    /** Retry count for HTTP 200 with an empty body (FindMy.py #185). */
     private const val MAX_ATTEMPTS = 5
 
     /**
-     * @param authorizationHeader vollständiger `Authorization`-Wert, also
-     *   `Basic <base64(dsid:searchPartyToken)>`. Wird manuell übergeben, solange es keinen
-     *   Anisette-Login gibt.
-     * @param idHashes je Eintrag `SHA256(Pᵢ.X)[0:28]` des rotierten Public Keys
-     *   (siehe [BeaconRatchet.DerivedKey.idHash]).
-     */
-    /**
-     * Die Kennungen **eines** Geraets.
+     * Identifiers for **one** device.
      *
-     * <p>Ein Eintrag pro Geraet, nicht alle in einem: die Referenz schickt
-     * `for device_keys in devices` und legt je Eintrag `primaryIds`/`secondaryIds` **eines**
-     * Zubehoers ab. Case, linker und rechter Bud sind dort drei Eintraege.
+     * One entry per device, not all combined: the reference sends `for device_keys in devices`
+     * and places one accessory's `primaryIds`/`secondaryIds` per entry. Case, left bud, and
+     * right bud are three separate entries.
      */
     data class DeviceKeySet(
         val primary: List<ByteArray>,
         val secondary: List<ByteArray>
     )
 
+    /**
+     * @param authorizationHeader complete `Authorization` header value, i.e.
+     *   `Basic <base64(dsid:searchPartyToken)>`. Passed manually as long as there is no
+     *   Anisette login.
+     * @param devices one entry per accessory (case, left, right), containing `SHA256(Pᵢ.X)`
+     *   lookup hashes of rotated public keys (see [BeaconRatchet.DerivedKey.idHash]).
+     * @param extraHeaders additional headers — the Anisette values (`X-Apple-I-MD`,
+     *   `X-Mme-Device-Id`, …). Without them, the backend responds with 401/403: `Basic` auth
+     *   alone identifies only the account, not the requesting machine.
+     */
     fun fetch(
         authorizationHeader: String,
-        /** Ein Eintrag je Zubehoer (Case, links, rechts). */
         devices: List<DeviceKeySet>,
         startDateEpochMs: Long,
         endDateEpochMs: Long,
         timeoutMs: Int = 20_000,
-        /**
-         * Zusaetzliche Header - die Anisette-Werte (`X-Apple-I-MD`, `X-Mme-Device-Id`, …).
-         *
-         * Ohne sie antwortet `acsnservice` mit 401/403: das `Basic`-Auth allein identifiziert
-         * nur das Konto, nicht die Maschine, die fragt.
-         */
         extraHeaders: Map<String, String> = emptyMap()
     ): FindMyFetchResult {
         if (authorizationHeader.isBlank()) {
@@ -201,12 +196,12 @@ object FindMyFetcher {
                     return FindMyFetchResult(status, error = "HTTP $status: ${text.take(200)}")
                 }
 
-                // **Apple antwortet gelegentlich mit 200 und leerem Body.** Das ist kein
-                // „keine Reports", sondern ein bekannter Serverfehler (FindMy.py #185); die
-                // Referenz versucht es bis zu fuenfmal mit steigender Wartezeit.
+                // **Apple occasionally responds with HTTP 200 and an empty body.** This does not
+                // mean "no reports", it is a known server glitch (FindMy.py #185); the reference
+                // retries up to five times with increasing backoff.
                 if (text.isBlank()) {
                     if (attempt < MAX_ATTEMPTS) {
-                        Log.w(TAG, "fetch: 200 mit leerem Body, Versuch $attempt")
+                        Log.w(TAG, "fetch: 200 with empty body, attempt $attempt")
                         Thread.sleep(2_000L * attempt)
                         continue
                     }
@@ -219,7 +214,7 @@ object FindMyFetcher {
                     summary = describe(text)
                 )
             } catch (t: Throwable) {
-                Log.e(TAG, "fetch fehlgeschlagen", t)
+                Log.e(TAG, "fetch failed", t)
                 return FindMyFetchResult(0, error = "${t.javaClass.simpleName}: ${t.message}")
             } finally {
                 connection?.disconnect()
@@ -228,15 +223,9 @@ object FindMyFetcher {
         return FindMyFetchResult(0, error = "unreachable")
     }
 
-    /**
-     * Liest `results[]` aus der Antwort.
-     *
-     * `statusCode` 0 bedeutet „Report vorhanden"; alles andere sind Fehler pro Eintrag und
-     * werden mitgeliefert, statt sie stillschweigend zu verwerfen.
-     */
-    /** Kurzbeschreibung der Antwort fuer den Bericht - ohne Nutzlast, ohne Geheimnisse. */
+    /** Short structural summary of the response for diagnostics — no payloads, no secrets. */
     private fun describe(json: String): String {
-        if (json.isBlank()) return "leer"
+        if (json.isBlank()) return "empty"
         return runCatching {
             val root = JSONObject(json)
             val keys = root.keys().asSequence().toList()
@@ -253,19 +242,24 @@ object FindMyFetcher {
             "len=${json.length} keys=$keys acsnLocations=${locations != null} " +
                 "status=${locations?.optString("statusCode")} " +
                 "ids=${entries?.length() ?: -1} payloads=$payloads"
-        }.getOrElse { "len=${json.length} nicht lesbar: ${it.javaClass.simpleName}" }
+        }.getOrElse { "len=${json.length} unreadable: ${it.javaClass.simpleName}" }
     }
 
+    /**
+     * Parses `acsnLocations.locationPayload[]` from the response.
+     *
+     * `statusCode` 0 means "report present"; other values represent per-entry errors and are
+     * preserved rather than silently discarded.
+     */
     private fun parse(json: String): List<RawLocationReport> {
         if (json.isBlank()) return emptyList()
         return try {
             val root = JSONObject(json)
-            // Die v2-Antwort traegt ihre Ergebnisse unter `acsnLocations`, und deren
-            // `statusCode` ist ein **String**. Ein anderer Wert als "200" heisst: der Dienst
-            // hat die Anfrage verstanden und abgelehnt - das gehoert ins Log, nicht in ein
-            // stilles „keine Reports".
+            // The v2 response puts results under `acsnLocations`, whose `statusCode` is a
+            // **String**. Any value other than "200" means the service understood and rejected
+            // the request — log it rather than returning a silent "no reports".
             val locations = root.optJSONObject("acsnLocations") ?: run {
-                Log.w(TAG, "Antwort ohne acsnLocations: ${json.take(160)}")
+                Log.w(TAG, "Response missing acsnLocations: ${json.take(160)}")
                 return emptyList()
             }
             val status = locations.optString("statusCode")
@@ -275,11 +269,11 @@ object FindMyFetcher {
             }
             val results = locations.optJSONArray("locationPayload") ?: return emptyList()
             buildList {
-                // **Ein Eintrag je Kennung, mit einer Liste von Payloads darunter.**
-                // Die v2-Antwort sieht so aus:
+                // **One entry per identifier, with a list of payloads underneath.**
+                // The v2 response looks like:
                 //   {"id": "<b64 hashed key>", "locationInfo": ["<b64>", "<b64>", …]}
-                // Ein Feld `payload` gibt es hier nicht - wer es erwartet, bekommt einen
-                // leeren String und damit "0 B" zu entschluesseln.
+                // There is no `payload` field here — expecting one yields an empty string
+                // and therefore "0 B" to decrypt.
                 for (i in 0 until results.length()) {
                     val entry = results.optJSONObject(i) ?: continue
                     val id = entry.optString("id")
@@ -301,7 +295,7 @@ object FindMyFetcher {
                             }
                         }
                     } else {
-                        // Aeltere Form mit einem einzelnen Feld - bleibt als Rueckfallweg.
+                        // Legacy single-field format — kept as fallback.
                         val single = entry.optString("payload")
                         if (single.isNotEmpty()) {
                             add(
@@ -317,7 +311,7 @@ object FindMyFetcher {
                 }
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Antwort nicht lesbar", t)
+            Log.e(TAG, "Response unreadable", t)
             emptyList()
         }
     }

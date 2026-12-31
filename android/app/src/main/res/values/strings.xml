@@ -678,4 +678,22 @@
     <string name="left_behind_place_saved">Place saved as Safe Zone “%1$s”</string>
     <string name="left_behind_no_saved_place">No saved place available</string>
     <string name="left_behind_no_current_location">No current location available. Check the location permission and GPS.</string>
+
+    <!-- COUI 17 Custom Widgets -->
+    <string name="widget_battery_label">AirPods Battery</string>
+    <string name="widget_noise_control_label">Noise Control</string>
+    <string name="widget_coui_battery_label">COUI AirPods Battery</string>
+    <string name="widget_coui_noise_control_label">COUI Noise Control</string>
+    <string name="widget_control_center_label">COUI AirPods Control Center</string>
+    <string name="widget_control_center_description">COUI-style all-in-one card with live battery levels, product view, and quick Noise Control.</string>
+    <string name="widget_compact_label">COUI AirPods Card</string>
+    <string name="widget_compact_description">Compact 2×2 COUI card with AirPods battery status and one-tap Noise Control.</string>
+    <string name="widget_status_connected">Connected</string>
+    <string name="widget_status_disconnected">Disconnected</string>
+    <string name="widget_status_in_case">In Case</string>
+    <string name="widget_short_anc">ANC</string>
+    <string name="widget_short_adaptive">Adaptive</string>
+    <string name="widget_short_transparency">Aware</string>
+    <string name="widget_short_off">Off</string>
+    <string name="widget_phone_label">Phone</string>
 </resources>

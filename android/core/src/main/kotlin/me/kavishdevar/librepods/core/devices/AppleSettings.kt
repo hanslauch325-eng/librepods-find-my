@@ -42,18 +42,18 @@ data class AppleSettings(
     val relativeConversationAwarenessVolumeEnabled: Boolean = true, // relative_conversation_awareness_volu
 
     /**
-     * Zuletzt gesetzte Loud-Sound-Reduction-Einstellung.
+     * Last configured Loud Sound Reduction setting.
      *
-     * Der Wert liegt auf der ATT-Ebene der AirPods und wird dort nirgends gecacht
-     * (`AppleCache` kennt ihn nicht). Ohne diese Kopie stand die Einstellung nach jedem
-     * Reconnect wieder auf „aus“ und wurde nicht erneut übertragen.
+     * This value lives on the AirPods' ATT layer and is not cached there (`AppleCache` does
+     * not track it). Without this local copy, the setting reset to "off" after every
+     * reconnect and was not re-transmitted.
      */
     val loudSoundReductionEnabled: Boolean = false,
 
-    /** Zuletzt gesetzte Transparency-Konfiguration (Base64), wird beim Verbinden neu geschrieben. */
+    /** Last configured Transparency customization (Base64), re-applied on connect. */
     val transparencyCustomization: String = "",
 
-    /** Zuletzt gesetzte Hearing-Aid-Anpassungen (Base64, 104 B), bleiben lokal und über Reconnects erhalten. */
+    /** Last configured Hearing Aid customization (Base64, 104 B), preserved locally across reconnects. */
     val hearingAidCustomization: String = "",
 
 
@@ -62,7 +62,7 @@ data class AppleSettings(
 
     val hrmAlertEnabled: Boolean = false,
 
-    /** Startet die Herzfrequenz-Messung automatisch, sobald die AirPods verbunden sind. */
+    /** Automatically starts heart-rate measurement as soon as the AirPods connect. */
     val hrmAutoStart: Boolean = false,
 
     @IntRange(from = 120, to = 200) val hrmAlertThreshold: Int = 150,

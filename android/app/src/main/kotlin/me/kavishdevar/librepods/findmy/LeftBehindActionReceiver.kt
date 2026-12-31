@@ -26,9 +26,9 @@ import me.kavishdevar.librepods.LibrePodsApplication
 import me.kavishdevar.librepods.R
 
 /**
- * Verarbeitet Direkt-Aktionen aus der „Zurückgelassen“-Benachrichtigung:
- * - [ACTION_IGNORE_LOCATION]: Speichert `lastSeenLocation` (+ optionales WLAN) direkt als
- *   neue Safe Zone, zeigt eine kurze Bestätigung und schließt die Benachrichtigung.
+ * Handles direct actions from the "Left Behind" notification:
+ * - [ACTION_IGNORE_LOCATION]: Saves `lastSeenLocation` (plus optional Wi-Fi) directly as a
+ *   new Safe Zone, shows a brief confirmation, and dismisses the notification.
  */
 class LeftBehindActionReceiver : BroadcastReceiver() {
     companion object {

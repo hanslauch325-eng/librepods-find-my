@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Datenextraktions-Regeln ab Android 12 (`android:dataExtractionRules`).
+   Data extraction rules for Android 12+ (`android:dataExtractionRules`).
 
-   Zwei getrennte Wege, die beide ausgeschlossen werden müssen:
-   `cloud-backup` (Google-Konto) und `device-transfer` (Kabel/Quick-Switch beim neuen Gerät).
-   Ein Ausschluss nur im Cloud-Zweig lässt den Kabel-Transfer den Zustand ungeprüft
-   mitnehmen – und genau der ist beim Gerätewechsel der häufigere Weg.
+   Two separate paths that both must be excluded:
+   `cloud-backup` (Google account) and `device-transfer` (cable/Quick Switch to a new device).
+   Excluding only the cloud branch lets cable transfer carry over the state unchecked —
+   and that is the more common path when switching devices.
 
-   Siehe https://developer.android.com/about/versions/12/backup-restore#xml-changes
+   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- `findmy` deckt `adi/` (Geraeteidentitaet) und `secrets/` (Schluessel) ab;
-             siehe backup_rules.xml fuer die Begruendung. -->
+        <!-- `findmy` covers `adi/` (device identity) and `secrets/` (keys);
+             see backup_rules.xml for the rationale. -->
         <exclude
             domain="file"
             path="findmy" />

@@ -17,10 +17,10 @@
 namespace {
 
 constexpr const char *STATE_EXCEPTION = "java/lang/IllegalStateException";
-// **Muss auf das eigene Paket zeigen.** Beim Portieren blieb hier der alte Name stehen; das
-// kompiliert und laeuft, bis die Bibliothek das erste Mal "nicht provisioniert" meldet - dann
-// wirft sie eine Klasse, die es in diesem APK nicht gibt, und der Fehler erscheint als
-// ClassNotFoundException weit weg von dieser Zeile (im Antwortpfad des Binders).
+// **Must point to our own package.** During porting the old name remained here; that compiles
+// and runs until the library first reports "not provisioned"—at which point it throws a class
+// that does not exist in this APK, surfacing as a ClassNotFoundException far away from this
+// line (on the Binder reply path).
 constexpr const char *NOT_PROVISIONED =
         "me/kavishdevar/librepods/findmy/macadi/MacAdi$NotProvisionedException";
 

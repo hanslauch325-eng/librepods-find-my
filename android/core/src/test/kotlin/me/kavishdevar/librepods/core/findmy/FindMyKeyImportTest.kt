@@ -56,7 +56,7 @@ class FindMyKeyImportTest {
         assertArrayEquals(privateKey, parsed[0].privateKey)
         assertArrayEquals(sharedSecret, parsed[0].sharedSecret)
         assertNotNull(parsed[0].alignmentDateEpochMs)
-        // Alignment gewinnt als Anker.
+        // Alignment date wins as anchor.
         assertEquals(parsed[0].alignmentDateEpochMs, parsed[0].ratchetAnchorEpochMs)
     }
 
@@ -92,7 +92,7 @@ class FindMyKeyImportTest {
     @Test
     fun dropsIncompleteOrWrongSizedRecords() {
         val tooShort = hex(ByteArray(27) { 1 })
-        // 1. privateKey falsche Länge, 2. sharedSecret fehlt.
+        // 1. privateKey wrong length, 2. sharedSecret missing.
         val text = """
             {"privateKey": "$tooShort", "sharedSecret": "${hex(sharedSecret)}"}
             {"privateKey": "${hex(privateKey)}"}

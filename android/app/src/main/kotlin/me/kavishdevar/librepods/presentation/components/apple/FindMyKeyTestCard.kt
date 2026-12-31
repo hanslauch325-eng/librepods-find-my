@@ -68,11 +68,11 @@ import me.kavishdevar.librepods.presentation.components.primitives.StyledButton
 import me.kavishdevar.librepods.presentation.components.primitives.StyledList
 
 /**
- * Debug-Karte für das Find-My-Ratchet.
+ * Debug card for the Find My ratchet.
  *
- * Importiert den PC-Export als Copy-Paste (JSON/Plist, mehrere Records) und vergleicht die
- * abgeleiteten Schlüssel live gegen die Advertisements des Geräts – im Separated-Modus über
- * `0x004C`/`12 19`, im Near-Owner-Modus über die DULT-MAC.
+ * Imports the PC export via copy-paste (JSON/plist, multiple records) and compares the
+ * derived keys live against the device's advertisements — in Separated mode via
+ * `0x004C`/`12 19`, and in Near-Owner mode via the DULT MAC.
  */
 @Composable
 fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
@@ -82,7 +82,7 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
     val accountVault = remember(context) { FindMyKeyVault.forAccount(context) }
     val locationVault = remember(context) { FindMyKeyVault.forLocation(context) }
     val importer = remember(context) { PythonFindMyCloudImporter(context) }
-    // Der zuletzt gefundene Punkt, aus der Ablage geladen - ueberlebt den Neustart.
+    // Last found point loaded from the vault — survives app restarts.
     var lastLocation by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(locationVault) {
@@ -98,10 +98,10 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
     }
 
     StyledList(
-        title = "Find My Key-Test (Debug)",
-        description = "Fügt den Export des PC-Tools ein (d₀, sharedSecret, optional " +
-            "secondarySharedSecret/secureLocationsSharedSecret, pairingDate/alignmentDate) und " +
-            "prüft die abgeleiteten Schlüssel live gegen die BLE-Advertisements."
+        title = "Find My Key Test (Debug)",
+        description = "Pastes the export from the PC tool (d₀, sharedSecret, optional " +
+            "secondarySharedSecret/secureLocationsSharedSecret, pairingDate/alignmentDate) and " +
+            "verifies the derived keys live against BLE advertisements."
     ) {
         item { _, _ ->
             Column(
@@ -114,7 +114,7 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                 OutlinedTextField(
                     value = exportText,
                     onValueChange = { exportText = it },
-                    label = { Text("Export einfügen (JSON, Plist oder Log-Zeile)") },
+                    label = { Text("Paste export (JSON, plist, or log line)") },
                     placeholder = { Text("{ \"privateKey\": \"…\", \"sharedSecret\": \"…\" }") },
                     minLines = 4,
                     maxLines = 8,
@@ -133,7 +133,7 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = "Importieren",
+                            text = "Import",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimary,
                             textAlign = TextAlign.Center
@@ -146,61 +146,61 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = "Scan & vergleichen",
+                            text = "Scan & compare",
                             style = MaterialTheme.typography.labelLarge,
                             textAlign = TextAlign.Center
                         )
                     }
                 }
 
-                // Keys aus der verschluesselten Ablage - ohne Passwort-Eingabe, ohne erneuten
-                // iCloud-Login. Das ist der Weg, den der Nutzer im Alltag geht.
+                // Keys from the encrypted vault — no password prompt, no re-login to iCloud.
+                // This is the normal everyday path for the user.
                 StyledButton(
                     onClick = {
                         scope.launch {
                             val report = withContext(Dispatchers.IO) {
                                 runCatching {
                                     val payload = vault.load()
-                                        ?: return@runCatching "keine Ablage vorhanden"
+                                        ?: return@runCatching "no vault present"
                                     val materials = FindMyKeyImport.parse(payload)
                                     if (materials.isEmpty()) {
-                                        "Ablage vorhanden, aber kein verwertbarer Datensatz"
+                                        "vault present, but no usable record"
                                     } else {
                                         tester.setMaterials(materials)
-                                        "aus Ablage geladen: ${materials.size} Datensatz/Datensaetze " +
+                                        "loaded from vault: ${materials.size} record(s) " +
                                             "(${FindMyKeyVault.RELATIVE_PATH})"
                                     }
-                                }.getOrElse { "FEHLER: ${it.javaClass.simpleName}: ${it.message}" }
+                                }.getOrElse { "ERROR: ${it.javaClass.simpleName}: ${it.message}" }
                             }
-                            tester.appendReport("Keys aus Ablage", report)
+                            tester.appendReport("Keys from vault", report)
                         }
                     },
                     backdrop = backdrop,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Keys aus Ablage laden",
+                        text = "Load keys from vault",
                         style = MaterialTheme.typography.labelLarge,
                         textAlign = TextAlign.Center
                     )
                 }
 
-                // Der zuletzte gefundene Standort - ohne Abruf, direkt aus der Ablage.
+                // Last found location — without fetching, directly from the vault.
                 Text(
-                    text = lastLocation ?: "Noch kein Standort gesichert.",
+                    text = lastLocation ?: "No location saved yet.",
                     style = MaterialTheme.typography.bodyMedium
                 )
 
-                // Standort aus Apples Netzwerk. Zwei Fenster, weil ein enges Fenster legitim
-                // leer bleibt, solange das Case beim eigenen iPhone ist.
+                // Location from Apple's network. Two windows because a narrow window can
+                // legitimately be empty while the case is near the user's own iPhone.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    listOf(24L to "24 h", 168L to "7 T").forEach { (hours, label) ->
+                    listOf(24L to "24 h", 168L to "7 d").forEach { (hours, label) ->
                         StyledButton(
                             onClick = {
-                                tester.appendReport("Standort ($label) abrufen …", "")
+                                tester.appendReport("Fetching location ($label)…", "")
                                 scope.launch {
                                     runCatching {
                                         CaseLocationFetcher(
@@ -209,8 +209,8 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                                             accountVault,
                                             locationVault,
                                             FindMyPython.anisette(),
-                                            // 401 heisst nicht zwangslaeufig "neu anmelden":
-                                            // solange die Sitzung lebt, erneuert sie sich selbst.
+                                            // 401 does not necessarily mean "sign in again":
+                                            // as long as the session is alive, it refreshes itself.
                                             refreshToken = {
                                                 val body = importer.refreshTokens()
                                                 val json = runCatching { JSONObject(body) }.getOrNull()
@@ -221,15 +221,15 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                                                     body
                                                 } else {
                                                     tester.appendReport(
-                                                        "Token-Erneuerung",
+                                                        "Token refresh",
                                                         json?.optString("message")
-                                                            ?: "nicht möglich"
+                                                            ?: "not possible"
                                                     )
                                                     null
                                                 }
                                             }
                                         ).run(hours) { line ->
-                                            tester.appendReport("Standort $label", line)
+                                            tester.appendReport("Location $label", line)
                                         }
                                         withContext(Dispatchers.IO) {
                                             readStoredLocation(locationVault)
@@ -238,8 +238,8 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                                         if (newest != null) lastLocation = newest
                                     }.onFailure {
                                         tester.appendReport(
-                                            "Standort $label",
-                                            "FEHLER: ${it.javaClass.simpleName}: ${it.message}"
+                                            "Location $label",
+                                            "ERROR: ${it.javaClass.simpleName}: ${it.message}"
                                         )
                                     }
                                 }
@@ -250,7 +250,7 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = "Case-Standort\n$label",
+                                text = "Case location\n$label",
                                 style = MaterialTheme.typography.labelMedium,
                                 textAlign = TextAlign.Center
                             )
@@ -258,11 +258,11 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                     }
                 }
 
-                // Der emulierte Mac: vier Nachweise ohne Apple-ID-Login. Blockiert beim ersten
-                // Mal 10-30 s (CoreADI-Download, Provisioning, erster Unicorn-Lauf).
+                // The emulated Mac: four proofs without Apple ID login. Blocks for 10-30 s
+                // the first time (CoreADI download, provisioning, first Unicorn run).
                 StyledButton(
                     onClick = {
-                        tester.appendReport("Anisette-Test (:macadi) gestartet …", "")
+                        tester.appendReport("Anisette test (:macadi) started…", "")
                         scope.launch {
                             val report = withContext(Dispatchers.IO) {
                                 runCatching {
@@ -270,42 +270,42 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                                         "4) Bridge (bridge_selftest)\n" +
                                         FindMyPython.runSmokeTest(context)
                                 }.getOrElse {
-                                    "FEHLER: ${it.javaClass.simpleName}: ${it.message}"
+                                    "ERROR: ${it.javaClass.simpleName}: ${it.message}"
                                 }
                             }
-                            tester.appendReport("Anisette-Test (:macadi)", report)
+                            tester.appendReport("Anisette test (:macadi)", report)
                         }
                     },
                     backdrop = backdrop,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Anisette-Test (:macadi)",
+                        text = "Anisette Test (:macadi)",
                         style = MaterialTheme.typography.labelLarge,
                         textAlign = TextAlign.Center
                     )
                 }
 
-                // CPython-Smoke-Test: prueft auf dem Geraet, ob CPython und alle nativen
-                // Wheels laden. Der Start blockiert (Assets entpacken), deshalb auf IO.
+                // CPython smoke test: verifies on-device that CPython and all native
+                // wheels load. Startup blocks (extracting assets), so run on IO.
                 StyledButton(
                     onClick = {
-                        tester.appendReport("Python-Smoke-Test gestartet …", "")
+                        tester.appendReport("Python smoke test started…", "")
                         scope.launch {
                             val report = withContext(Dispatchers.IO) {
                                 runCatching { FindMyPython.runSmokeTest(context) }
                                     .getOrElse {
-                                        "FEHLER beim Python-Start: ${it.javaClass.simpleName}: ${it.message}"
+                                        "ERROR starting Python: ${it.javaClass.simpleName}: ${it.message}"
                                     }
                             }
-                            tester.appendReport("Python-Smoke-Test", report)
+                            tester.appendReport("Python smoke test", report)
                         }
                     },
                     backdrop = backdrop,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Python-Smoke-Test",
+                        text = "Python Smoke Test",
                         style = MaterialTheme.typography.labelLarge,
                         textAlign = TextAlign.Center
                     )
@@ -316,12 +316,12 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                     horizontalArrangement = Arrangement.End
                 ) {
                     StyledButton(onClick = { tester.clear() }, backdrop = backdrop) {
-                        Text(text = "Log leeren", style = MaterialTheme.typography.labelSmall)
+                        Text(text = "Clear log", style = MaterialTheme.typography.labelSmall)
                     }
                 }
 
                 val logText = if (logLines.isEmpty()) {
-                    "Noch keine Logs. Erst importieren, dann scannen."
+                    "No logs yet. Import first, then scan."
                 } else {
                     logLines.joinToString("\n")
                 }
@@ -348,10 +348,10 @@ fun FindMyKeyTestCard(backdrop: Backdrop = rememberLayerBackdrop()) {
 }
 
 /**
- * Liest den zuletzt gesicherten Standort aus der Ablage - als fertige Zeile fuer die Karte.
+ * Reads the last saved location from the vault — as a formatted line for the card.
  *
- * Der Punkt ueberlebt damit einen Neustart, ohne dass neu abgerufen werden muss; ein Abruf
- * ohne Fremdsichtung laesst den alten Eintrag stehen, statt ihn zu loeschen.
+ * The point thus survives restarts without needing to refetch; a fetch with no third-party
+ * sighting keeps the old entry instead of clearing it.
  */
 private fun readStoredLocation(vault: FindMyKeyVault): String? {
     val payload = vault.load() ?: return null
@@ -369,8 +369,8 @@ private fun readStoredLocation(vault: FindMyKeyVault): String? {
         append(" · confidence ").append(newest.optInt("confidence"))
         if (source.isNotEmpty()) append(" · ").append(source)
         append('\n').append(relativeTime(publishedAt))
-        if (fetchedAt > 0) append(" · gesichert ").append(STAMP.format(Date(fetchedAt)))
-        append(" · ").append(reports.length()).append(" Punkt(e)")
+        if (fetchedAt > 0) append(" · saved ").append(STAMP.format(Date(fetchedAt)))
+        append(" · ").append(reports.length()).append(" point(s)")
     }
 }
 
@@ -379,9 +379,9 @@ private val STAMP = SimpleDateFormat("dd.MM. HH:mm", Locale.US)
 private fun relativeTime(epochMs: Long): String {
     val minutes = (System.currentTimeMillis() - epochMs) / 60_000
     return when {
-        minutes < 1 -> "gerade eben"
-        minutes < 60 -> "vor $minutes min"
-        minutes < 48 * 60 -> "vor ${minutes / 60} h"
-        else -> "vor ${minutes / (24 * 60)} Tagen"
+        minutes < 1 -> "just now"
+        minutes < 60 -> "$minutes min ago"
+        minutes < 48 * 60 -> "${minutes / 60} h ago"
+        else -> "${minutes / (24 * 60)} days ago"
     }
 }

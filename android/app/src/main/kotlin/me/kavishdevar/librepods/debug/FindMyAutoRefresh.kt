@@ -37,23 +37,22 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Der Standort-Abruf im Hintergrund.
+ * Background location refresh.
  *
- * <p><b>WorkManager, nicht AlarmManager.</b> Der Abruf ist eine kleine HTTPS-Anfrage, die
- * auch nachgeholt werden darf: WorkManager schiebt sie durch Doze, wiederholt sie nach einem
- * Verbindungsabbruch und ueberlebt einen App-Neustart. Ein Wecker wuerde dagegen genau dann
- * feuern, wenn das Geraet im Tiefschlaf ist.
+ * <p><b>WorkManager, not AlarmManager.</b> Fetching is a small HTTPS request that can safely
+ * be deferred: WorkManager handles Doze mode, retries after connectivity drops, and survives
+ * app restarts. An alarm, by contrast, would fire right when the device is in deep sleep.
  *
- * <p><b>Alle 15 Minuten ist das Minimum</b>, das WorkManager fuer periodische Arbeit zulaesst -
- * und fuer diesen Zweck ausreichend: eine Sichtung entsteht erst, wenn ein fremdes Geraet
- * vorbeikommt, und die Punkte bleiben in der Ablage stehen.
+ * <p><b>Every 15 minutes is the minimum</b> WorkManager allows for periodic work — and it is
+ * sufficient for this purpose: a sighting only occurs when a nearby device passes by, and
+ * fetched points remain stored in the vault.
  *
- * <p><b>Was hier nicht passiert:</b> Der Worker holt keinen Token und meldet sich nicht an.
- * Liegen keine Konto- und Schluesselablagen vor, endet er sofort - ohne Netzverkehr.
+ * <p><b>What does not happen here:</b> The worker does not acquire a token or sign in. If no
+ * account and key vaults exist, it exits immediately without any network traffic.
  */
 object FindMyAutoRefresh {
 
-    /** WorkManager verlangt mindestens 15 Minuten. */
+    /** WorkManager requires at least 15 minutes. */
     private const val INTERVAL_MINUTES = 15L
     private const val WORK_NAME = "librepods-findmy-refresh"
 
@@ -65,7 +64,7 @@ object FindMyAutoRefresh {
 
     fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
 
-    /** Schaltet die Automatik ein oder aus und plant bzw. entfernt die Arbeit. */
+    /** Enables or disables automatic refresh and schedules or cancels the periodic work. */
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
         if (enabled) schedule(context) else cancel(context)
@@ -83,8 +82,8 @@ object FindMyAutoRefresh {
             )
             .build()
 
-        // UPDATE: eine Intervall-Aenderung soll die bestehende Arbeit ersetzen, nicht eine
-        // zweite anlegen - sonst laufen nach ein paar Umschaltungen mehrere Abrufe parallel.
+        // UPDATE: an interval change should replace the existing work rather than enqueue
+        // a second one - otherwise toggling a few times would leave multiple fetches running in parallel.
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request
         )
@@ -130,7 +129,7 @@ object FindMyAutoRefresh {
         if (!keys.exists()) return FindMyRefreshResult.NO_KEYS
         if (!account.exists()) return FindMyRefreshResult.SIGN_IN_REQUIRED
 
-        // Die Anisette-Quelle entsteht erst beim ersten Zugriff; ohne Header antwortet Apple 401.
+        // The Anisette source is initialized on first access; without its headers Apple returns 401.
         FindMyPython.ensureStarted(context)
         val importer = PythonFindMyCloudImporter(context)
         return CaseLocationFetcher(
@@ -195,7 +194,7 @@ object FindMyAutoRefresh {
 }
 
 /**
- * Ein Hintergrundlauf: 24-Stunden-Fenster, alle drei Records, Ergebnis in die Ablage.
+ * Single background run: 24-hour window, all three records, saving results to the vault.
  */
 class FindMyRefreshWorker(
     context: Context,
@@ -204,8 +203,8 @@ class FindMyRefreshWorker(
 
     override suspend fun doWork(): Result =
         when (FindMyAutoRefresh.refresh(applicationContext)) {
-            // Ein Netzwerk- oder Emulatorfehler ist voruebergehend: WorkManager versucht es
-            // mit Backoff erneut, statt die Automatik stillschweigend sterben zu lassen.
+            // A network or emulator error is transient: WorkManager retries with backoff
+            // instead of letting automatic refresh silently stop.
             FindMyRefreshResult.FAILED -> Result.retry()
             // Missing keys or an expired session need the user; retrying sooner does not help.
             else -> Result.success()

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="14dp"
+    android:height="14dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@color/coui_widget_success"
+        android:pathData="M13.5,2L5.5,13.2h5.1L9.5,22l9,-11.6h-5.3L13.5,2z" />
+</vector>

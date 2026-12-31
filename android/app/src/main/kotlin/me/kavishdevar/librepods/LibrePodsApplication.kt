@@ -45,21 +45,21 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
     val heartRateRepository by lazy { HeartRateRepository(database.heartRateDao()) }
 
     /**
-     * Laufendes Herzfrequenz-Workout. Singleton, damit Service (Messung + Notification)
-     * und UI (Workout-Screen) denselben Zustand sehen.
+     * Running heart-rate workout. Singleton so the service (measurement + notification)
+     * and UI (workout screen) share the same state.
      */
     val workoutManager by lazy { WorkoutManager() }
 
     /**
-     * „Notify When Left Behind“-Monitor. Singleton, damit LibrePodsService,
-     * Notification-Aktionen, NearbyFinder und Find-My-UI denselben Zustand teilen.
+     * "Notify When Left Behind" monitor. Singleton so LibrePodsService,
+     * notification actions, NearbyFinder, and the Find My UI share the same state.
      */
     val leftBehindMonitor by lazy {
         me.kavishdevar.librepods.findmy.LeftBehindMonitor(applicationContext)
     }
 
     /**
-     * Periodischer + reaktiver Owner-Keep-Alive & BLE-Case-Akku-Manager (Phase 1).
+     * Periodic + reactive owner keep-alive and BLE case battery manager (Phase 1).
      */
     val ownerKeepAliveManager by lazy {
         me.kavishdevar.librepods.findmy.OwnerKeepAliveManager(applicationContext)
@@ -83,25 +83,24 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
-        // **Der emulierte Mac laeuft in einem eigenen Prozess (`:macadi`) - und dort wird
-        // nichts davon gebraucht.** Datenbank, Billing, Xposed-Anbindung und die
-        // Overlay-Fenster kosten Sekunden beim Start; in einem Prozess, der nur einen
-        // Service hostet, ist das nicht nur unnoetig, sondern schaedlich: der
-        // Prozessmanager des Herstellers raeumt einen so teuren Start wieder ab
-        // (beobachtet auf ColorOS: der Prozess starb 478 ms nach dem Binden, ohne Fehler).
+        // **The emulated Mac runs in its own process (`:macadi`) — and needs none of this.**
+        // Database, billing, Xposed integration, and overlay windows add seconds to startup;
+        // in a process that only hosts a service, this is not just unnecessary but harmful:
+        // the OEM process manager kills such an expensive startup
+        // (observed on ColorOS: the process died 478 ms after binding, without an error).
         if (isMacAdiProcess()) {
             super<Application>.onCreate()
             return
         }
 
-        // Skriptbarer Trigger fuer den Geraetetest: liegt files/findmy/autotest, laeuft der
-        // Anisette-Test einmal und schreibt seinen Bericht ins Log. Damit braucht die Iteration
-        // keinen UI-Klick (und keine Koordinaten, die sich mit dem Layout verschieben).
+        // Scriptable trigger for on-device testing: if files/findmy/autotest is present, the
+        // Anisette self-test runs once and logs its report. This removes the need for UI clicks
+        // (and coordinates that shift with layout changes) during test iterations.
         //
-        // **Nicht direkt hier.** Der Test oeffnet CPython und bindet den :macadi-Prozess; im
-        // Startfenster von `onCreate` fuehrt das zu "start timeout" (Android killt den Prozess,
-        // wenn `bindApplication` laenger als ~10 s braucht). Deshalb verzögert ueber den
-        // Main-Looper, wenn der Start durch ist.
+        // **Do not run directly here.** The test starts CPython and binds the :macadi process;
+        // running it inside the `onCreate` startup window causes a "start timeout" (Android
+        // kills the process if `bindApplication` takes longer than ~10 s). Therefore, defer it
+        // via the main looper until startup has completed.
         Handler(Looper.getMainLooper()).postDelayed({ maybeRunAnisetteSelfTest() }, 5_000L)
 
         instance = this
@@ -162,7 +161,7 @@ class LibrePodsApplication: Application(), XposedServiceHelper.OnServiceListener
         }.start()
     }
 
-    /** Laeuft dieser Prozess nur fuer den emulierten Mac? */
+    /** Returns whether this process is running solely for the emulated Mac. */
     private fun isMacAdiProcess(): Boolean =
         Application.getProcessName()?.endsWith(MacAdiService.PROCESS_SUFFIX) == true
 

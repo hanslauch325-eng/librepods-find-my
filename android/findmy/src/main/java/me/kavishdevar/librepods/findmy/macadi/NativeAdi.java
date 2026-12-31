@@ -17,7 +17,9 @@ public final class NativeAdi {
     static {
         // Built from app/src/main/cpp/. Named after the app rather than after ADI because it
         // is this app's one native library, not a dedicated one.
-        // **Bewusst nicht geladen**: libopentagviewer.so gehoert zum Android-ADI-Pfad und wird in\n        // LibrePods nicht gebaut. Ein Aufruf einer native-Methode scheitert damit laut mit\n        // UnsatisfiedLinkError statt beim blossen Laden der Klasse.
+        // **Deliberately not loaded**: libopentagviewer.so belongs to the Android ADI path and is
+        // not built in LibrePods. Calling any native method therefore fails loudly with
+        // UnsatisfiedLinkError rather than failing on mere class loading.
     }
 
     private NativeAdi() {

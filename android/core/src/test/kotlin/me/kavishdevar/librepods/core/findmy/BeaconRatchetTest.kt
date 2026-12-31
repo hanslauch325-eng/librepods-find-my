@@ -35,15 +35,15 @@ class BeaconRatchetTest {
         val keys = BeaconRatchet.deriveRange(material(), fromIndex = 0, toIndex = 4)
 
         keys.forEach { key ->
-            assertEquals("dᵢ muss 28 Byte lang sein", 28, key.privateKeyD.size)
+            assertEquals("dᵢ must be 28 bytes long", 28, key.privateKeyD.size)
             assertEquals(
-                "advKey muss ${BeaconRatchet.ADV_KEY_BYTES} Byte lang sein",
+                "advKey must be ${BeaconRatchet.ADV_KEY_BYTES} bytes long",
                 BeaconRatchet.ADV_KEY_BYTES,
                 key.advKey.size
             )
-            // Input des Hashes ist der 28-Byte-advKey, Output die vollen 32 Byte.
+            // Hash input is the 28-byte advKey; output is the full 32 bytes.
             assertEquals(
-                "Such-Hash muss ${BeaconRatchet.ID_HASH_BYTES} Byte lang sein",
+                "lookup hash must be ${BeaconRatchet.ID_HASH_BYTES} bytes long",
                 BeaconRatchet.ID_HASH_BYTES,
                 key.idHash.size
             )
@@ -61,7 +61,7 @@ class BeaconRatchetTest {
         val step = 100
         val expected = BeaconRatchet.deriveRange(material, step, step).single()
 
-        // Die Uhr des Cases läuft zwei Fenster hinterher.
+        // The case clock lags two windows behind.
         val now = anchor + step * 15L * 60_000L - 2 * 15L * 60_000L
         val match = BeaconRatchet.matchAdvertisementKey(listOf(material), expected.advKey, now)
 
@@ -139,10 +139,10 @@ class BeaconRatchetTest {
         val keys = BeaconRatchet.deriveRange(material(), fromIndex = 0, toIndex = 8)
         val distinct = keys.map { it.idHash.toHex() }.toSet()
 
-        assertEquals("jedes Zeitfenster braucht eine eigene Kennung", keys.size, distinct.size)
+        assertEquals("each time window needs a distinct identifier", keys.size, distinct.size)
         keys.forEach { key ->
             assertFalse(
-                "privateKeyD darf nicht auf 0 reduziert werden",
+                "privateKeyD must not reduce to 0",
                 key.privateKeyD.all { it == 0.toByte() }
             )
         }
@@ -168,7 +168,7 @@ class BeaconRatchetTest {
         val material = material()
         val bogus = ByteArray(28) { 0x42 }
 
-        // d₀·G kann mit diesem Byte-Array nicht übereinstimmen.
+        // d₀·G cannot match this arbitrary byte array.
         assertFalse(BeaconRatchet.matchesPublicKey(material, bogus))
         assertFalse(BeaconRatchet.matchesPublicKey(material, ByteArray(27)))
     }
@@ -185,7 +185,7 @@ class BeaconRatchetTest {
     @Test
     fun expectedBleMacSetsStaticRandomTopBits() {
         val advKey = ByteArray(28) { it.toByte() }
-        advKey[0] = 0x1A.toByte() // obere 2 Bits sind 00 -> müssen zu 11 (0xC0) werden
+        advKey[0] = 0x1A.toByte() // top 2 bits are 00 -> must become 11 (0xC0)
         val mac = BeaconRatchet.expectedBleMac(advKey)
 
         assertEquals(6, mac.size)

@@ -41,11 +41,11 @@ enum class ATTHandle(val value: Int) {
  * some AirPods disconnect, so reads and writes deliberately connect, transact,
  * validate the ATT response, and close the channel.
  *
- * Auf einigen Telefonen ist der Kanal gar nicht aufbaubar (Fluoride meldet
- * `Rcvd conn req for unknown PSM: 31`). Der Socket blockiert dann bis zum Timeout,
- * und die AirPods trennen daraufhin die **komplette** ACL-Verbindung – A2DP und HFP
- * inklusive. Deshalb gibt der Manager nach wenigen Fehlschlägen auf, bis das Gerät
- * neu verbunden wird: offene ATT-Versuche kosten sonst im Sekundentakt die Verbindung.
+ * On some phones the channel cannot be established at all (Fluoride logs
+ * `Rcvd conn req for unknown PSM: 31`). The socket then blocks until timeout and the AirPods
+ * tear down the **entire** ACL link — including A2DP and HFP. Therefore, the manager gives up
+ * after a few failures until the device reconnects; repeated ATT attempts would otherwise keep
+ * dropping the connection every few seconds.
  */
 class ATTManager(
     private val device: Device<*, *, *>
@@ -54,34 +54,34 @@ class ATTManager(
     private val tag = "ATTManager[${macParts[0]}:${macParts[1]}:${macParts[2]}]"
     private val transactionMutex = Mutex()
 
-    /** Fehlgeschlagene Kanalaufbauten seit dem letzten Verbindungsaufbau. */
+    /** Failed channel setups since the last reconnect. */
     @Volatile
     private var consecutiveFailures = 0
 
     /**
-     * `true`, sobald der ATT-Kanal auf dieser Verbindung als unbrauchbar gilt.
-     * Weitere Requests werden dann sofort verworfen, statt erneut einen Socket zu
-     * öffnen und die ACL-Verbindung zu riskieren.
+     * `true` once the ATT channel is considered unusable on this connection.
+     * Further requests are dropped immediately instead of opening another socket
+     * and risking the ACL link.
      */
     @Volatile
     private var giveUpUntilReconnect = false
 
-    /** `true`, solange keine ATT-Requests mehr versucht werden. */
+    /** `true` while no further ATT requests are attempted. */
     val isSuspended: Boolean get() = giveUpUntilReconnect
 
     /**
-     * `true`, sobald in diesem Prozess **einmal** eine ATT-Transaktion geklappt hat.
+     * `true` once at least **one** ATT transaction has succeeded in this process.
      *
-     * Nur dann lohnt es sich, gespeicherte Einstellungen (Loud Sound Reduction,
-     * Transparency) nach einem Verbindungsaufbau automatisch erneut zu senden. Auf Geräten,
-     * auf denen der Kanal nicht aufbaubar ist, würde jeder solche Versuch die ACL-Verbindung
-     * kosten – dort bleibt es bei „nur wenn der Nutzer etwas ändert“.
+     * Only then is it worthwhile to automatically re-send stored settings (Loud Sound
+     * Reduction, Transparency) after reconnecting. On devices where the channel cannot be
+     * opened, every such attempt would tear down the ACL link — on those, writes only happen
+     * when the user explicitly changes a setting.
      */
     @Volatile
     var hasEverSucceeded = false
         private set
 
-    /** Muss bei jedem neuen AACP-Verbindungsaufbau aufgerufen werden. */
+    /** Must be called on every new AACP connection attempt. */
     fun resetForReconnect() {
         consecutiveFailures = 0
         giveUpUntilReconnect = false
@@ -217,10 +217,10 @@ class ATTManager(
         const val MAX_ATTRIBUTE_VALUE_LENGTH = 512
         const val MAX_ATT_PDU_LENGTH = 517
 
-        /** Kurz halten: ein hängender Kanalaufbau kostet sonst die ganze Verbindung. */
+        /** Keep short: a stalled channel setup otherwise tears down the entire link. */
         const val TRANSACTION_TIMEOUT_MS = 4_000L
 
-        /** Nach so vielen Fehlschlägen wird der Kanal bis zum Neuverbinden aufgegeben. */
+        /** Give up on the channel until reconnect after this many consecutive failures. */
         const val MAX_FAILURES_BEFORE_GIVING_UP = 2
 
         val ATT_UUID: ParcelUuid = ParcelUuid.fromString("00000000-0000-0000-0000-000000000000")

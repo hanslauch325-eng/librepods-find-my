@@ -63,16 +63,16 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Standort der drei AirPods-Teile: Case, linker und rechter Bud.
+ * Location of the three AirPods parts: Case, Left, and Right bud.
  *
- * <p><b>Keine Karte im Sinne einer Kartendarstellung.</b> Das Projekt hat keine Karten-SDK-
- * Abhaengigkeit, und eine einzubauen waere eine eigene Entscheidung (Konto, Kacheln, Groesse).
- * Diese Karte zeigt das, was Apple liefert: pro Teil den letzten bekannten Punkt mit Zeit und
- * Genauigkeit. Ein Tipp auf eine Zeile oeffnet den Punkt in der Karten-App des Geraets.
+ * <p><b>Not a map view in the sense of map rendering.</b> The project has no map SDK
+ * dependency, and adding one would be a separate decision (account, tiles, size).
+ * This card displays what Apple provides: the last known point per part with timestamp
+ * and accuracy. Tapping a row opens the point in the device's maps app.
  *
- * <p><b>Die Daten kommen aus der Ablage, nicht aus dem Netz.</b> Angezeigt wird der zuletzt
- * abgerufene Stand; „Aktualisieren" holt neu. Das ist bewusst getrennt: ein Abruf ohne
- * Fremdsichtung liefert nichts Neues, und die Anzeige soll dann nicht leer werden.
+ * <p><b>Data comes from the vault, not the network.</b> Shows the last fetched state;
+ * "Refresh" fetches again. This is intentionally separated: a fetch with no third-party
+ * sighting returns nothing new, and the display should not go blank.
  */
 @Composable
 fun FindMyItemsCard(backdrop: Backdrop = rememberLayerBackdrop()) {
@@ -102,8 +102,8 @@ fun FindMyItemsCard(backdrop: Backdrop = rememberLayerBackdrop()) {
 
     StyledList(
         title = "Find My",
-        description = "Zuletzt bekannter Standort von Case, linkem und rechtem AirPod. " +
-            "Die Punkte stammen von fremden Apple-Geräten, die die AirPods gesehen haben."
+        description = "Last known location of the Case, Left, and Right AirPod. " +
+            "The points come from nearby Apple devices that detected the AirPods."
     ) {
         item { _, _ ->
             Column(
@@ -115,8 +115,8 @@ fun FindMyItemsCard(backdrop: Backdrop = rememberLayerBackdrop()) {
             ) {
                 if (!hasKeys) {
                     Text(
-                        text = "Noch keine Schlüssel. In den Einstellungen unter " +
-                            "„iCloud-Import (Debug)" + "\u201C anmelden und die Beacons abrufen.",
+                        text = "No keys yet. Sign in under Settings -> " +
+                            "\"iCloud Import (Debug)\" and fetch the beacons.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     return@item
@@ -137,7 +137,7 @@ fun FindMyItemsCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                         onClick = {
                             scope.launch {
                                 busy = true
-                                status = "Aktualisiere …"
+                                status = "Refreshing…"
                                 val report = runCatching {
                                     val lines = StringBuilder()
                                     CaseLocationFetcher(
@@ -173,7 +173,7 @@ fun FindMyItemsCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = if (busy) "Läuft …" else "Aktualisieren",
+                            text = if (busy) "Running…" else "Refresh",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimary,
                             textAlign = TextAlign.Center
@@ -185,9 +185,9 @@ fun FindMyItemsCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                     Text(text = it, style = MaterialTheme.typography.bodySmall)
                 }
 
-                // Automatik: WorkManager ruft alle 15 Minuten ab, auch wenn die App zu ist.
-                // `Switch` statt `styledToggle`, weil das hier eine Karte und kein
-                // Einstellungs-Eintrag ist - und der Schalter direkt neben seinem Text steht.
+                // Auto-refresh: WorkManager polls every 15 minutes even when the app is closed.
+                // Uses `Switch` instead of `styledToggle` because this is a card rather than a
+                // settings entry — and the switch sits right next to its label.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -195,12 +195,12 @@ fun FindMyItemsCard(backdrop: Backdrop = rememberLayerBackdrop()) {
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Automatisch aktualisieren",
+                            text = "Auto refresh",
                             style = MaterialTheme.typography.titleSmall
                         )
                         Text(
-                            text = autoInfo?.let { "alle 15 min · zuletzt $it" }
-                                ?: "alle 15 min · noch nicht gelaufen",
+                            text = autoInfo?.let { "every 15 min · last $it" }
+                                ?: "every 15 min · not run yet",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -218,7 +218,7 @@ fun FindMyItemsCard(backdrop: Backdrop = rememberLayerBackdrop()) {
     }
 }
 
-/** Eine Zeile: Name, letzter Punkt, Zeit. Tippen oeffnet die Karten-App. */
+/** One row: name, last point, time. Tapping opens the maps app. */
 @Composable
 private fun FindMyItemRow(item: FindMyItem, onClick: () -> Unit) {
     val point = item.latest
@@ -237,13 +237,13 @@ private fun FindMyItemRow(item: FindMyItem, onClick: () -> Unit) {
         ) {
             Text(item.label, style = MaterialTheme.typography.titleSmall)
             Text(
-                text = point?.let { ago(it.publishedAtEpochMs) } ?: "unbekannt",
+                text = point?.let { ago(it.publishedAtEpochMs) } ?: "unknown",
                 style = MaterialTheme.typography.labelMedium
             )
         }
         if (point == null) {
             Text(
-                text = "noch keine Sichtung gesichert",
+                text = "no sighting saved yet",
                 style = MaterialTheme.typography.bodySmall
             )
         } else {
@@ -282,7 +282,7 @@ internal data class FindMyItem(val label: String, val record: String, val latest
     }
 }
 
-/** Die drei Teile in fester Reihenfolge, auch wenn ein Record (noch) fehlt. */
+/** The three parts in fixed order, even if a record is (still) missing. */
 private val RECORD_ORDER = listOf(
     "Case" to "Charging Case",
     "left" to "Left AirPod",
@@ -290,9 +290,9 @@ private val RECORD_ORDER = listOf(
 )
 
 /**
- * Liest die Ablage und gruppiert die Punkte je Record.
+ * Reads the vault and groups points by record.
  *
- * @return die Zeilen und ob ueberhaupt Schluessel vorliegen
+ * @return the rows and whether any keys are present at all
  */
 internal fun readItems(keys: FindMyKeyVault, locations: FindMyKeyVault): Pair<List<FindMyItem>, Boolean> {
     val keysPayload = keys.load()
@@ -310,7 +310,7 @@ internal fun readItems(keys: FindMyKeyVault, locations: FindMyKeyVault): Pair<Li
             for (index in 0 until reports.length()) {
                 val report = reports.optJSONObject(index) ?: continue
                 val record = report.optString("record")
-                if (record.isEmpty() || containsKey(record)) continue   // neueste zuerst
+                if (record.isEmpty() || containsKey(record)) continue   // newest first
                 put(
                     record,
                     FindMyPoint(
