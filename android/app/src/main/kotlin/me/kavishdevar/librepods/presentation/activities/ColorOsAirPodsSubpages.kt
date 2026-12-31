@@ -52,6 +52,7 @@ import java.util.Locale
 
 internal const val SUBPAGE_PRESS_AND_HOLD = "press_and_hold"
 internal const val SUBPAGE_CALL_CONTROL = "call_control"
+internal const val SUBPAGE_CAMERA_CONTROL = "camera_control"
 internal const val SUBPAGE_MICROPHONE = "microphone"
 internal const val SUBPAGE_ACCESSIBILITY = "accessibility"
 internal const val SUBPAGE_HEARING_PROTECTION = "hearing_protection"
@@ -69,6 +70,7 @@ internal fun ColorOsSubpageHost(
     val title = when (subpage) {
         SUBPAGE_PRESS_AND_HOLD -> loc("Press & Hold", "Drücken & Halten")
         SUBPAGE_CALL_CONTROL -> loc("Call Controls", "Anrufsteuerung")
+        SUBPAGE_CAMERA_CONTROL -> stringResource(R.string.camera_control)
         SUBPAGE_MICROPHONE -> stringResource(R.string.microphone)
         SUBPAGE_ACCESSIBILITY -> stringResource(R.string.accessibility)
         SUBPAGE_HEARING_PROTECTION -> stringResource(R.string.hearing_protection)
@@ -95,6 +97,7 @@ internal fun ColorOsSubpageHost(
             when (subpage) {
                 SUBPAGE_PRESS_AND_HOLD -> item(key = "press_hold") { PressAndHoldSubpage(device, isDe) }
                 SUBPAGE_CALL_CONTROL -> item(key = "call_ctrl") { CallControlSubpage(device, isDe) }
+                SUBPAGE_CAMERA_CONTROL -> item(key = "camera_ctrl") { CameraControlSubpage(device, isDe) }
                 SUBPAGE_MICROPHONE -> item(key = "mic") { MicrophoneSubpage(device) }
                 SUBPAGE_ACCESSIBILITY -> item(key = "access") { AccessibilitySubpage(device, isDe) }
                 SUBPAGE_HEARING_PROTECTION -> item(key = "hearing_prot") { HearingProtectionSubpage(device) }
@@ -254,6 +257,58 @@ private fun CallControlSubpage(device: AppleDevice, isDe: Boolean) {
                 enabled = isConnected,
                 radioButtonLocation = RadioButtonLocation.End,
                 onClick = { setFlipped(true) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CameraControlSubpage(device: AppleDevice, isDe: Boolean) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val settings by device.settings.collectAsState()
+    val isConnected = device.connectionState.collectAsState().value == ConnectionState.CONNECTED
+    val accessibilityService by me.kavishdevar.librepods.services.LibrePodsAccessibilityService.instance.collectAsState()
+    val current = settings.cameraAction
+
+    fun select(action: me.kavishdevar.librepods.core.data.StemPressType?) {
+        if (action != null && accessibilityService == null) {
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+        device.setCameraAction(action)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+    }
+
+    CouiCardSection(title = stringResource(R.string.camera_control)) {
+        item {
+            RadioButtonPreference(
+                title = stringResource(R.string.off),
+                selected = current == null,
+                enabled = isConnected,
+                radioButtonLocation = RadioButtonLocation.End,
+                onClick = { select(null) }
+            )
+        }
+        item {
+            RadioButtonPreference(
+                title = stringResource(R.string.press_once),
+                selected = current == me.kavishdevar.librepods.core.data.StemPressType.SINGLE_PRESS,
+                enabled = isConnected,
+                radioButtonLocation = RadioButtonLocation.End,
+                onClick = { select(me.kavishdevar.librepods.core.data.StemPressType.SINGLE_PRESS) }
+            )
+        }
+        item {
+            RadioButtonPreference(
+                title = stringResource(R.string.press_and_hold_airpods),
+                selected = current == me.kavishdevar.librepods.core.data.StemPressType.LONG_PRESS,
+                enabled = isConnected,
+                radioButtonLocation = RadioButtonLocation.End,
+                onClick = { select(me.kavishdevar.librepods.core.data.StemPressType.LONG_PRESS) }
             )
         }
     }

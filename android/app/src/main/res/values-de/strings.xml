@@ -274,7 +274,7 @@
     <string name="coloros_rename_title">Gerät umbenennen</string>
     <string name="coloros_unpair_confirm_title">Gerät entkoppeln?</string>
     <string name="coloros_unpair_confirm_msg">Dein Gerät wird von diesen Kopfhörern entkoppelt.</string>
-    <string name="coloros_integration_title">ColorOS-Integration</string>
+    <string name="coloros_integration_title">Native Integration</string>
     <string name="coloros_integration_toggle">Native ColorOS-Integration</string>
     <string name="coloros_integration_description">Verwendet native ColorOS Fluid Cloud, Bottom-Popup, Bluetooth-Einstellungen und Lautstärke-Toggles statt der LibrePods-Overlays.</string>
     <string name="find_my_login_title">Mit iCloud anmelden</string>

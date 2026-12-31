@@ -242,6 +242,7 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         "lp_pref_allow_off",
         "lp_sub_press_hold",
         "lp_sub_call_ctrl",
+        "lp_sub_camera_ctrl",
         "lp_sub_mic",
         "lp_sub_access",
         "lp_sub_hearing",
@@ -695,6 +696,9 @@ internal class ColorOsNativeBluetoothPrefs(private val host: ColorOsHost) {
         }
         addJumpRow(catPressCall, "lp_sub_call_ctrl", 2, "Call Controls", "Anrufsteuerung", requiresL2cap = true) {
             openInPlaceSubpage("call_control")
+        }
+        addJumpRow(catPressCall, "lp_sub_camera_ctrl", 3, "Camera Control", "Kamera-Steuerung", requiresL2cap = true) {
+            openInPlaceSubpage("camera_control")
         }
 
         // 4. Audio (Personalized Volume, Pause media during conversations, Loud Sound Reduction, Equalizer)

@@ -135,11 +135,12 @@ class OwnerKeepAliveManager(context: Context) {
         private const val KEY_LEARNED_AT_MS = "learned_at_ms"
         private const val STAGE2_FLAG_PATH = "/data/misc/bluetooth/librepods_stage2"
 
-        private const val SCAN_TIMEOUT_MS = 6_000L
+        private const val SCAN_TIMEOUT_MS = 9_000L
         private const val POST_PING_CASE_ADV_LISTEN_MS = 20_000L
-        private const val GATT_CONNECT_TIMEOUT_MS = 5_000L
+        private const val GATT_CONNECT_TIMEOUT_MS = 7_500L
         private const val DIRECT_CONNECT_TIMEOUT_MS = 4_500L
-        private const val GATT_POST_CONNECT_TIMEOUT_MS = 11_000L
+        private const val GATT_POST_CONNECT_TIMEOUT_MS = 14_000L
+        private const val OWNER_LL_SETTLE_MS = 180L
         private const val COLOROS_ALARM_WINDOW_LEAD_MS = 150_000L // 2.5 min lead for ColorOS +7.5m alarm alignment
         private const val FAST_RETRY_DELAY_MS = 120_000L
         private const val LAST_MAC_DIRECT_TTL_MS = 24 * 60 * 60_000L
@@ -147,8 +148,8 @@ class OwnerKeepAliveManager(context: Context) {
         private const val TABLE_CACHE_TTL_MS = 5 * 60_000L
         private const val REACTIVE_COOLDOWN_MS = 75_000L
         private const val CONNECTION_EVENT_COOLDOWN_MS = 15_000L
-        private const val ON_CONNECT_DELAY_MS = 1_500L
-        private const val ON_DISCONNECT_DELAY_MS = 2_000L
+        private const val ON_CONNECT_DELAY_MS = 3_500L
+        private const val ON_DISCONNECT_DELAY_MS = 3_500L
         private const val MAX_BACKOFF_MULTIPLIER = 1
         private const val AAP_FRESHNESS_MS = 120_000L
         private const val APPLE_EPOCH_OFFSET_SECONDS = 978_307_200L
@@ -1006,13 +1007,13 @@ class OwnerKeepAliveManager(context: Context) {
         try {
             // 1. Resolve Case MAC & latest passive adv (0x12 + 0x07/0x06 CaseAdv)
             val nowEl = SystemClock.elapsedRealtime()
-            val hit: ScanHit? = if (
+            val usedCachedHit =
                 trigger == OwnerPingTrigger.REACTIVE_SEPARATED &&
-                lastVerifiedMac != null &&
-                lastVerifiedDevice != null &&
-                lastVerifiedStep != null &&
-                (nowEl - lastVerifiedAtElapsedMs) <= DIRECT_MAC_TTL_MS
-            ) {
+                    lastVerifiedMac != null &&
+                    lastVerifiedDevice != null &&
+                    lastVerifiedStep != null &&
+                    (nowEl - lastVerifiedAtElapsedMs) <= DIRECT_MAC_TTL_MS
+            var hit: ScanHit? = if (usedCachedHit) {
                 ScanHit(
                     device = lastVerifiedDevice!!,
                     macUpper = lastVerifiedMac!!,
@@ -1030,11 +1031,11 @@ class OwnerKeepAliveManager(context: Context) {
             var lastErr = "Owner Keep-Alive timed out."
             var connectedMac: String? = null
 
-            if (hit != null) {
-                appendLog("Target Case ${hit.macUpper} (step=${hit.matchedStep}, mode=${hit.mode.label}, rssi=${hit.rssi} dBm)")
+            suspend fun tryHitCandidates(activeHit: ScanHit): Boolean {
+                appendLog("Target Case ${activeHit.macUpper} (step=${activeHit.matchedStep}, mode=${activeHit.mode.label}, rssi=${activeHit.rssi} dBm)")
                 _state.value = _state.value.copy(
-                    lastTargetMac = hit.macUpper,
-                    beaconMode = hit.mode,
+                    lastTargetMac = activeHit.macUpper,
+                    beaconMode = activeHit.mode,
                     lastCaseSightingMs = System.currentTimeMillis(),
                     backoffMultiplier = 1,
                     phaseMessage = "Connecting to Charging Case…"
@@ -1042,36 +1043,65 @@ class OwnerKeepAliveManager(context: Context) {
 
                 // 2. Derive Owner LTK candidates (matchedStep FIRST!)
                 val candidates = withContext(Dispatchers.Default) {
-                    deriveRotatingCaseLtkCandidates(table, hit.macUpper, hit.matchedStep)
+                    deriveRotatingCaseLtkCandidates(table, activeHit.macUpper, activeHit.matchedStep)
                 }
                 if (candidates.isEmpty()) {
-                    failPing(trigger, "Could not derive rotating Owner LTK for Case ${hit.macUpper}.")
-                    return
+                    lastErr = "Could not derive rotating Owner LTK for Case ${activeHit.macUpper}."
+                    return false
                 }
 
-                // 3. Connect + Dump GATT + Read 0x180F/0x2A19 (if present) + Send 4F860002 Keep-Alive!
-                for (cand in candidates.take(5)) {
-                    val result = executeSingleOwnerGattSession(
-                        macUpper = hit.macUpper,
-                        fallbackDevice = hit.device,
+                // 3. Connect + Send 4F860002 Keep-Alive FIRST + optional 0x180F Battery read
+                var retriedPrimary0x08 = false
+                for ((idx, cand) in candidates.take(5).withIndex()) {
+                    var result = executeSingleOwnerGattSession(
+                        macUpper = activeHit.macUpper,
+                        fallbackDevice = activeHit.device,
                         cand = cand,
                         connectTimeoutMs = GATT_CONNECT_TIMEOUT_MS,
                         postConnectTimeoutMs = GATT_POST_CONNECT_TIMEOUT_MS
                     )
                     if (result.gattBatteryRead) sawGattBatteryDuringPing = true
                     if (result.connectedOnMac) sawCaseConnected = true
+                    // If the primary/learned LTK hit a transient 0x08 link supervision timeout
+                    // (e.g. Classic BT coexistence), retry the SAME LTK once before trying wrong neighbor steps.
+                    if (!result.success && !result.fatal && idx == 0 && result.transient0x08 && !retriedPrimary0x08) {
+                        retriedPrimary0x08 = true
+                        appendLog("Transient 0x08 on primary LTK step=${cand.step}; retrying same LTK after 800ms")
+                        delay(800L)
+                        result = executeSingleOwnerGattSession(
+                            macUpper = activeHit.macUpper,
+                            fallbackDevice = activeHit.device,
+                            cand = cand,
+                            connectTimeoutMs = GATT_CONNECT_TIMEOUT_MS,
+                            postConnectTimeoutMs = GATT_POST_CONNECT_TIMEOUT_MS
+                        )
+                        if (result.gattBatteryRead) sawGattBatteryDuringPing = true
+                        if (result.connectedOnMac) sawCaseConnected = true
+                    }
                     if (result.success) {
                         saveLearnedOwnerStep(cand.step)
-                        connectedMac = hit.macUpper
-                        succeeded = true
-                        break
+                        connectedMac = activeHit.macUpper
+                        return true
                     } else {
                         lastErr = result.error ?: lastErr
                         if (result.fatal) break
-                        delay(450L)
+                        delay(500L)
                     }
                 }
-            } else {
+                return false
+            }
+
+            if (hit != null) {
+                succeeded = tryHitCandidates(hit)
+                if (!succeeded && usedCachedHit && !sawCaseConnected) {
+                    appendLog("Cached Case MAC missed – running live BLE scan fallback")
+                    hit = scanForCaseHit(table, backgroundMode = isBackgroundScan) { sawCaseAdvDuringPing = true }
+                    if (hit != null) {
+                        succeeded = tryHitCandidates(hit)
+                    }
+                }
+            }
+            if (!succeeded && hit == null) {
                 // Direct deterministic ratchet fallback: immune to Android/ColorOS BLE scan throttling
                 // when the app is in the background or screen is off (HCI LE_Create_Connection runs in controller).
                 val directProbes = withContext(Dispatchers.Default) {
@@ -1314,7 +1344,7 @@ class OwnerKeepAliveManager(context: Context) {
                 return
             }
 
-            if (result.rssi >= -82 && checkedUnknown.size < 6 && checkedUnknown.add(mac)) {
+            if (result.rssi >= -88 && checkedUnknown.size < 24 && checkedUnknown.add(mac)) {
                 val dev = result.device
                 val rssi = result.rssi
                 val sepCopy = isSeparated
@@ -1621,22 +1651,46 @@ class OwnerKeepAliveManager(context: Context) {
         val learnedStep = loadLearnedOwnerStep(nowMs)
         val wallStep = estimateWallClockPrimaryStep(caseRec, nowMs)
         val ltkStep = learnedStep ?: wallStep ?: return emptyList()
-        val ltk = BeaconRatchet.deriveOwnerLtks(primarySeed, listOf(ltkStep))[ltkStep] ?: return emptyList()
+        val priSteps = buildList {
+            add(ltkStep)
+            add(ltkStep + 1)
+            if (ltkStep > 1) add(ltkStep - 1)
+            if (wallStep != null && wallStep != ltkStep) add(wallStep)
+            add(ltkStep + 2)
+        }.distinct()
+        val ltkMap = BeaconRatchet.deriveOwnerLtks(primarySeed, priSteps)
+        val ltk = ltkMap[ltkStep] ?: return emptyList()
 
         val probes = mutableListOf<DirectCaseProbe>()
         val seenMacs = HashSet<String>()
 
-        fun addProbe(mac: String?, label: String) {
+        fun addProbe(mac: String?, step: Int, label: String, probeLtk: ByteArray) {
             val clean = mac?.uppercase(Locale.US)?.takeIf { it.length == 17 } ?: return
             if (seenMacs.add(clean)) {
-                probes += DirectCaseProbe(clean, ltkStep, label, ltk)
+                probes += DirectCaseProbe(clean, step, label, probeLtk)
             }
         }
 
-        // 1. Last verified / connected Case MAC (valid up to 24h for secondary 0xFCB2 MAC!)
-        loadPersistedLastTargetMac(nowMs)?.let { addProbe(it, "last-mac") }
+        // 1. Live verified Case MAC from CaseSoundPlayer / NearbyFinder (0ms fresh!)
+        OwnerConfigStore.getFreshRandomMac()?.let { addProbe(it, ltkStep, "live-verified-mac", ltk) }
 
-        // 2. Current Secondary 24h Case MAC (AirPods Pro 3 Case uses 0xFCB2 secondary MAC when separated/nearby DULT)
+        // 2. Last verified / connected Case MAC persisted by OwnerKeepAlive
+        loadPersistedLastTargetMac(nowMs)?.let { addProbe(it, ltkStep, "last-mac", ltk) }
+
+        // 3. Current & adjacent Primary 15m Case MACs FIRST (Case is in NEAR_OWNER mode 99% of the time!)
+        val priMat = me.kavishdevar.librepods.core.findmy.BeaconKeyMaterial(
+            privateKey = caseRec.privateKey,
+            sharedSecret = primarySeed
+        )
+        for (pStep in priSteps) {
+            val pLtk = ltkMap[pStep] ?: ltk
+            val priDk = runCatching { BeaconRatchet.deriveRange(priMat, pStep, pStep).firstOrNull() }.getOrNull()
+            if (priDk != null) {
+                addProbe(BeaconRatchet.formatBleMac(BeaconRatchet.expectedBleMac(priDk.advKey)), pStep, "pri-$pStep", pLtk)
+            }
+        }
+
+        // 4. Secondary 24h Case MACs (only needed if Case already drifted into Separated mode)
         val sharedPairing = table.records.firstNotNullOfOrNull { it.pairingDateEpochMs }
         val secCenters = FindMyBeaconMatcher.candidateSecondaryDays(appContext, caseRec, sharedPairing, nowMs)
         val secSeed = caseRec.secondarySecrets.firstOrNull()?.second
@@ -1646,30 +1700,23 @@ class OwnerKeepAliveManager(context: Context) {
                 sharedSecret = secSeed,
                 secondarySharedSecret = secSeed
             )
-            val secStep = secCenters.first()
-            val secDk = runCatching { BeaconRatchet.deriveRange(secMat, secStep, secStep).firstOrNull() }.getOrNull()
-            if (secDk != null) {
-                addProbe(BeaconRatchet.formatBleMac(BeaconRatchet.expectedBleMac(secDk.advKey)), "sec-day-$secStep")
+            val baseSec = secCenters.first()
+            for (secStep in listOf(baseSec, baseSec + 1).distinct()) {
+                val secDk = runCatching { BeaconRatchet.deriveRange(secMat, secStep, secStep).firstOrNull() }.getOrNull()
+                if (secDk != null) {
+                    addProbe(BeaconRatchet.formatBleMac(BeaconRatchet.expectedBleMac(secDk.advKey)), ltkStep, "sec-day-$secStep", ltk)
+                }
             }
         }
 
-        // 3. Current Primary 15m Case MAC (0x12 Nearby MAC)
-        val priMat = me.kavishdevar.librepods.core.findmy.BeaconKeyMaterial(
-            privateKey = caseRec.privateKey,
-            sharedSecret = primarySeed
-        )
-        val priDk = runCatching { BeaconRatchet.deriveRange(priMat, ltkStep, ltkStep).firstOrNull() }.getOrNull()
-        if (priDk != null) {
-            addProbe(BeaconRatchet.formatBleMac(BeaconRatchet.expectedBleMac(priDk.advKey)), "pri-$ltkStep")
-        }
-
-        return probes.take(3)
+        return probes.take(8)
     }
 
     private data class GattSessionOutcome(
         val success: Boolean,
         val gattBatteryRead: Boolean = false,
         val connectedOnMac: Boolean = false,
+        val transient0x08: Boolean = false,
         val fatal: Boolean = false,
         val error: String? = null
     )
@@ -1720,13 +1767,30 @@ class OwnerKeepAliveManager(context: Context) {
         var ownerCccd: BluetoothGattDescriptor? = null
         var ownerCommandsStarted = false
 
+        fun startOptionalBatteryReadAfterOwner(gatt: BluetoothGatt) {
+            val batLevelChar = gatt.getService(UUID_SVC_BATTERY)?.getCharacteristic(UUID_CHAR_BATTERY_LEVEL)
+            if (batLevelChar != null && gatt.readCharacteristic(batLevelChar)) {
+                readBatteryPending = true
+                appendLog("RD 0x2A19 Battery Level after Owner Keep-Alive")
+                handler.postDelayed({
+                    if (gatt === activeGatt && !outcome.isCompleted && (readBatteryPending || readPowerStatePending)) {
+                        appendLog("Post-Owner 0x180F battery read timed out; completing Owner Keep-Alive")
+                        outcome.complete(GattSessionOutcome(true, gattBatteryRead = gattBatteryRead, connectedOnMac = sawGattConnected))
+                    }
+                }, 2_000L)
+            } else {
+                outcome.complete(GattSessionOutcome(true, gattBatteryRead = gattBatteryRead, connectedOnMac = sawGattConnected))
+            }
+        }
+
+        var ownerWriteBusyRetries = 0
         fun sendNextOwnerCommand(gatt: BluetoothGatt) {
             val ch = ownerChar ?: return
             if (cmdIndex >= commands.size) {
                 _state.value = _state.value.copy(
                     lastKeepAliveTxRx = txRxTranscript.joinToString(" | ").ifBlank { "OK" }
                 )
-                outcome.complete(GattSessionOutcome(true, gattBatteryRead = gattBatteryRead))
+                startOptionalBatteryReadAfterOwner(gatt)
                 return
             }
             val payload = commands[cmdIndex]
@@ -1736,21 +1800,23 @@ class OwnerKeepAliveManager(context: Context) {
             val rc = writeCharValue(gatt, ch, payload)
             appendLog("TX 4F860002 [${cmdIndex + 1}/${commands.size}] = $hex (rc=$rc)")
             txRxTranscript += "TX:$hex"
-            if (rc == 201) {
+            if (rc == 201 && ownerWriteBusyRetries < 6) {
                 // ColorOS reports ERROR_GATT_WRITE_REQUEST_BUSY while the previous
-                // write is still being drained even when its callback is missing.
-                // Retry the same command instead of aborting the Owner session.
+                // write/encryption handshake is still draining. Back off cleanly and retry.
+                ownerWriteBusyRetries++
                 writeInFlight = false
                 waitingForIndication = false
-                appendLog("Owner write busy (201); retrying current command")
+                val delayMs = 350L + (ownerWriteBusyRetries * 150L)
+                appendLog("Owner write busy (201); retry $ownerWriteBusyRetries/6 in ${delayMs}ms")
                 handler.postDelayed({
                     if (gatt === activeGatt && !outcome.isCompleted && cmdIndex < commands.size) {
                         sendNextOwnerCommand(gatt)
                     }
-                }, 1_200L)
+                }, delayMs)
             } else if (rc != BluetoothStatusCodes.SUCCESS) {
-                outcome.complete(GattSessionOutcome(false, gattBatteryRead = gattBatteryRead, error = "4F860002 write failed (rc=$rc)"))
+                outcome.complete(GattSessionOutcome(false, gattBatteryRead = gattBatteryRead, connectedOnMac = sawGattConnected, error = "4F860002 write failed (rc=$rc)"))
             } else {
+                ownerWriteBusyRetries = 0
                 // ColorOS may accept the write but omit both onCharacteristicWrite
                 // and the indication callback. Advance this command once after a
                 // bounded grace period so the remaining Owner commands still run.
@@ -1776,6 +1842,32 @@ class OwnerKeepAliveManager(context: Context) {
             sendNextOwnerCommand(gatt)
         }
 
+        fun writeOwnerCccdWithRetry(gatt: BluetoothGatt, cccd: BluetoothGattDescriptor, attempt: Int) {
+            if (gatt !== activeGatt || outcome.isCompleted) return
+            val rc = writeDescriptorValue(gatt, cccd, BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
+            appendLog("TX CCCD 4F860002 = 02 00 (rc=$rc, try ${attempt + 1})")
+            if (rc == 201 && attempt < 6) {
+                val delayMs = 300L + (attempt * 150L)
+                appendLog("CCCD write busy (201); retrying in ${delayMs}ms")
+                handler.postDelayed({
+                    writeOwnerCccdWithRetry(gatt, cccd, attempt + 1)
+                }, delayMs)
+                return
+            }
+            if (rc != BluetoothStatusCodes.SUCCESS) {
+                outcome.complete(GattSessionOutcome(false, gattBatteryRead = gattBatteryRead, connectedOnMac = sawGattConnected, error = "CCCD write failed (rc=$rc)"))
+            } else {
+                // Allow enough time for SMP LTK encryption handshake (~1.0-1.8s) before falling back
+                // so we don't fire sendNextOwnerCommand while CCCD is still in flight (which causes rc=201).
+                handler.postDelayed({
+                    if (gatt === activeGatt && !outcome.isCompleted && !ownerCommandsStarted) {
+                        appendLog("CCCD callback missing; continuing Owner command queue")
+                        startOwnerCommandsOnce(gatt)
+                    }
+                }, 3_200L)
+            }
+        }
+
         fun proceedToOwnerCccd(gatt: BluetoothGatt) {
             val ch = ownerChar
             val cccd = ownerCccd
@@ -1784,6 +1876,7 @@ class OwnerKeepAliveManager(context: Context) {
                     GattSessionOutcome(
                         success = gattBatteryRead,
                         gattBatteryRead = gattBatteryRead,
+                        connectedOnMac = sawGattConnected,
                         fatal = !gattBatteryRead,
                         error = "FMNA 4F860002 characteristic missing."
                     )
@@ -1792,20 +1885,7 @@ class OwnerKeepAliveManager(context: Context) {
             }
             _state.value = _state.value.copy(phaseMessage = "Sending Owner Keep-Alive…")
             gatt.setCharacteristicNotification(ch, true)
-            val rc = writeDescriptorValue(gatt, cccd, BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
-            appendLog("TX CCCD 4F860002 = 02 00 (rc=$rc)")
-            if (rc != BluetoothStatusCodes.SUCCESS) {
-                outcome.complete(GattSessionOutcome(false, gattBatteryRead = gattBatteryRead, error = "CCCD write failed (rc=$rc)"))
-            } else {
-                // ColorOS can complete the CCCD transaction without delivering
-                // onDescriptorWrite. Continue once after a short grace period.
-                handler.postDelayed({
-                    if (gatt === activeGatt && !outcome.isCompleted && !ownerCommandsStarted) {
-                        appendLog("CCCD callback missing; continuing Owner command queue")
-                        startOwnerCommandsOnce(gatt)
-                    }
-                }, 1_200L)
-            }
+            writeOwnerCccdWithRetry(gatt, cccd, 0)
         }
 
         val gattCb = object : BluetoothGattCallback() {
@@ -1814,21 +1894,47 @@ class OwnerKeepAliveManager(context: Context) {
                     if (gatt !== activeGatt || outcome.isCompleted) return@post
                     appendLog("GATT state=$newState status=0x${status.toString(16)}")
                     if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                        OwnerConfigStore.markRandomMacVerified(macUpper)
                         sawGattConnected = true
                         connectedDeferred.complete(true)
-                        runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
                         _state.value = _state.value.copy(phaseMessage = "Discovering Case services…")
-                        gatt.discoverServices()
+                        // Avoid sending LL_CONNECTION_UPDATE_IND (CONNECTION_PRIORITY_HIGH) before
+                        // discovery/encryption completes: on ColorOS/Qualcomm it frequently triggers
+                        // HCI 0x08 supervision timeout against the AirPods Case.
+                        handler.postDelayed({
+                            if (gatt === activeGatt && !outcome.isCompleted) {
+                                gatt.discoverServices()
+                            }
+                        }, OWNER_LL_SETTLE_MS)
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         connectedDeferred.complete(false)
-                        outcome.complete(
-                            GattSessionOutcome(
-                                success = false,
-                                gattBatteryRead = gattBatteryRead,
-                                connectedOnMac = sawGattConnected,
-                                error = "GATT disconnected (0x${status.toString(16)})"
+                        // If Timeout (15m) + Leashing=ON already succeeded (cmdIndex >= 3) and the
+                        // Case drops the link naturally with 0x08/0x13 during/after the last command
+                        // or optional post-Owner battery read, treat the Keep-Alive as succeeded!
+                        val coreKeepAliveDone = ownerCommandsStarted && cmdIndex >= 3 && (status == 0x08 || status == 0x13)
+                        if (coreKeepAliveDone) {
+                            appendLog("Case disconnected (0x${status.toString(16)}) after core Owner Keep-Alive commands (cmdIndex=$cmdIndex) – treating as success")
+                            _state.value = _state.value.copy(
+                                lastKeepAliveTxRx = txRxTranscript.joinToString(" | ").ifBlank { "OK" }
                             )
-                        )
+                            outcome.complete(
+                                GattSessionOutcome(
+                                    success = true,
+                                    gattBatteryRead = gattBatteryRead,
+                                    connectedOnMac = sawGattConnected
+                                )
+                            )
+                        } else {
+                            outcome.complete(
+                                GattSessionOutcome(
+                                    success = false,
+                                    gattBatteryRead = gattBatteryRead,
+                                    connectedOnMac = sawGattConnected,
+                                    transient0x08 = sawGattConnected && status == 0x08 && cmdIndex == 0,
+                                    error = "GATT disconnected (0x${status.toString(16)})"
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -1837,7 +1943,7 @@ class OwnerKeepAliveManager(context: Context) {
                 handler.post {
                     if (gatt !== activeGatt || outcome.isCompleted) return@post
                     if (status != BluetoothGatt.GATT_SUCCESS) {
-                        outcome.complete(GattSessionOutcome(false, error = "discoverServices failed (0x${status.toString(16)})"))
+                        outcome.complete(GattSessionOutcome(false, connectedOnMac = sawGattConnected, error = "discoverServices failed (0x${status.toString(16)})"))
                         return@post
                     }
 
@@ -1849,25 +1955,11 @@ class OwnerKeepAliveManager(context: Context) {
                     ownerChar = gatt.getService(UUID_SVC_FD44)?.getCharacteristic(UUID_CHAR_OWNER_CONFIG)
                     ownerCccd = ownerChar?.getDescriptor(UUID_CCCD)
 
-                    // 2) Check Standard Battery Service 0x180F -> 0x2A19 (and optional 0x2A1A)
-                    val batSvc = gatt.getService(UUID_SVC_BATTERY)
-                    val batLevelChar = batSvc?.getCharacteristic(UUID_CHAR_BATTERY_LEVEL)
-                    if (batLevelChar != null) {
-                        readBatteryPending = true
-                        _state.value = _state.value.copy(phaseMessage = "Reading 0x180F Battery Service…")
-                        val ok = gatt.readCharacteristic(batLevelChar)
-                        appendLog("RD 0x2A19 Battery Level (ok=$ok)")
-                        if (!ok) {
-                            readBatteryPending = false
-                            handler.postDelayed({
-                                if (gatt === activeGatt && !outcome.isCompleted) proceedToOwnerCccd(gatt)
-                            }, 100L)
-                        }
-                    } else {
-                        handler.postDelayed({
-                            if (gatt === activeGatt && !outcome.isCompleted) proceedToOwnerCccd(gatt)
-                        }, 100L)
-                    }
+                    // 2) Send Owner Keep-Alive (4F860002) FIRST after a brief LL settle so a slow
+                    // or unauthenticated 0x180F battery read can never cause a 0x08 before Keep-Alive.
+                    handler.postDelayed({
+                        if (gatt === activeGatt && !outcome.isCompleted) proceedToOwnerCccd(gatt)
+                    }, OWNER_LL_SETTLE_MS)
                 }
             }
 
@@ -1916,7 +2008,7 @@ class OwnerKeepAliveManager(context: Context) {
                             return@post
                         }
                         commitGattBatteryIfPresent()
-                        proceedToOwnerCccd(gatt)
+                        outcome.complete(GattSessionOutcome(true, gattBatteryRead = gattBatteryRead, connectedOnMac = sawGattConnected))
                     } else if (readPowerStatePending && ch.uuid == UUID_CHAR_BATTERY_POWER_STATE) {
                         readPowerStatePending = false
                         if (status == BluetoothGatt.GATT_SUCCESS && value.isNotEmpty()) {
@@ -1930,7 +2022,7 @@ class OwnerKeepAliveManager(context: Context) {
                             batteryHexParts += "2A1A=$hex"
                         }
                         commitGattBatteryIfPresent()
-                        proceedToOwnerCccd(gatt)
+                        outcome.complete(GattSessionOutcome(true, gattBatteryRead = gattBatteryRead, connectedOnMac = sawGattConnected))
                     }
                 }
             }
@@ -2317,6 +2409,7 @@ class OwnerKeepAliveManager(context: Context) {
                     if (gatt !== activeGatt || outcome.isCompleted) return@post
                     log("GATT state=$newState status=0x${status.toString(16)}")
                     if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                        OwnerConfigStore.markRandomMacVerified(macUpper)
                         sawConnected = true
                         connectedDeferred.complete(true)
                         runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
@@ -2362,14 +2455,19 @@ class OwnerKeepAliveManager(context: Context) {
                     }
                     uarpChar = ch
                     gatt.setCharacteristicNotification(ch, true)
-                    handler.postDelayed({
-                        if (gatt !== activeGatt || outcome.isCompleted) return@postDelayed
+                    fun writeUarpCccd(attempt: Int) {
+                        if (gatt !== activeGatt || outcome.isCompleted) return
                         val rc = writeDescriptorValue(gatt, cccd, BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)
-                        log("TX CCCD 94110001 = 02 00 (rc=$rc)")
+                        log("TX CCCD 94110001 = 02 00 (rc=$rc, try ${attempt + 1})")
+                        if (rc == 201 && attempt < 5) {
+                            handler.postDelayed({ writeUarpCccd(attempt + 1) }, 300L + attempt * 150L)
+                            return
+                        }
                         if (rc != BluetoothStatusCodes.SUCCESS) {
                             outcome.complete(UarpGattReadOutcome(connectedOnMac = true))
                         }
-                    }, 150L)
+                    }
+                    handler.postDelayed({ writeUarpCccd(0) }, 180L)
                 }
             }
 

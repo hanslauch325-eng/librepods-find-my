@@ -209,10 +209,22 @@ internal object VoipPlaybackRoute {
             } == true
     }
 
+    private fun isWhatsAppVariant(packages: Array<String>?): Boolean {
+        if (packages.isNullOrEmpty()) return false
+        return packages.any { pkg ->
+            val lower = pkg.lowercase(java.util.Locale.US)
+            lower == "com.whatsapp" ||
+                lower == "com.whatsapp.w4b" ||
+                lower == "com.whatsamb" ||
+                lower.contains("whatsapp") ||
+                lower.contains("whatsamb")
+        }
+    }
+
     private fun handleLegacySco(module: XposedModule, caller: Caller, ring: RingRequest?, call: MediaCall?): Boolean {
         val app = Class.forName("android.app.ActivityThread")
             .getMethod("currentApplication").invoke(null) as? Context ?: return false
-        if (app.packageManager.getPackagesForUid(caller.uid)?.contains("com.whatsapp") != true) return false
+        if (!isWhatsAppVariant(app.packageManager.getPackagesForUid(caller.uid))) return false
         val audio = app.getSystemService(AudioManager::class.java) ?: return false
         if (!eligible(app, module, caller, starting = true, ringtone = ring != null)) return false
         val port = knownMediaPort(module, audio) ?: return false

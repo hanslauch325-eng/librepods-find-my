@@ -65,8 +65,17 @@ class LibrePodsAccessibilityService: AccessibilityService() {
             "com.google.android.GoogleCamera",
             "com.sec.android.app.camera",
             "com.android.camera",
+            "com.android.camera2",
             "com.oppo.camera",
+            "com.oplus.camera",
+            "com.oneplus.camera",
+            "com.xiaomi.camera",
+            "com.huawei.camera",
+            "com.sonyericsson.android.camera",
+            "com.nothing.camera",
             "com.motorola.camera2",
+            "com.motorola.camera3",
+            "net.sourceforge.opencamera",
             "org.codeaurora.snapcam"
         )
 
@@ -181,7 +190,13 @@ class LibrePodsAccessibilityService: AccessibilityService() {
                     val packageName = event.packageName?.toString() ?: return
                     val className = event.className?.toString().orEmpty()
                     val isCamera = cameraPackages.contains(packageName) || packageName.contains("camera", ignoreCase = true)
-                    isCameraOpen.value = isCamera
+                    val isTransientOverlay = (packageName == "com.android.systemui" || packageName == "android") &&
+                        DIALOG_CLASS_KEYWORDS.any { className.contains(it, ignoreCase = true) }
+                    if (isCamera) {
+                        isCameraOpen.value = true
+                    } else if (!isTransientOverlay) {
+                        isCameraOpen.value = false
+                    }
 
                     if (autoConfirmPairing && packageName in BLUETOOTH_SETTINGS_PACKAGES &&
                         isPairingDialog(event)) {
@@ -743,6 +758,58 @@ class LibrePodsAccessibilityService: AccessibilityService() {
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             if (searchAndClickNode(child, keywords)) return true
+        }
+        return false
+    }
+
+    fun triggerCameraShutterFallback(): Boolean {
+        return try {
+            val rootNode = rootInActiveWindow ?: return false
+            searchAndClickShutterNode(rootNode)
+        } catch (e: Exception) {
+            Log.e("AccessibilityService", "Error triggering camera shutter fallback", e)
+            false
+        }
+    }
+
+    private fun searchAndClickShutterNode(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+        val viewId = node.viewIdResourceName?.lowercase() ?: ""
+        val contentDesc = node.contentDescription?.toString()?.lowercase() ?: ""
+        val isShutter = viewId.contains("shutter") ||
+            viewId.contains("camera_capture") ||
+            viewId.contains("capture_button") ||
+            viewId.contains("btn_capture") ||
+            viewId.contains("record_button") ||
+            viewId.contains("take_photo") ||
+            viewId.contains("take_picture") ||
+            contentDesc.contains("shutter") ||
+            contentDesc.contains("auslöser") ||
+            contentDesc.contains("take photo") ||
+            contentDesc.contains("take picture") ||
+            contentDesc.contains("foto aufnehmen") ||
+            contentDesc.contains("start recording") ||
+            contentDesc.contains("stop recording") ||
+            contentDesc.contains("aufnahme starten") ||
+            contentDesc.contains("aufnahme stoppen")
+
+        if (isShutter) {
+            if (node.isClickable && node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
+                Log.i("AccessibilityService", "Clicked camera shutter node (id=$viewId, desc=$contentDesc)")
+                return true
+            }
+            var parent = node.parent
+            while (parent != null) {
+                if (parent.isClickable && parent.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
+                    Log.i("AccessibilityService", "Clicked camera shutter parent (id=$viewId, desc=$contentDesc)")
+                    return true
+                }
+                parent = parent.parent
+            }
+        }
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (searchAndClickShutterNode(child)) return true
         }
         return false
     }

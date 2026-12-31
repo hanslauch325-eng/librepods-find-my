@@ -98,6 +98,7 @@ fun ProximityCardContent(
 
     cardState: ProximityCardState,
     onConnect: () -> Unit,
+    onDismiss: () -> Unit = {},
     onClosed: () -> Unit,
     airPodsConnected: Boolean = false,
     /**
@@ -190,6 +191,7 @@ fun ProximityCardContent(
                             coroutineScope.launch {
                                 if (offsetY.value > 120f || velocity > 1000f) {
                                     offsetY.animateTo(600f, tween(150))
+                                    onDismiss()
                                     onClosed()
                                 } else {
                                     offsetY.animateTo(
@@ -226,6 +228,7 @@ fun ProximityCardContent(
                                     onClick = {
                                         coroutineScope.launch {
                                             offsetY.animateTo(600f, tween(150))
+                                            onDismiss()
                                             onClosed()
                                         }
                                     }

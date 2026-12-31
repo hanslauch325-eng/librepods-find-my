@@ -6,6 +6,7 @@ import android.graphics.drawable.Drawable
 import android.widget.ImageView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -15,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -41,13 +44,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.Text
@@ -86,7 +95,16 @@ internal fun ColorOs17BottomPopupContent(
             MutableTransitionState(false).apply { targetState = true }
         }
 
+        val scope = rememberCoroutineScope()
+        val density = LocalDensity.current
+        val dismissThresholdPx = remember(density) { with(density) { 72.dp.toPx() } }
+        val flingVelocityThresholdPx = remember(density) { with(density) { 450.dp.toPx() } }
+        val dragOffsetY = remember { Animatable(0f) }
+
         LaunchedEffect(cardState) {
+            if (cardState == ProximityCardState.VISIBLE) {
+                dragOffsetY.snapTo(0f)
+            }
             visibilityState.targetState = cardState == ProximityCardState.VISIBLE
         }
 
@@ -138,7 +156,54 @@ internal fun ColorOs17BottomPopupContent(
                 ) + fadeOut(tween(100))
             ) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset { IntOffset(0, dragOffsetY.value.roundToInt().coerceAtLeast(0)) }
+                        .pointerInput(onDismiss) {
+                            val velocityTracker = VelocityTracker()
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    velocityTracker.resetTracking()
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                    if (next > 0f || dragAmount > 0f) {
+                                        change.consume()
+                                        scope.launch { dragOffsetY.snapTo(next) }
+                                    }
+                                },
+                                onDragEnd = {
+                                    val velocityY = velocityTracker.calculateVelocity().y
+                                    if (dragOffsetY.value >= dismissThresholdPx ||
+                                        (dragOffsetY.value > dismissThresholdPx * 0.35f && velocityY >= flingVelocityThresholdPx)
+                                    ) {
+                                        onDismiss()
+                                    } else {
+                                        scope.launch {
+                                            dragOffsetY.animateTo(
+                                                0f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                    stiffness = Spring.StiffnessMedium
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch {
+                                        dragOffsetY.animateTo(
+                                            0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+                        },
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                     color = cardBg,
                     shadowElevation = 20.dp

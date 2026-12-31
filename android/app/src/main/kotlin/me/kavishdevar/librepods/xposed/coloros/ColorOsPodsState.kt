@@ -85,7 +85,8 @@ internal data class ColorOsPodsState(
     val leftBehindStatus: String = "",
     val leftBehindSafeZonesJson: String = "",
     val capsuleTriggerTime: Long = 0L,
-    val capsuleIconUri: String = ""
+    val capsuleIconUri: String = "",
+    val cameraAction: Int = 0
 ) {
     fun batteries() = intArrayOf(
         leftBattery, rightBattery, caseBattery,
@@ -168,6 +169,7 @@ internal data class ColorOsPodsState(
         .put("lbZones", leftBehindSafeZonesJson)
         .put("capsuleTrigger", capsuleTriggerTime)
         .put("capsuleIcon", capsuleIconUri)
+        .put("cameraAction", cameraAction)
         .toString()
 
     companion object {
@@ -236,7 +238,8 @@ internal data class ColorOsPodsState(
                 json.optString("lbStat", ""),
                 json.optString("lbZones", ""),
                 json.optLong("capsuleTrigger", 0L),
-                json.optString("capsuleIcon", "")
+                json.optString("capsuleIcon", ""),
+                json.optInt("cameraAction", 0)
             )
         }
     }

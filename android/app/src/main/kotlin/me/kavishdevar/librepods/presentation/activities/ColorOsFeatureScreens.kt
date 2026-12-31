@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
@@ -763,13 +765,50 @@ internal fun ColorOsHearingAidAdjustmentsScreen(
     var ownVoiceAmplification by rememberSaveable { mutableFloatStateOf(0.5f) }
     var initialized by rememberSaveable { mutableStateOf(false) }
     var userEdited by remember { mutableStateOf(false) }
+    var latestSent by remember { mutableStateOf<HearingAidSettings?>(null) }
+
+    fun buildSettings(): HearingAidSettings {
+        val (leftAmp, rightAmp) = me.kavishdevar.librepods.core.bluetooth.att.types.splitAmplificationBalance(
+            amplification = amplification,
+            balance = balance
+        )
+        return HearingAidSettings(
+            leftEQ = leftEQ,
+            rightEQ = rightEQ,
+            leftAmplification = leftAmp,
+            rightAmplification = rightAmp,
+            leftTone = tone,
+            rightTone = tone,
+            leftConversationBoost = conversationBoost,
+            rightConversationBoost = conversationBoost,
+            leftAmbientNoiseReduction = ambientNoiseReduction,
+            rightAmbientNoiseReduction = ambientNoiseReduction,
+            netAmplification = amplification,
+            balance = balance,
+            ownVoiceAmplification = ownVoiceAmplification
+        )
+    }
 
     DisposableEffect(Unit) {
         viewModel.observeATTCharacteristic(ATTHandle.HEARING_AID)
-        onDispose { viewModel.stopObservingATTCharacteristic() }
+        onDispose {
+            if (userEdited) {
+                val finalSettings = buildSettings()
+                if (finalSettings != latestSent) {
+                    latestSent = finalSettings
+                    sendHearingAidSettings(
+                        viewModel.uiState.value.state.hearingAidData,
+                        finalSettings,
+                        viewModel::writeATTCharacteristic
+                    )
+                }
+            }
+            viewModel.stopObservingATTCharacteristic()
+        }
     }
 
     LaunchedEffect(state.hearingAidData) {
+        if (userEdited) return@LaunchedEffect
         parseHearingAidSettingsResponse(state.hearingAidData)?.let { parsed ->
             amplification = parsed.netAmplification
             balance = parsed.balance
@@ -785,27 +824,18 @@ internal fun ColorOsHearingAidAdjustmentsScreen(
 
     LaunchedEffect(Unit) {
         snapshotFlow {
-            if (!initialized || !userEdited) return@snapshotFlow null
-            HearingAidSettings(
-                leftEQ = leftEQ,
-                rightEQ = rightEQ,
-                leftAmplification = amplification + if (balance < 0f) -balance else 0f,
-                rightAmplification = amplification + if (balance > 0f) balance else 0f,
-                leftTone = tone,
-                rightTone = tone,
-                leftConversationBoost = conversationBoost,
-                rightConversationBoost = conversationBoost,
-                leftAmbientNoiseReduction = ambientNoiseReduction,
-                rightAmbientNoiseReduction = ambientNoiseReduction,
-                netAmplification = amplification,
-                balance = balance,
-                ownVoiceAmplification = ownVoiceAmplification
-            )
+            if (!userEdited) return@snapshotFlow null
+            buildSettings()
         }
             .debounce(250.milliseconds)
             .collect { settings ->
                 if (settings != null) {
-                    sendHearingAidSettings(state.hearingAidData, settings, viewModel::writeATTCharacteristic)
+                    latestSent = settings
+                    sendHearingAidSettings(
+                        viewModel.uiState.value.state.hearingAidData,
+                        settings,
+                        viewModel::writeATTCharacteristic
+                    )
                 }
             }
     }
@@ -1151,7 +1181,7 @@ internal fun ColorOsHeadTrackingScreen(
         )
     }
     var gestureStatus by remember { mutableStateOf("") }
-    var recenteredFeedback by remember { mutableStateOf(false) }
+    var testingGesture by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         viewModel.startHeadTracking()
@@ -1162,12 +1192,6 @@ internal fun ColorOsHeadTrackingScreen(
         if (gestureStatus.isNotEmpty() && !gestureStatus.endsWith("…")) {
             delay(3_000)
             gestureStatus = ""
-        }
-    }
-    LaunchedEffect(recenteredFeedback) {
-        if (recenteredFeedback) {
-            delay(1_800)
-            recenteredFeedback = false
         }
     }
 
@@ -1182,12 +1206,21 @@ internal fun ColorOsHeadTrackingScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 16.dp)
+                    .colorOsContourGlow(cornerRadius = 20.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    colors.primary.copy(alpha = 0.08f),
+                                    Color.Transparent,
+                                    colors.surface.copy(alpha = 0.35f)
+                                )
+                            )
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     HeadOrientationView(
                         replaying = false,
@@ -1203,7 +1236,7 @@ internal fun ColorOsHeadTrackingScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(220.dp)
+                            .height(228.dp)
                     )
                 }
             }
@@ -1260,77 +1293,83 @@ internal fun ColorOsHeadTrackingScreen(
             }
         }
 
-        item(key = "ht_calibration") {
-            PreferenceCategory(title = loc("Calibration & Test", "Kalibrierung & Test"))
+        item(key = "ht_test") {
+            PreferenceCategory(title = loc("Test Gestures", "Gesten testen"))
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 16.dp)
+                    .colorOsContourGlow(cornerRadius = 20.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    colors.surface.copy(alpha = 0.25f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
                         .padding(horizontal = 18.dp, vertical = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                viewModel.recenterHeadPose()
-                                recenteredFeedback = true
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp),
-                            colors = ButtonDefaults.buttonColorsPrimary()
-                        ) {
-                            Text(
-                                text = if (recenteredFeedback) loc("Recentered", "Zentriert")
-                                else loc("Recenter now", "Jetzt zentrieren"),
-                                style = COUITheme.textStyles.buttonM,
-                                maxLines = 1
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                gestureStatus = loc("Nod or shake your head…", "Nicke oder schüttle den Kopf…")
-                                scope.launch {
-                                    viewModel.detectHeadGestures { yes ->
-                                        gestureStatus = if (yes) {
-                                            loc("\"Yes\" gesture detected", "„Ja“-Geste erkannt")
-                                        } else {
-                                            loc("\"No\" gesture detected", "„Nein“-Geste erkannt")
-                                        }
+                    Button(
+                        onClick = {
+                            testingGesture = true
+                            gestureStatus = loc("Nod or shake your head…", "Nicke oder schüttle den Kopf…")
+                            scope.launch {
+                                viewModel.detectHeadGestures { yes ->
+                                    testingGesture = false
+                                    gestureStatus = if (yes) {
+                                        loc("\"Yes\" gesture detected", "„Ja“-Geste erkannt")
+                                    } else {
+                                        loc("\"No\" gesture detected", "„Nein“-Geste erkannt")
                                     }
                                 }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .colorOsContourGlow(cornerRadius = 24.dp),
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                        materialBackdrop = false,
+                        minHeight = 48.dp
+                    ) {
+                        Text(
+                            text = if (testingGesture) {
+                                loc("Listening…", "Erkennung läuft…")
+                            } else {
+                                loc("Test Gestures", "Gesten testen")
                             },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                color = colors.secondary,
-                                contentColor = colors.primaryText
-                            )
-                        ) {
-                            Text(
-                                text = loc("Test Gestures", "Gesten testen"),
-                                style = COUITheme.textStyles.buttonM,
-                                maxLines = 1
-                            )
-                        }
+                            style = COUITheme.textStyles.buttonM,
+                            maxLines = 1
+                        )
                     }
                     if (gestureStatus.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = gestureStatus,
-                            style = COUITheme.textStyles.bodyS,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.primaryText
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.secondary.copy(alpha = 0.72f))
+                                .border(
+                                    width = 0.75.dp,
+                                    color = colors.divider.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = gestureStatus,
+                                style = COUITheme.textStyles.bodyS,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.labelPrimary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }
@@ -1863,40 +1902,55 @@ internal fun ColorOsTransparencyScreen(
     val isDe = Locale.getDefault().language.equals("de", ignoreCase = true)
     fun loc(en: String, de: String) = if (isDe) de else en
 
-    val parsed = remember(state.transparencyData) {
-        parseTransparencySettingsResponse(state.transparencyData)
+    var enabled by rememberSaveable { mutableStateOf(false) }
+    var amp by rememberSaveable { mutableFloatStateOf(50f) }
+    var balance by rememberSaveable { mutableFloatStateOf(0f) }
+    var tone by rememberSaveable { mutableFloatStateOf(0f) }
+    var anr by rememberSaveable { mutableFloatStateOf(0f) }
+    var boost by rememberSaveable { mutableStateOf(false) }
+    var eqArr by remember { mutableStateOf(FloatArray(8)) }
+    var userEdited by remember { mutableStateOf(false) }
+    var dirty by remember { mutableStateOf(false) }
+
+    fun applyParsed(parsed: TransparencySettings) {
+        enabled = parsed.enabled
+        amp = (parsed.netAmplification * 100f).coerceIn(-100f, 100f)
+        balance = (parsed.balance * 100f).coerceIn(-100f, 100f)
+        tone = (parsed.leftTone * 100f).coerceIn(-100f, 100f)
+        anr = (parsed.leftAmbientNoiseReduction * 100f).coerceIn(0f, 100f)
+        boost = parsed.leftConversationBoost
+        eqArr = parsed.leftEQ.copyOf()
     }
 
-    var enabled by remember(parsed?.enabled) { mutableStateOf(parsed?.enabled == true) }
-    var amp by remember(parsed?.netAmplification) {
-        mutableFloatStateOf(((parsed?.netAmplification ?: 0.5f) * 100f).coerceIn(-100f, 100f))
+    LaunchedEffect(Unit) {
+        val fresh = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            device.readATTCharacteristic(ATTHandle.TRANSPARENCY)
+        }
+        if (fresh != null && !userEdited) {
+            parseTransparencySettingsResponse(fresh)?.let { applyParsed(it) }
+        }
     }
-    var balance by remember(parsed?.balance) {
-        mutableFloatStateOf(((parsed?.balance ?: 0f) * 100f).coerceIn(-100f, 100f))
-    }
-    var tone by remember(parsed?.leftTone) {
-        mutableFloatStateOf(((parsed?.leftTone ?: 0f) * 100f).coerceIn(-100f, 100f))
-    }
-    var anr by remember(parsed?.leftAmbientNoiseReduction) {
-        mutableFloatStateOf(((parsed?.leftAmbientNoiseReduction ?: 0f) * 100f).coerceIn(0f, 100f))
-    }
-    var boost by remember(parsed?.leftConversationBoost) {
-        mutableStateOf(parsed?.leftConversationBoost == true)
-    }
-    val scope = rememberCoroutineScope()
 
-    fun commit() {
+    LaunchedEffect(state.transparencyData) {
+        if (userEdited) return@LaunchedEffect
+        parseTransparencySettingsResponse(state.transparencyData)?.let { applyParsed(it) }
+    }
+
+    fun buildTransparency(): TransparencySettings {
         val ampF = amp / 100f
         val balF = balance / 100f
         val toneF = tone / 100f
         val anrF = anr / 100f
-        val eqArr = parsed?.leftEQ ?: FloatArray(8)
-        val updated = TransparencySettings(
+        val (leftAmp, rightAmp) = me.kavishdevar.librepods.core.bluetooth.att.types.splitAmplificationBalance(
+            amplification = ampF,
+            balance = balF
+        )
+        return TransparencySettings(
             enabled = enabled,
             leftEQ = eqArr,
             rightEQ = eqArr,
-            leftAmplification = ampF + if (balF < 0f) -balF else 0f,
-            rightAmplification = ampF + if (balF > 0f) balF else 0f,
+            leftAmplification = leftAmp,
+            rightAmplification = rightAmp,
             leftTone = toneF,
             rightTone = toneF,
             leftConversationBoost = boost,
@@ -1906,15 +1960,28 @@ internal fun ColorOsTransparencyScreen(
             netAmplification = ampF,
             balance = balF
         )
+    }
+
+    fun commit(showToast: Boolean = true) {
+        dirty = false
+        val updated = buildTransparency()
         sendTransparencySettings(
             writer = { handle, bytes ->
-                scope.launch(Dispatchers.IO) {
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                     device.writeATTCharacteristic(handle, bytes)
                 }
             },
             transparencySettings = updated
         )
-        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+        if (showToast) {
+            me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (dirty) commit(showToast = false)
+        }
     }
 
     CouiPage(
@@ -1934,6 +2001,7 @@ internal fun ColorOsTransparencyScreen(
                         checked = enabled,
                         enabled = isConnected,
                         onCheckedChange = {
+                            userEdited = true
                             enabled = it
                             commit()
                         }
@@ -1949,6 +2017,7 @@ internal fun ColorOsTransparencyScreen(
                         checked = boost,
                         enabled = isConnected && enabled,
                         onCheckedChange = {
+                            userEdited = true
                             boost = it
                             commit()
                         }
@@ -1962,7 +2031,7 @@ internal fun ColorOsTransparencyScreen(
                 item {
                     SliderPreference(
                         value = amp,
-                        onValueChange = { amp = it },
+                        onValueChange = { userEdited = true; dirty = true; amp = it },
                         onValueChangeFinished = { commit() },
                         title = loc("Amplification", "Verstärkung"),
                         valueText = "${amp.roundToInt()}%",
@@ -1977,7 +2046,7 @@ internal fun ColorOsTransparencyScreen(
                 item {
                     SliderPreference(
                         value = balance,
-                        onValueChange = { balance = it },
+                        onValueChange = { userEdited = true; dirty = true; balance = it },
                         onValueChangeFinished = { commit() },
                         title = loc("Balance", "Balance"),
                         valueText = "${balance.roundToInt()}%",
@@ -1992,7 +2061,7 @@ internal fun ColorOsTransparencyScreen(
                 item {
                     SliderPreference(
                         value = tone,
-                        onValueChange = { tone = it },
+                        onValueChange = { userEdited = true; dirty = true; tone = it },
                         onValueChangeFinished = { commit() },
                         title = loc("Tone", "Klangfarbe"),
                         valueText = "${tone.roundToInt()}%",
@@ -2007,7 +2076,7 @@ internal fun ColorOsTransparencyScreen(
                 item {
                     SliderPreference(
                         value = anr,
-                        onValueChange = { anr = it },
+                        onValueChange = { userEdited = true; dirty = true; anr = it },
                         onValueChangeFinished = { commit() },
                         title = loc("Ambient Noise Reduction", "Umgebungsgeräuschreduzierung"),
                         valueText = "${anr.roundToInt()}%",

@@ -3,6 +3,7 @@ package me.kavishdevar.librepods.core.devices
 import androidx.annotation.IntRange
 import kotlinx.serialization.Serializable
 import me.kavishdevar.librepods.core.data.StemAction
+import me.kavishdevar.librepods.core.data.StemPressType
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -21,6 +22,8 @@ data class AppleSettings(
 
     val leftLongPressAction: StemAction = StemAction.CYCLE_listening_mode_MODES, // left_long_press_action
     val rightLongPressAction: StemAction = StemAction.CYCLE_listening_mode_MODES, // right_long_press_action
+
+    val cameraAction: StemPressType? = null,
 
     val showIslandPopup: Boolean = true, // show_island_popup
     val showBottomSheetPopup: Boolean = true, // show_bottom_sheet_popup
@@ -49,6 +52,9 @@ data class AppleSettings(
 
     /** Zuletzt gesetzte Transparency-Konfiguration (Base64), wird beim Verbinden neu geschrieben. */
     val transparencyCustomization: String = "",
+
+    /** Zuletzt gesetzte Hearing-Aid-Anpassungen (Base64, 104 B), bleiben lokal und über Reconnects erhalten. */
+    val hearingAidCustomization: String = "",
 
 
     val conversationAwarenessVolume: Float = 43f,

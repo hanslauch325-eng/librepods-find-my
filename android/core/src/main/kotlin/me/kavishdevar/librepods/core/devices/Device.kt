@@ -18,6 +18,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import me.kavishdevar.librepods.core.bluetooth.MacAddress
 import me.kavishdevar.librepods.core.bluetooth.createBluetoothSocket
 import kotlin.time.Duration.Companion.milliseconds
@@ -364,6 +367,46 @@ sealed interface Device<S: DeviceState, T: DeviceSettings, M: DeviceMetadata> {
             BluetoothProfile.A2DP
         )
     }
+
+    /**
+     * Queries the current A2DP connection and playing state (`connected to playing`).
+     * Returns `null` if the profile proxy cannot be obtained within [timeoutMs].
+     */
+    suspend fun queryA2dpState(timeoutMs: Long = 1_500L): Pair<Boolean, Boolean>? =
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                var settled = false
+                val listener = object : BluetoothProfile.ServiceListener {
+                    override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                        if (profile != BluetoothProfile.A2DP) return
+                        val result = try {
+                            val a2dp = proxy as BluetoothA2dp
+                            val connected = a2dp.getConnectionState(bluetoothDevice) == BluetoothProfile.STATE_CONNECTED
+                            val playing = connected && a2dp.isA2dpPlaying(bluetoothDevice)
+                            connected to playing
+                        } catch (e: Exception) {
+                            Log.w(TAG, "queryA2dpState failed", e)
+                            null
+                        } finally {
+                            runCatching { bluetoothAdapter.closeProfileProxy(BluetoothProfile.A2DP, proxy) }
+                        }
+                        if (!settled && cont.isActive) {
+                            settled = true
+                            cont.resume(result)
+                        }
+                    }
+
+                    override fun onServiceDisconnected(profile: Int) {}
+                }
+                val ok = runCatching {
+                    bluetoothAdapter.getProfileProxy(context, listener, BluetoothProfile.A2DP)
+                }.getOrDefault(false)
+                if (!ok && !settled && cont.isActive) {
+                    settled = true
+                    cont.resume(null)
+                }
+            }
+        }
 
     /**
      * Diagnostics: logs whether A2DP stays connected / playing, e.g. while the AACP microphone

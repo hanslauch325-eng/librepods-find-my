@@ -59,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -151,6 +152,7 @@ fun FindMyNearbyScreen(
                     finder.start()
                     budSoundPlayer.startMonitoring()
                     caseSoundPlayer.refreshOwnerBridgeStatus()
+                    caseSoundPlayer.warmUp()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     finder.stop()
@@ -172,6 +174,12 @@ fun FindMyNearbyScreen(
 
     val batteries = rememberFindMyBatteries()
     val focused = state.targets[selectedTarget] ?: NearbyTargetReading(kind = selectedTarget)
+    val liveCaseMac = state.targets[NearbyTargetKind.CASE]?.matchedMac
+    LaunchedEffect(liveCaseMac) {
+        if (!liveCaseMac.isNullOrBlank()) {
+            caseSoundPlayer.warmUp(preferredMac = liveCaseMac)
+        }
+    }
     val cardRadius = if (isGlass) 28.dp else 20.dp
 
     val pulseTransition = rememberInfiniteTransition(label = "nearbySpin")

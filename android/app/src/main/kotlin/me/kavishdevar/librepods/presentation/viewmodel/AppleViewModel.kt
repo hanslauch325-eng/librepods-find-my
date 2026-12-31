@@ -299,6 +299,11 @@ class AppleViewModel(
         me.kavishdevar.librepods.utils.SettingsSavedToast.show()
     }
 
+    fun setCameraAction(action: me.kavishdevar.librepods.core.data.StemPressType?) {
+        device.setCameraAction(action)
+        me.kavishdevar.librepods.utils.SettingsSavedToast.show()
+    }
+
     fun renameDevice(newName: String) {
         device.renameDevice(newName)
         me.kavishdevar.librepods.utils.SettingsSavedToast.show()

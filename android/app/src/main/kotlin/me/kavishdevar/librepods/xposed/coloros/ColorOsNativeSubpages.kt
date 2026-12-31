@@ -2052,6 +2052,7 @@ internal object ColorOsNativeSubpages {
     fun titleFor(subpage: String): String = when (subpage) {
         "press_and_hold" -> loc("Press & Hold", "Drücken & Halten")
         "call_control" -> loc("Call Controls", "Anrufsteuerung")
+        "camera_control" -> loc("Camera Control", "Kamera-Steuerung")
         "microphone" -> loc("Microphone", "Mikrofon")
         "accessibility" -> loc("Accessibility", "Bedienungshilfen")
         "hearing_protection" -> loc("Hearing Protection", "Gehörschutz")
@@ -2258,6 +2259,25 @@ internal object ColorOsNativeSubpages {
                     if (live?.callFlipped == true) 1 else 0,
                     l2capConnected
                 ) { onControl("call_flipped", it) }
+            }
+            "camera_control" -> {
+                val cat = makeCat("lp_sp_camera", 10, loc("Camera Control", "Kamera-Steuerung"))
+                addRadioGroup(
+                    cat, "lp_sp_camera_opt",
+                    listOf(
+                        loc("Off", "Aus") to null,
+                        loc("Press once", "Einmal drücken") to loc(
+                            "Press the stem once while the camera app is open to take a photo or start/stop recording.",
+                            "Einmal auf den Stiel drücken, während die Kamera-App geöffnet ist, um auszulösen."
+                        ),
+                        loc("Press and hold", "Drücken und halten") to loc(
+                            "Press and hold the stem while the camera app is open to take a photo or start/stop recording.",
+                            "Stiel gedrückt halten, während die Kamera-App geöffnet ist, um auszulösen."
+                        )
+                    ),
+                    (live?.cameraAction ?: 0).coerceIn(0, 2),
+                    l2capConnected
+                ) { onControl("camera_action", it) }
             }
             "microphone" -> {
                 val cat = makeCat("lp_sp_mic", 10)
@@ -2496,16 +2516,6 @@ internal object ColorOsNativeSubpages {
                     ),
                     live?.flipPitchRoll == true, l2capConnected, "flip_pitch_roll"
                 )
-                val recenter = newPref(prefCls).apply {
-                    setKey(this, "lp_sp_ht_recenter")
-                    setTitle(this, loc("Recenter Head Position", "Kopfposition zentrieren"))
-                    setPersistent(this, false)
-                    setIconSpaceReserved(this, false)
-                    setEnabled(this, l2capConnected)
-                    setOrder(this, 3)
-                    setOnClick(this, cl) { onControl("recenter_head", 1) }
-                }
-                addPref(cl, htCat, recenter)
             }
             "heart_rate" -> {
                 val bpm = live?.heartRateBpm ?: 0

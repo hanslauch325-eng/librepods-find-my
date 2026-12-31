@@ -1555,6 +1555,7 @@ private fun ColorOsFindMyNearbyScreen(
                     finder.start()
                     budSoundPlayer.startMonitoring()
                     caseSoundPlayer.refreshOwnerBridgeStatus()
+                    caseSoundPlayer.warmUp()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     finder.stop()
@@ -1575,6 +1576,12 @@ private fun ColorOsFindMyNearbyScreen(
     }
 
     val focused = state.targets[selectedTarget] ?: NearbyTargetReading(kind = selectedTarget)
+    val liveCaseMac = state.targets[NearbyTargetKind.CASE]?.matchedMac
+    LaunchedEffect(liveCaseMac) {
+        if (!liveCaseMac.isNullOrBlank()) {
+            caseSoundPlayer.warmUp(preferredMac = liveCaseMac)
+        }
+    }
 
     fun accentFor(level: NearbyProximityLevel, stale: Boolean): Color {
         if (stale || level == NearbyProximityLevel.NO_SIGNAL || level == NearbyProximityLevel.SIGNAL_LOST) {

@@ -290,6 +290,84 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
                 }
                 chain.proceed()
             }
+
+            // Allow swiping down on the native ColorOS AirPods bottom popup to dismiss it smoothly.
+            runCatching {
+                val dispatchTouch = android.app.Activity::class.java.getDeclaredMethod(
+                    "dispatchTouchEvent",
+                    android.view.MotionEvent::class.java
+                )
+                var downX = 0f
+                var downY = 0f
+                var downTime = 0L
+                var dragging = false
+                host.module.hook(dispatchTouch).intercept { chain ->
+                    val act = chain.thisObject as? android.app.Activity
+                    val ev = chain.args.firstOrNull() as? android.view.MotionEvent
+                    if (act == null || ev == null || !discCls.isInstance(act)) {
+                        return@intercept chain.proceed()
+                    }
+                    val density = act.resources.displayMetrics.density
+                    val slop = android.view.ViewConfiguration.get(act).scaledTouchSlop.toFloat()
+                    val dismissThreshold = 72f * density
+                    val contentView = act.window?.decorView?.findViewById<android.view.View>(android.R.id.content)
+                    when (ev.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            downX = ev.rawX
+                            downY = ev.rawY
+                            downTime = ev.eventTime
+                            dragging = false
+                        }
+                        android.view.MotionEvent.ACTION_MOVE -> {
+                            val dx = ev.rawX - downX
+                            val dy = ev.rawY - downY
+                            if (!dragging && dy > slop && dy > kotlin.math.abs(dx) * 1.25f) {
+                                dragging = true
+                            }
+                            if (dragging && contentView != null) {
+                                contentView.translationY = dy.coerceAtLeast(0f)
+                                return@intercept true
+                            }
+                        }
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                            if (dragging) {
+                                val dy = (ev.rawY - downY).coerceAtLeast(0f)
+                                val dtSec = ((ev.eventTime - downTime).coerceAtLeast(1L)) / 1000f
+                                val velocity = dy / dtSec
+                                dragging = false
+                                val shouldDismiss = ev.actionMasked == android.view.MotionEvent.ACTION_UP &&
+                                    (dy >= dismissThreshold || (dy >= 32f * density && velocity >= 700f * density))
+                                if (shouldDismiss) {
+                                    host.lastDiscoveryClosedAt = android.os.SystemClock.elapsedRealtime()
+                                    if (contentView != null) {
+                                        contentView.animate()
+                                            .translationY(contentView.height.toFloat().coerceAtLeast(400f))
+                                            .setDuration(140L)
+                                            .withEndAction {
+                                                runCatching {
+                                                    act.javaClass.getDeclaredMethod("dismissDialog")
+                                                        .apply { isAccessible = true }.invoke(act)
+                                                }
+                                                act.finish()
+                                            }
+                                            .start()
+                                    } else {
+                                        runCatching {
+                                            act.javaClass.getDeclaredMethod("dismissDialog")
+                                                .apply { isAccessible = true }.invoke(act)
+                                        }
+                                        act.finish()
+                                    }
+                                } else {
+                                    contentView?.animate()?.translationY(0f)?.setDuration(180L)?.start()
+                                }
+                                return@intercept true
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+            }.onFailure { Log.d(TAG, "AirpodsDiscoveryActivity swipe-to-dismiss hook unavailable", it) }
         }.onFailure { Log.d(TAG, "AirpodsDiscoveryActivity lifecycle hook unavailable", it) }
 
         // Native bottom popup: show only the clean device name and disable the 5s auto-dismiss timer

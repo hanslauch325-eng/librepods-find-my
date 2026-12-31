@@ -296,6 +296,53 @@ static void hookBtmBleLinkEncrypted(const RawAddress &bda, uint32_t encr_enable)
 
 static uint8_t (*original_l2c_fcr_chk_chan_modes)(void *) = nullptr;
 
+using FnL2caRegister = uint16_t (*)(uint16_t, const void *, bool, void *,
+                                    uint16_t, uint16_t, uint16_t);
+using FnL2cuFindRcbByPsm = void *(*)(uint16_t);
+
+static FnL2caRegister original_L2CA_Register = nullptr;
+static FnL2cuFindRcbByPsm original_l2cu_find_rcb_by_psm = nullptr;
+
+static uint16_t hook_L2CA_Register(uint16_t psm, const void *p_cb_info,
+                                   bool enable_snoop, void *p_ertm_info,
+                                   uint16_t my_mtu, uint16_t required_remote_mtu,
+                                   uint16_t sec_level) {
+    if (!original_L2CA_Register) return 0;
+
+    // Fluoride only allocates a Virtual PSM for client sockets when psm > 0x1000.
+    // For BT_PSM_ATT (0x001F = 31), gatt_init_br() already owns the server RCB on 0x001F,
+    // so an outgoing client L2CAP socket (pL2CA_ConnectInd_Cb == nullptr) overwrites and
+    // later deregisters GATT's RCB, causing "unknown PSM: 31" and ACL drops.
+    // Route client-only 0x001F registrations through sentinel 0x101F to get an isolated
+    // Virtual PSM, then patch rcb->real_psm (+4) back to 0x001F (only if sentinel matches).
+    if (psm == 0x001F && p_cb_info != nullptr && original_l2cu_find_rcb_by_psm != nullptr) {
+        void *connectIndCb = *reinterpret_cast<void *const *>(p_cb_info);
+        if (connectIndCb == nullptr) {
+            uint16_t vpsm = original_L2CA_Register(
+                    0x101F, p_cb_info, enable_snoop, p_ertm_info,
+                    my_mtu, required_remote_mtu, sec_level);
+            if (vpsm != 0) {
+                auto *rcb = static_cast<uint8_t *>(original_l2cu_find_rcb_by_psm(vpsm));
+                if (rcb != nullptr) {
+                    auto *realPsmField = reinterpret_cast<uint16_t *>(rcb + 4);
+                    if (*realPsmField == 0x101F) {
+                        *realPsmField = 0x001F;
+                        logToFile("L2CA_Register(PSM 31 client): vpsm=0x%04x real_psm 0x101F -> 0x001F",
+                                  vpsm);
+                    } else {
+                        logToFile("L2CA_Register(PSM 31 client): unexpected real_psm=0x%04x at +4 (vpsm=0x%04x)",
+                                  *realPsmField, vpsm);
+                    }
+                }
+            }
+            return vpsm;
+        }
+    }
+
+    return original_L2CA_Register(psm, p_cb_info, enable_snoop, p_ertm_info,
+                                  my_mtu, required_remote_mtu, sec_level);
+}
+
 uint8_t fake_l2c_fcr_chk_chan_modes(void *p_ccb) {
     LOGI("fake_l2c_fcr_chk_chan_modes called");
     uint8_t orig = 0;
@@ -440,6 +487,8 @@ static bool hookLibrary(const char *libname) {
     uint64_t ble_set_enc_offset = 0;
     uint64_t ble_start_enc_offset = 0;
     uint64_t ble_link_enc_offset = 0;
+    uint64_t l2ca_register_offset = 0;
+    uint64_t l2cu_find_rcb_offset = 0;
 
     for (int i = 0; i < eh->e_shnum; ++i) {
         if (!strcmp(shstr + shdr[i].sh_name, ".gnu_debugdata")) {
@@ -466,6 +515,11 @@ static bool hookLibrary(const char *libname) {
                         "_Z21btm_ble_start_encryptRK10RawAddressbPNSt3__15arrayIhLm16EEE");
                 ble_link_enc_offset =
                         findSymbolOffset(decompressed, "_Z22btm_ble_link_encryptedRK10RawAddressh");
+                l2ca_register_offset = findSymbolOffset(
+                        decompressed,
+                        "_Z13L2CA_RegistertRK16tL2CAP_APPL_INFObP16tL2CAP_ERTM_INFOttt");
+                l2cu_find_rcb_offset =
+                        findSymbolOffset(decompressed, "_Z20l2cu_find_rcb_by_psmt");
             } else {
                 LOGE("debugdata decompress failed");
             }
@@ -545,6 +599,20 @@ static bool hookLibrary(const char *libname) {
                   (void *) hookBtmBleSetEncryption,
                   (void **) &original_btm_ble_set_encryption);
         LOGI("hooked btm_ble_set_encryption");
+    }
+
+    if (l2cu_find_rcb_offset) {
+        original_l2cu_find_rcb_by_psm = reinterpret_cast<FnL2cuFindRcbByPsm>(
+                base + l2cu_find_rcb_offset);
+    }
+
+    if (l2ca_register_offset && original_l2cu_find_rcb_by_psm) {
+        hook_func(reinterpret_cast<void *>(base + l2ca_register_offset),
+                  (void *) hook_L2CA_Register,
+                  (void **) &original_L2CA_Register);
+        logToFile("hooked L2CA_Register (PSM 31 ATT client support) reg=0x%llx find_rcb=0x%llx",
+                  (unsigned long long) l2ca_register_offset,
+                  (unsigned long long) l2cu_find_rcb_offset);
     }
 
     logToFile("stage2 installed: set_enc=%s start_enc=%s link_enc=%s stage2_flag=%s",

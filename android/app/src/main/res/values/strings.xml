@@ -572,7 +572,7 @@
     <string name="coloros_rename_title">Rename device</string>
     <string name="coloros_unpair_confirm_title">Unpair device?</string>
     <string name="coloros_unpair_confirm_msg">Your phone will no longer be paired with this device.</string>
-    <string name="coloros_integration_title">ColorOS Integration</string>
+    <string name="coloros_integration_title">Native Integration</string>
     <string name="coloros_integration_toggle">Native ColorOS Integration</string>
     <string name="coloros_integration_description">Use native ColorOS Fluid Cloud, bottom popup, Bluetooth settings, and volume panel controls instead of LibrePods overlays.</string>
     <string name="find_my_login_title">Sign in with iCloud</string>

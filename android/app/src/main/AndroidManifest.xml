@@ -305,5 +305,6 @@
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.heytap.mydevices" />
+        <package android:name="com.google.android.apps.adm" />
     </queries>
 </manifest>

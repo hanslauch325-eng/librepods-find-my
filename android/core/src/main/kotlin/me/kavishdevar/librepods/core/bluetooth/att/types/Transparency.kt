@@ -117,9 +117,9 @@ fun parseTransparencySettingsResponse(data: ByteArray): TransparencySettings? {
         null
     }
 
-    val avg = (leftAmplification + rightAmplification) / 2
+    val avg = (leftAmplification + rightAmplification) / 2f
     val amplification = avg.coerceIn(-1f, 1f)
-    val diff = rightAmplification - leftAmplification
+    val diff = (rightAmplification - leftAmplification) / 2f
     val balance = diff.coerceIn(-1f, 1f)
 
     return TransparencySettings(

@@ -33,6 +33,9 @@ class KotlinModule: XposedModule() {
         me.kavishdevar.librepods.xposed.coloros.ColorOsHooks.install(
             this, param.packageName, param.classLoader
         )
+        me.kavishdevar.librepods.xposed.findhub.FindHubHooks.install(
+            this, param.packageName, param.classLoader
+        )
     }
 
     @SuppressLint("UnsafeDynamicallyLoadedCode")

@@ -22,6 +22,7 @@ import me.kavishdevar.librepods.presentation.screens.ReleaseNotesScreen
 import me.kavishdevar.librepods.presentation.screens.apple.AccessibilitySettingsScreen
 import me.kavishdevar.librepods.presentation.screens.apple.AppleSettingsRoute
 import me.kavishdevar.librepods.presentation.screens.apple.CallControlScreen
+import me.kavishdevar.librepods.presentation.screens.apple.CameraControlScreen
 import me.kavishdevar.librepods.presentation.screens.apple.DebugRoute
 import me.kavishdevar.librepods.presentation.screens.apple.EqualizerRoute
 import me.kavishdevar.librepods.presentation.screens.apple.HeadTrackingDiagnosticsScreen
@@ -155,6 +156,7 @@ fun RenderScreenContent(
                 navigateToAccessibility = { navigate(Screen.Accessibility(screen.macAddress)) },
                 navigateToVersion = { navigate(Screen.VersionInfo(screen.macAddress)) },
                 navigateToCallControlScreen = { navigate(Screen.CallControl(screen.macAddress, it)) },
+                navigateToCameraControl = { navigate(Screen.CameraControl(screen.macAddress)) },
                 navigateToMicrophoneSettings = { navigate(Screen.MicrophoneSettings(screen.macAddress)) },
                 navigateToRecordingScreen = { navigate(Screen.Recording(screen.macAddress)) },
                 navigateToHeartRateScreen = { navigate(Screen.HeartRate(screen.macAddress)) },
@@ -381,6 +383,19 @@ fun RenderScreenContent(
                         if (flipped) byteArrayOf(0x00, 0x02) else byteArrayOf(0x00, 0x03)
                     )
                 }
+            )
+        }
+
+        is Screen.CameraControl -> {
+            val device = devices[screen.macAddress] as? AppleDevice ?: return
+            val factory = createAppleViewModelFactory(device, appDataRepository, recordingRepository, heartRateRepository)
+            val appleViewModel: AppleViewModel = viewModel(
+                key = "${screen.macAddress.value}:${device.connectionNumber}",
+                factory = factory
+            )
+            CameraControlScreen(
+                viewModel = appleViewModel,
+                navigateBack = navigateBack
             )
         }
 

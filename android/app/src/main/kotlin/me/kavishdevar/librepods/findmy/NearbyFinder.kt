@@ -1323,6 +1323,7 @@ class NearbyFinder(context: Context) {
                                 saveLearnedStep(hit.kind, hit.step)
                             }
                             if (hit.kind == NearbyTargetKind.CASE) {
+                                me.kavishdevar.librepods.utils.OwnerConfigStore.markRandomMacVerified(macUpper)
                                 (appContext as? me.kavishdevar.librepods.LibrePodsApplication)
                                     ?.ownerKeepAliveManager
                                     ?.onCaseFindMyObserved(
@@ -1355,6 +1356,7 @@ class NearbyFinder(context: Context) {
                                 saveLearnedStep(hit.kind, hit.step)
                             }
                             if (hit.kind == NearbyTargetKind.CASE) {
+                                me.kavishdevar.librepods.utils.OwnerConfigStore.markRandomMacVerified(macUpper)
                                 (appContext as? me.kavishdevar.librepods.LibrePodsApplication)
                                     ?.ownerKeepAliveManager
                                     ?.onCaseFindMyObserved(

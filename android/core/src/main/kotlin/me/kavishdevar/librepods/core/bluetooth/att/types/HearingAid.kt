@@ -108,9 +108,9 @@ fun parseHearingAidSettingsResponse(data: ByteArray): HearingAidSettings? {
 
     val ownVoiceAmplification = buffer.float
 
-    val avg = (leftAmplification + rightAmplification) / 2
+    val avg = (leftAmplification + rightAmplification) / 2f
     val amplification = avg.coerceIn(-1f, 1f)
-    val diff = rightAmplification - leftAmplification
+    val diff = (rightAmplification - leftAmplification) / 2f
     val balance = diff.coerceIn(-1f, 1f)
 
     return HearingAidSettings(
@@ -130,6 +130,37 @@ fun parseHearingAidSettingsResponse(data: ByteArray): HearingAidSettings? {
     )
 }
 
+fun splitAmplificationBalance(amplification: Float, balance: Float): Pair<Float, Float> {
+    val amp = amplification.coerceIn(-1f, 1f)
+    val bal = balance.coerceIn(-1f, 1f)
+    var left = amp - bal
+    var right = amp + bal
+    if (left > 1f) {
+        right -= (left - 1f)
+        left = 1f
+    }
+    if (right > 1f) {
+        left -= (right - 1f)
+        right = 1f
+    }
+    if (left < -1f) {
+        right += (-1f - left)
+        left = -1f
+    }
+    if (right < -1f) {
+        left += (-1f - right)
+        right = -1f
+    }
+    return left.coerceIn(-1f, 1f) to right.coerceIn(-1f, 1f)
+}
+
+fun createDefaultHearingAidData(): ByteArray = ByteArray(104).apply {
+    this[0] = 0x02
+    this[1] = 0x02
+    this[2] = 0x64
+    this[3] = 0x00
+}
+
 fun sendHearingAidSettings(
     currentData: ByteArray,
     hearingAidSettings: HearingAidSettings,
@@ -137,14 +168,14 @@ fun sendHearingAidSettings(
 ) {
     try {
         Log.d(TAG, "Current data before update: ${currentData.joinToString(" ") { String.format("%02X", it) }}")
-        if (currentData.size < 104) {
-            Log.w(TAG, "Current data size ${currentData.size} too small, cannot send settings")
-            return
-        }
-        val buffer = ByteBuffer.wrap(currentData).order(ByteOrder.LITTLE_ENDIAN)
+        val payload = if (currentData.size >= 104) currentData.copyOf() else createDefaultHearingAidData()
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
 
         // for some reason
+        buffer.put(0, 0x02)
+        buffer.put(1, 0x02)
         buffer.put(2, 0x64)
+        buffer.put(3, 0x00)
 
         // Left EQ
         for (i in 0..7) {
@@ -171,9 +202,9 @@ fun sendHearingAidSettings(
         // Own voice amplification
         buffer.putFloat(100, hearingAidSettings.ownVoiceAmplification)
 
-        Log.d(TAG, "Sending updated settings: ${currentData.joinToString(" ") { String.format("%02X", it) }}")
+        Log.d(TAG, "Sending updated settings: ${payload.joinToString(" ") { String.format("%02X", it) }}")
 
-        sender(ATTHandle.HEARING_AID, currentData)
+        sender(ATTHandle.HEARING_AID, payload)
     } catch (e: IOException) {
         e.printStackTrace()
     }

@@ -66,6 +66,7 @@ class ProximityCardWindow(
     private var batteries by mutableStateOf(emptySet<Battery>())
     private var spec by mutableStateOf(AirPodsSpecs.getSpec(AirPodsModel.AIRPODS_PRO_3))
     private var onConnect: () -> Unit = {}
+    private var onUserDismiss: () -> Unit = {}
     private var airPodsConnected by mutableStateOf(false)
 
     /** Anweisung nach dem Tippen auf „Connect“; `null` zeigt den Button. */
@@ -139,11 +140,12 @@ class ProximityCardWindow(
         onConnect: () -> Unit = this.onConnect,
         airPodsConnected: Boolean = this.airPodsConnected,
         instructionText: String? = this.instructionText,
-        allowInLandscape: Boolean = false
+        allowInLandscape: Boolean = false,
+        onUserDismiss: () -> Unit = {}
     ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             Handler(Looper.getMainLooper()).post {
-                show(name, batteries, spec, onConnect, airPodsConnected, instructionText, allowInLandscape)
+                show(name, batteries, spec, onConnect, airPodsConnected, instructionText, allowInLandscape, onUserDismiss)
             }
             return
         }
@@ -173,6 +175,7 @@ class ProximityCardWindow(
         this.colorOsUiEnabled =
             me.kavishdevar.librepods.xposed.coloros.ColorOsIntegrationPrefs.isEnabled(context)
         this.onConnect = onConnect
+        this.onUserDismiss = onUserDismiss
         this.airPodsConnected = airPodsConnected
         this.instructionText = instructionText
 
@@ -301,7 +304,7 @@ class ProximityCardWindow(
                             airPodsConnected = airPodsConnected,
                             darkTheme = darkTheme,
                             onConnect = onConnect,
-                            onDismiss = { close() },
+                            onDismiss = { close(userDismissed = true) },
                             onClosed = { cleanupAndRemoveView() }
                         )
                     } else {
@@ -316,6 +319,7 @@ class ProximityCardWindow(
 
                             cardState = cardState,
                             onConnect = onConnect,
+                            onDismiss = { close(userDismissed = true) },
                             onClosed = {
                                 cleanupAndRemoveView()
                             },
@@ -330,9 +334,9 @@ class ProximityCardWindow(
 
     private var confirmedLidClose = false
 
-    fun close(lidClosed: Boolean = false) {
+    fun close(lidClosed: Boolean = false, userDismissed: Boolean = false) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            Handler(Looper.getMainLooper()).post { close(lidClosed) }
+            Handler(Looper.getMainLooper()).post { close(lidClosed, userDismissed) }
             return
         }
 
@@ -342,6 +346,9 @@ class ProximityCardWindow(
         }
         confirmedLidClose = lidClosed
         cardState = ProximityCardState.CLOSED
+        if (userDismissed) {
+            onUserDismiss()
+        }
     }
 
     private fun cleanupAndRemoveView() {

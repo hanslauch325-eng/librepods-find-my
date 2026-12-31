@@ -541,6 +541,11 @@ internal fun buildColorOsPodsState(
         firmwareVersion = metadata.version3,
         micMode = state.controlStates[ControlCommandIdentifier.MIC_MODE]?.firstOrNull()?.toInt() ?: 0,
         callFlipped = state.controlStates[ControlCommandIdentifier.CALL_MANAGEMENT_CONFIG]?.getOrNull(1) == 0x02.toByte(),
+        cameraAction = when (settings.cameraAction) {
+            me.kavishdevar.librepods.core.data.StemPressType.SINGLE_PRESS -> 1
+            me.kavishdevar.librepods.core.data.StemPressType.LONG_PRESS -> 2
+            else -> 0
+        },
         pressSpeed = state.controlStates[ControlCommandIdentifier.DOUBLE_CLICK_INTERVAL]?.firstOrNull()?.toInt() ?: 0,
         holdDuration = state.controlStates[ControlCommandIdentifier.CLICK_HOLD_INTERVAL]?.firstOrNull()?.toInt() ?: 0,
         oneBudAnc = ctrlBool(ControlCommandIdentifier.ONE_BUD_ANC_MODE),
@@ -844,6 +849,7 @@ private fun startColorOsNearbyStream(context: android.content.Context) {
     val casePlayer = me.kavishdevar.librepods.findmy.CaseSoundPlayer(appCtx).apply {
         setMode(me.kavishdevar.librepods.findmy.CaseSoundMode.AUTO)
         refreshOwnerBridgeStatus()
+        warmUp()
     }
     activeNearbyFinder = finder
     activeBudSoundPlayer = budPlayer
@@ -1246,6 +1252,18 @@ internal fun registerColorOsControlReceiver(
                     device.setControlCommand(
                         ControlCommandIdentifier.CALL_MANAGEMENT_CONFIG,
                         if (value == 1) byteArrayOf(0x00, 0x02) else byteArrayOf(0x00, 0x03)
+                    )
+                }
+                "camera_action" -> {
+                    val action = when (value) {
+                        1 -> me.kavishdevar.librepods.core.data.StemPressType.SINGLE_PRESS
+                        2 -> me.kavishdevar.librepods.core.data.StemPressType.LONG_PRESS
+                        else -> null
+                    }
+                    device.setCameraAction(action)
+                    device.updateCameraRawGestures(
+                        me.kavishdevar.librepods.services.LibrePodsAccessibilityService.isCameraOpen.value,
+                        force = true
                     )
                 }
                 "press_speed" -> {

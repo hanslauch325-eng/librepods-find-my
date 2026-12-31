@@ -91,6 +91,8 @@ import me.kavishdevar.librepods.presentation.components.apple.HearingHealthSetti
 import me.kavishdevar.librepods.presentation.components.apple.NoiseControlSettings
 import me.kavishdevar.librepods.presentation.components.apple.PressAndHoldSettings
 import me.kavishdevar.librepods.presentation.components.primitives.StyledButton
+import me.kavishdevar.librepods.presentation.components.primitives.StyledList
+import me.kavishdevar.librepods.presentation.components.primitives.styledListItem
 import me.kavishdevar.librepods.presentation.components.primitives.StyledListItem
 import me.kavishdevar.librepods.presentation.components.primitives.StyledListItemOrientation
 import me.kavishdevar.librepods.presentation.components.primitives.StyledScaffold
@@ -120,6 +122,7 @@ fun AppleSettingsRoute(
     navigateToAccessibility: () -> Unit,
     navigateToVersion: () -> Unit,
     navigateToCallControlScreen: (action: String) -> Unit,
+    navigateToCameraControl: () -> Unit = {},
     navigateToMicrophoneSettings: () -> Unit,
     navigateToRecordingScreen: () -> Unit,
     navigateToDebugScreen: () -> Unit,
@@ -159,6 +162,7 @@ fun AppleSettingsRoute(
         navigateToAccessibility = navigateToAccessibility,
         navigateToVersion = navigateToVersion,
         navigateToCallControlScreen = navigateToCallControlScreen,
+        navigateToCameraControl = navigateToCameraControl,
         navigateToMicrophoneSettings = navigateToMicrophoneSettings,
         navigateToRecordingScreen = navigateToRecordingScreen,
         navigateToHeartRateScreen = navigateToHeartRateScreen,
@@ -201,6 +205,7 @@ fun AppleSettingsScreen(
     navigateToAccessibility: () -> Unit,
     navigateToVersion: () -> Unit,
     navigateToCallControlScreen: (action: String) -> Unit,
+    navigateToCameraControl: () -> Unit = {},
     navigateToMicrophoneSettings: () -> Unit,
     navigateToRecordingScreen: () -> Unit,
     navigateToHeartRateScreen: () -> Unit,
@@ -439,18 +444,24 @@ fun AppleSettingsScreen(
                 )
             }
 
-//                if (baseCapabilities.contains(BaseCapability.RAW_GESTURES_CONFIG) && !BuildConfig.PLAY_BUILD) {
-//                    item(key = "spacer_camera") { Spacer(modifier = Modifier.height(16.dp)) }
-//                    item(key = "camera_control") {
-//                        StyledListItem(
-//                            to = "camera_control",
-//                            contentText = stringResource(R.string.camera_remote),
-//                            descriptionRes = stringResource(R.string.camera_control_description),
-//                            titleRes = stringResource(R.string.camera_control),
-//                            navController = navController
-//                        )
-//                    }
-//                }
+            item(key = "spacer_camera") { Spacer(modifier = Modifier.height(16.dp)) }
+            item(key = "camera_control") {
+                val cameraLabel = when (settings.cameraAction) {
+                    me.kavishdevar.librepods.core.data.StemPressType.SINGLE_PRESS -> stringResource(R.string.press_once)
+                    me.kavishdevar.librepods.core.data.StemPressType.LONG_PRESS -> stringResource(R.string.press_and_hold_airpods)
+                    else -> stringResource(R.string.off)
+                }
+                StyledList(
+                    title = stringResource(R.string.camera_control),
+                    description = stringResource(R.string.camera_control_description)
+                ) {
+                    styledListItem(
+                        contentText = stringResource(R.string.camera_control),
+                        supportingText = cameraLabel,
+                        onClick = navigateToCameraControl
+                    )
+                }
+            }
 
             item(key = "upgrade_button") {
                 if (!uiState.isPremium) {

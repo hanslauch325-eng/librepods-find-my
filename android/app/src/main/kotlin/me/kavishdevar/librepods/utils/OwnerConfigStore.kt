@@ -36,6 +36,37 @@ object OwnerConfigStore {
         return Config(values)
     }
 
+    @Volatile
+    private var cachedRandomMac: String? = null
+    @Volatile
+    private var cachedRandomMacAtMs: Long = 0L
+
+    /** Records a rotating Case random MAC only after live BLE verification / GATT connection. */
+    fun markRandomMacVerified(mac: String?) {
+        val normalized = mac?.let(::normalizeMac)?.takeIf { it != "00:00:00:00:00:00" } ?: return
+        cachedRandomMac = normalized
+        cachedRandomMacAtMs = System.currentTimeMillis()
+    }
+
+    /** Clears the in-process fast-path MAC cache after a connect timeout so stale MACs aren't reused. */
+    fun clearCachedRandomMac() {
+        cachedRandomMac = null
+        cachedRandomMacAtMs = 0L
+    }
+
+    /**
+     * Returns the last verified rotating Case random MAC if known and younger than [maxAgeMs]
+     * (AirPods rotate their BLE random MAC roughly every 15 minutes).
+     */
+    fun getFreshRandomMac(maxAgeMs: Long = 14 * 60_000L): String? {
+        val now = System.currentTimeMillis()
+        val mem = cachedRandomMac
+        if (mem != null && (now - cachedRandomMacAtMs) in 0L..maxAgeMs) {
+            return mem
+        }
+        return null
+    }
+
     fun updateRandomMac(mac: String): Boolean {
         val normalized = normalizeMac(mac) ?: return false
         return patchRootInSingleSu(mapOf("enabled" to "1", "random_mac" to normalized))

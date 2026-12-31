@@ -304,6 +304,22 @@ fun AppSettingsScreen(
                             me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
                         }
                     )
+                    var findHubEnabled by remember(context) {
+                        mutableStateOf(
+                            me.kavishdevar.librepods.xposed.findhub.FindHubIntegrationPrefs.isEnabled(context)
+                        )
+                    }
+                    styledToggle(
+                        label = "Google Find Hub Integration",
+                        description = "Show AirPods in Google Find Hub with location, Play Sound, and Nearby Finding (requires LSPosed scope for Find Hub).",
+                        checked = findHubEnabled,
+                        onCheckedChange = { enabled ->
+                            findHubEnabled = enabled
+                            me.kavishdevar.librepods.xposed.findhub.FindHubIntegrationPrefs
+                                .setEnabled(context, enabled)
+                            me.kavishdevar.librepods.utils.SettingsSavedToast.show(context)
+                        }
+                    )
                     if (state.vendorIdHook) {
                         styledToggle(
                             label = stringResource(R.string.hide_launcher_icon_toggle),

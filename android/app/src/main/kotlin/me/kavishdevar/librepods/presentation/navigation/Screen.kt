@@ -102,6 +102,11 @@ sealed interface Screen: NavKey {
     ): DeviceScreen
 
     @Serializable
+    data class CameraControl(
+        override val macAddress: MacAddress
+    ): DeviceScreen
+
+    @Serializable
     data class MicrophoneSettings(
         override val macAddress: MacAddress
     ): DeviceScreen

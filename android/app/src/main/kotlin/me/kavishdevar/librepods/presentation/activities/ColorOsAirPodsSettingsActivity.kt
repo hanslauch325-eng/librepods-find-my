@@ -812,6 +812,20 @@ private fun ColorOsAirPodsSettingsScreen(
                             onClick = { activeSubpage = SUBPAGE_CALL_CONTROL }
                         )
                     }
+                    item {
+                        val camAction = device.settings.collectAsState().value.cameraAction
+                        val camSummary = when (camAction) {
+                            me.kavishdevar.librepods.core.data.StemPressType.SINGLE_PRESS -> stringResource(R.string.press_once)
+                            me.kavishdevar.librepods.core.data.StemPressType.LONG_PRESS -> stringResource(R.string.press_and_hold_airpods)
+                            else -> stringResource(R.string.off)
+                        }
+                        ArrowPreference(
+                            title = stringResource(R.string.camera_control),
+                            summary = camSummary,
+                            enabled = isConnected,
+                            onClick = { activeSubpage = SUBPAGE_CAMERA_CONTROL }
+                        )
+                    }
                 }
             }
 

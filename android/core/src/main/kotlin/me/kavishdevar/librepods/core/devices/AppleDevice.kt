@@ -99,6 +99,10 @@ class AppleDevice(
             Base64.decode(settings.transparencyCustomization, Base64.NO_WRAP)
         }.getOrNull()?.takeIf { it.isNotEmpty() } ?: state.transparencyData
 
+        val restoredHearingAid = runCatching {
+            Base64.decode(settings.hearingAidCustomization, Base64.NO_WRAP)
+        }.getOrNull()?.takeIf { it.size >= 104 } ?: state.hearingAidData
+
         // BLE and AACP can deliver live state while the repository is loading.
         _state.update { live ->
             live.copy(
@@ -106,7 +110,8 @@ class AppleDevice(
                 magicKeys = state.magicKeys + live.magicKeys,
                 controlStates = state.controlStates + live.controlStates,
                 loudSoundReductionEnabled = settings.loudSoundReductionEnabled,
-                transparencyData = restoredTransparency
+                transparencyData = restoredTransparency,
+                hearingAidData = if (live.hearingAidData.size >= 104) live.hearingAidData else restoredHearingAid
             )
         }
         _settings.value = settings.copy(
@@ -222,32 +227,18 @@ class AppleDevice(
         // der Kanalaufbau scheitert. Die Einstellungen selbst bleiben davon unberührt:
         // sie liegen in den Settings und werden beim nächsten erfolgreichen Kontakt
         // bzw. bei jeder Änderung durch den Nutzer übertragen.
-        if (success && att.hasEverSucceeded) {
-            CoroutineScope(Dispatchers.IO).launch {
-                delay(1500.milliseconds)
-                if (connectionState.value != ConnectionState.CONNECTED) return@launch
+        // Kein automatischer ATT-Write-Burst beim Verbinden: mehrfache PSM-31-Transaktionen
+        // direkt nach dem Connect können bei AirPods Pro 3 ein HCI_ERR_PEER_USER (19) auslösen.
+        // Die lokal gespeicherten Werte werden im UI sofort geladen und bei Nutzeränderung geschrieben.
 
-                val settings = _settings.value
-                if (settings.loudSoundReductionEnabled) {
-                    writeATTCharacteristic(ATTHandle.LOUD_SOUND_REDUCTION, byteArrayOf(0x01))
-                }
-
-                val transparency = runCatching {
-                    Base64.decode(settings.transparencyCustomization, Base64.NO_WRAP)
-                }.getOrNull()
-                if (transparency != null && transparency.isNotEmpty()) {
-                    writeATTCharacteristic(ATTHandle.TRANSPARENCY, transparency)
-                }
-            }
-        }
-
+        val failedState = if (onlyIfAvailable) ConnectionState.AVAILABLE else ConnectionState.DISCONNECTED
         if (!_connectionState.compareAndSet(
                 ConnectionState.CONNECTING,
-                if (success) ConnectionState.CONNECTED else ConnectionState.DISCONNECTED
+                if (success) ConnectionState.CONNECTED else failedState
             )
         ) return false
-        _connectionNumber.update {
-            it + 1
+        if (success) {
+            _connectionNumber.update { it + 1 }
         }
 
         return success
@@ -351,25 +342,30 @@ class AppleDevice(
                 }
             }
 
-            ATTHandle.HEARING_AID -> _state.update { it.copy(hearingAidData = value) }
+            ATTHandle.HEARING_AID -> {
+                val copy = value.copyOf()
+                _state.update { it.copy(hearingAidData = copy) }
+                if (copy.size >= 104) {
+                    updateSettings {
+                        it.copy(hearingAidCustomization = Base64.encodeToString(copy, Base64.NO_WRAP))
+                    }
+                }
+            }
         }
 
         return att.writeCharacteristic(handle, value)
     }
 
-    // can't use att notifications; keeping ATT connected causes airpods to disconnect every few seconds for some reason
-    // we will poll the characteristic every 1 seconds instead.
+    // Read once on screen open instead of polling PSM 31 every 1s: repeated short-lived
+    // ATT socket opens/closes cause AirPods to terminate the ACL link (HCI_ERR_PEER_USER).
     fun observeATTCharacteristic(handle: ATTHandle): Job = CoroutineScope(Dispatchers.IO).launch {
-        while (true) {
-            val value = readATTCharacteristic(handle)
-            if (value != null) {
-                when (handle) {
-                    ATTHandle.LOUD_SOUND_REDUCTION -> _state.update { it.copy(loudSoundReductionEnabled = value.getOrNull(0)?.toInt() == 1) }
-                    ATTHandle.TRANSPARENCY -> _state.update { it.copy(transparencyData = value) }
-                    ATTHandle.HEARING_AID -> _state.update { it.copy(hearingAidData = value) }
-                }
+        val value = readATTCharacteristic(handle)
+        if (value != null) {
+            when (handle) {
+                ATTHandle.LOUD_SOUND_REDUCTION -> _state.update { it.copy(loudSoundReductionEnabled = value.getOrNull(0)?.toInt() == 1) }
+                ATTHandle.TRANSPARENCY -> _state.update { it.copy(transparencyData = value.copyOf()) }
+                ATTHandle.HEARING_AID -> _state.update { it.copy(hearingAidData = value.copyOf()) }
             }
-            delay(1000.milliseconds)
         }
     }
 
@@ -635,19 +631,33 @@ class AppleDevice(
 
     fun sendRawPacket(data: ByteArray): Boolean = aacp.sendRawPacket(data)
 
-////    private val _cameraAction = MutableStateFlow(
-////        sharedPreferences.getString("camera_action", null)
-////            ?.let { value -> StemPressType.entries.find { it.name == value } })
-////
-////    val cameraAction: StateFlow<StemPressType?> = _cameraAction
-////
-////    fun setCameraAction(action: StemPressType?) {
-////        sharedPreferences.edit {
-////            if (action == null) remove("camera_action")
-////            else putString("camera_action", action.name)
-////        }
-////        _cameraAction.value = action
-////    }
+    @Volatile
+    private var lastRawGesturesMask: Int = 0
+
+    fun setCameraAction(action: me.kavishdevar.librepods.core.data.StemPressType?) {
+        updateSettings { it.copy(cameraAction = action) }
+    }
+
+    fun updateCameraRawGestures(cameraOpen: Boolean, force: Boolean = false): Boolean {
+        if (connectionState.value != ConnectionState.CONNECTED) {
+            lastRawGesturesMask = 0
+            return false
+        }
+        val action = settings.value.cameraAction
+        val single = cameraOpen && action == me.kavishdevar.librepods.core.data.StemPressType.SINGLE_PRESS
+        val longPress = cameraOpen && action == me.kavishdevar.librepods.core.data.StemPressType.LONG_PRESS
+        val mask = (if (single) 0x01 else 0) or (if (longPress) 0x08 else 0)
+        if (!force && mask == lastRawGesturesMask) return true
+        if (force && mask == 0 && lastRawGesturesMask == 0) return true
+        val ok = aacp.sendRawGesturesConfig(
+            singlePressCustomized = single,
+            doublePressCustomized = false,
+            triplePressCustomized = false,
+            longPressCustomized = longPress
+        )
+        if (ok) lastRawGesturesMask = mask
+        return ok
+    }
 
 }
 
