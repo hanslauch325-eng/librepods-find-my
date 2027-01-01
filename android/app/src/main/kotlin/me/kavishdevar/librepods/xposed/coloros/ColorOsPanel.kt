@@ -64,27 +64,29 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
                 }
             }
 
-            // Forward In-ear detection toggle directly to LibrePods.
+            // Forward In-ear detection toggle directly to LibrePods (ignore redundant init syncs).
             fragCls.declaredMethods.firstOrNull { it.name == "setupWearDetectionPreference\$lambda\$4" }?.let { m ->
                 host.module.hook(m).intercept { chain ->
                     val enabled = chain.args.getOrNull(2) as? Boolean
                     val frag = chain.args.firstOrNull()
                     val ctx = runCatching { frag?.let { getContext.invoke(it) as? Context } }.getOrNull()
-                    if (enabled != null && ctx != null) {
-                        broadcastControl(ctx, host.active()?.state?.macAddress.orEmpty(), "ear", if (enabled) 1 else 0)
+                    val live = host.active()?.state
+                    if (enabled != null && ctx != null && live != null && enabled != live.earDetection) {
+                        broadcastControl(ctx, live.macAddress, "ear", if (enabled) 1 else 0)
                     }
                     chain.proceed()
                 }
             }
 
-            // Forward Conversation awareness toggle directly to LibrePods.
+            // Forward Conversation awareness toggle directly to LibrePods (ignore redundant init syncs).
             fragCls.declaredMethods.firstOrNull { it.name == "setupConversationPreference\$lambda\$5" }?.let { m ->
                 host.module.hook(m).intercept { chain ->
                     val enabled = chain.args.getOrNull(2) as? Boolean
                     val frag = chain.args.firstOrNull()
                     val ctx = runCatching { frag?.let { getContext.invoke(it) as? Context } }.getOrNull()
-                    if (enabled != null && ctx != null) {
-                        broadcastControl(ctx, host.active()?.state?.macAddress.orEmpty(), "ca", if (enabled) 1 else 0)
+                    val live = host.active()?.state
+                    if (enabled != null && ctx != null && live != null && enabled != live.conversationAwareness) {
+                        broadcastControl(ctx, live.macAddress, "ca", if (enabled) 1 else 0)
                     }
                     chain.proceed()
                 }
@@ -206,8 +208,8 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
                     if (ctx != null && feature != null && value != null) {
                         when (feature) {
                             0x0004 -> broadcastControl(ctx, mac, "anc", value)
-                            0x0010, 0x0020 -> broadcastControl(ctx, mac, "ca", if (value != 0) 1 else 0)
-                            0x0800 -> broadcastControl(ctx, mac, "ear", if (value != 0) 1 else 0)
+                            0x0010, 0x0020 -> broadcastControl(ctx, mac, "ca", if (value == 1) 1 else 0)
+                            0x0800 -> broadcastControl(ctx, mac, "ear", if (value == 1) 1 else 0)
                         }
                     }
                     chain.proceed()
@@ -338,7 +340,7 @@ internal class ColorOsPanel(private val host: ColorOsHost) {
                                 val shouldDismiss = ev.actionMasked == android.view.MotionEvent.ACTION_UP &&
                                     (dy >= dismissThreshold || (dy >= 32f * density && velocity >= 700f * density))
                                 if (shouldDismiss) {
-                                    host.lastDiscoveryClosedAt = android.os.SystemClock.elapsedRealtime()
+                                    host.lastDiscoveryClosedAt = System.currentTimeMillis()
                                     if (contentView != null) {
                                         contentView.animate()
                                             .translationY(contentView.height.toFloat().coerceAtLeast(400f))

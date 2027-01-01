@@ -2870,6 +2870,8 @@ internal object ColorOsNativeSubpages {
             }
             "find_my" -> {
                 registerLiveSubpageReceiver(ctx)
+                // Pre-warm the Owner Case GATT link immediately when the Find My subpage opens.
+                onControl("findmy_warm_up", 1)
                 lastLiveAutoInfo = live?.findMyAutoInfo.orEmpty()
                 val signedIn = (live?.findMySignedIn == true) && System.currentTimeMillis() > forcedSignedOutUntilMs
                 lastFindMySignedIn = signedIn

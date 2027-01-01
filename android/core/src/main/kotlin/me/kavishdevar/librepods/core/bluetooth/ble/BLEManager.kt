@@ -94,11 +94,11 @@ class BLEManager(
          * service and UI only react to the `false -> true` transition, the state change was missed
          * on the next open and the card did not appear.
          *
-         * 2.5 s: advertisements arrive at ~1–2 Hz while the lid is open (even during an active
-         * Classic connection), so there is no gap while the lid remains open. Short enough that a
-         * quick close/open does not fall into the previous opening's window.
+         * 5.5 s: in crowded BLE environments (many nearby phones/wearables), AirPods advertisements
+         * can experience 3–4 s gaps even while the lid remains open. Waiting 5.5 s prevents false
+         * open -> closed -> open flickers that otherwise cause bottom-popup loops.
          */
-        private const val CASE_LID_STALE_MS = 2_500L
+        private const val CASE_LID_STALE_MS = 5_500L
 
         /** Minimum interval between two scan restarts triggered by the watchdog. */
         private const val SCAN_RESTART_MIN_INTERVAL_MS = 10_000L
@@ -314,9 +314,10 @@ class BLEManager(
                 delay(timeoutDuration / 2)
                 val currentTime = SystemClock.elapsedRealtime()
 
+                val availTimeout = maxOf(availabilityTimeoutMs(), 8_000L)
                 getDevices().values.forEach { device ->
                     val lastSeen = lastSeenMap[device.macAddress] ?: 0L
-                    if (lastSeen > 0 && currentTime - lastSeen > availabilityTimeoutMs()) {
+                    if (lastSeen > 0 && currentTime - lastSeen > availTimeout) {
                         when (device) {
                             is AppleDevice -> {
                                 if (device.connectionState.value == ConnectionState.AVAILABLE) {
@@ -779,7 +780,10 @@ class BLEManager(
                     }
                 }
                 if (deviceMac == null) {
-                    if (rpaMissCache.size > 256) rpaMissCache.clear()
+                    if (rpaMissCache.size >= 1024) {
+                        rpaMissCache.entries.removeIf { (_, ts) -> now - ts >= RPA_MISS_CACHE_TTL_MS }
+                        if (rpaMissCache.size >= 1024) rpaMissCache.clear()
+                    }
                     rpaMissCache[bleMac] = now
                 }
             }

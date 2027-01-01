@@ -839,22 +839,45 @@ private fun getOrCreateColorOsCaseSoundsController(
     return ctrl
 }
 
+private var colorOsFindMyPrewarmReleaseJob: kotlinx.coroutines.Job? = null
+
+private fun prewarmColorOsFindMy(context: android.content.Context) {
+    val appCtx = context.applicationContext
+    val finder = me.kavishdevar.librepods.findmy.NearbyFinder.getInstance(appCtx)
+    finder.acquire("coloros_native_findmy")
+    val liveCaseMac = finder.state.value.targets[me.kavishdevar.librepods.findmy.NearbyTargetKind.CASE]?.matchedMac
+    me.kavishdevar.librepods.findmy.CaseSoundPlayer.getInstance(appCtx).apply {
+        setMode(me.kavishdevar.librepods.findmy.CaseSoundMode.AUTO)
+        refreshOwnerBridgeStatus()
+        warmUp(preferredMac = liveCaseMac)
+    }
+    // Safety auto-release after 90s in case user leaves the ColorOS Find My subpage without opening Nearby.
+    colorOsFindMyPrewarmReleaseJob?.cancel()
+    colorOsFindMyPrewarmReleaseJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+        kotlinx.coroutines.delay(90_000L)
+        finder.release("coloros_native_findmy")
+    }
+}
+
 private fun startColorOsNearbyStream(context: android.content.Context) {
     stopColorOsNearbyStream()
+    colorOsFindMyPrewarmReleaseJob?.cancel()
+    colorOsFindMyPrewarmReleaseJob = null
     val appCtx = context.applicationContext
-    val finder = me.kavishdevar.librepods.findmy.NearbyFinder(appCtx)
+    val finder = me.kavishdevar.librepods.findmy.NearbyFinder.getInstance(appCtx)
     val budPlayer = me.kavishdevar.librepods.findmy.BudSoundPlayer(appCtx).apply {
         startMonitoring()
     }
-    val casePlayer = me.kavishdevar.librepods.findmy.CaseSoundPlayer(appCtx).apply {
+    val liveCaseMac = finder.state.value.targets[me.kavishdevar.librepods.findmy.NearbyTargetKind.CASE]?.matchedMac
+    val casePlayer = me.kavishdevar.librepods.findmy.CaseSoundPlayer.getInstance(appCtx).apply {
         setMode(me.kavishdevar.librepods.findmy.CaseSoundMode.AUTO)
         refreshOwnerBridgeStatus()
-        warmUp()
+        warmUp(preferredMac = liveCaseMac)
     }
     activeNearbyFinder = finder
     activeBudSoundPlayer = budPlayer
     activeCaseSoundPlayer = casePlayer
-    finder.start()
+    finder.acquire("coloros_native_nearby")
     nearbyCollectJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
         val startedAt = android.os.SystemClock.elapsedRealtime()
         kotlinx.coroutines.flow.combine(
@@ -1008,11 +1031,16 @@ private fun handleColorOsNearbyPlaySound(context: android.content.Context, targe
 private fun stopColorOsNearbyStream() {
     nearbyCollectJob?.cancel()
     nearbyCollectJob = null
-    activeNearbyFinder?.stop()
+    colorOsFindMyPrewarmReleaseJob?.cancel()
+    colorOsFindMyPrewarmReleaseJob = null
+    activeNearbyFinder?.release("coloros_native_nearby")
+    activeNearbyFinder?.release("coloros_native_findmy")
     activeNearbyFinder = null
     activeBudSoundPlayer?.release()
     activeBudSoundPlayer = null
-    activeCaseSoundPlayer?.close()
+    if (activeCaseSoundPlayer?.state?.value?.isPlaying == true) {
+        activeCaseSoundPlayer?.stopSound()
+    }
     activeCaseSoundPlayer = null
 }
 
@@ -1161,7 +1189,7 @@ internal fun registerColorOsControlReceiver(
                 "smart_routing", "disconnect_not_wearing", "ca_pause", "hrm_auto_start",
                 "flip_pitch_roll", "apple_recenter", "workout_toggle",
                 "play_recording", "delete_recording", "rename_recording", "share_recording",
-                "findmy_auto_sync", "findmy_sync_now", "findmy_sign_out", "nearby_start", "nearby_stop", "nearby_play_sound",
+                "findmy_warm_up", "findmy_auto_sync", "findmy_sync_now", "findmy_sign_out", "nearby_start", "nearby_stop", "nearby_play_sound",
                 "case_sounds", "case_sounds_refresh",
                 "leftbehind_enabled", "leftbehind_radius",
                 "leftbehind_add_safe_zone", "leftbehind_delete_safe_zone", "leftbehind_update_safe_zone"
@@ -1472,6 +1500,9 @@ internal fun registerColorOsControlReceiver(
                         }
                     }
                 }
+                "findmy_warm_up" -> {
+                    prewarmColorOsFindMy(context)
+                }
                 "nearby_start" -> {
                     startColorOsNearbyStream(context)
                 }
@@ -1709,7 +1740,7 @@ internal fun registerColorOsControlReceiver(
             val nonSettingKinds = setOf(
                 "test_head_gesture", "head_tracking", "recenter_head",
                 "hr_measure", "workout_toggle",
-                "nearby_start", "nearby_stop", "nearby_play_sound", "findmy_sync_now", "findmy_sign_out",
+                "findmy_warm_up", "nearby_start", "nearby_stop", "nearby_play_sound", "findmy_sync_now", "findmy_sign_out",
                 "case_sounds", "case_sounds_refresh",
                 "record_toggle", "play_recording", "delete_recording", "rename_recording", "share_recording"
             )

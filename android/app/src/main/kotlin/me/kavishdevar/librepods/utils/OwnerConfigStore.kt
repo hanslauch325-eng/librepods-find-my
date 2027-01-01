@@ -134,30 +134,40 @@ object OwnerConfigStore {
 
     private fun patchRootInSingleSu(updates: Map<String, String>): Boolean {
         val removePattern = updates.keys.joinToString("|") { "^$it=" }
-        val appendLines = updates.entries.joinToString("\n") { "${it.key}=${it.value}" }
-        val encodedAppend = Base64.encodeToString(
-            (appendLines + "\n").toByteArray(Charsets.UTF_8),
-            Base64.NO_WRAP
-        )
+        val appendPrintf = updates.entries.joinToString("\n") { (k, v) ->
+            "printf '%s=%s\\n' '$k' '$v' >> \"\${tmp}\""
+        }
         val command = """
             set -eu
             target='$PATH'
             tmp="$PATH.tmp.${'$'}${'$'}"
+            trap 'rm -f "${'$'}tmp"' EXIT
             if [ -f "${'$'}target" ]; then
               grep -Ev '$removePattern' "${'$'}target" > "${'$'}tmp" || true
             else
               printf 'public_rev_ltk=0\n' > "${'$'}tmp"
             fi
-            printf '%s' '$encodedAppend' | base64 -d >> "${'$'}tmp"
+            $appendPrintf
             chown 1002:1002 "${'$'}tmp"
             chmod 0600 "${'$'}tmp"
             mv -f "${'$'}tmp" "${'$'}target"
+            trap - EXIT
         """.trimIndent()
         return runCatching {
             val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-            process.inputStream.close()
-            process.waitFor() == 0
-        }.getOrDefault(false)
+            val output = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val exitCode = process.waitFor()
+            if (exitCode != 0) {
+                android.util.Log.w(
+                    "OwnerConfigStore",
+                    "patchRootInSingleSu failed exit=$exitCode out=${output.trim().take(160)}"
+                )
+            }
+            exitCode == 0
+        }.getOrElse { err ->
+            android.util.Log.w("OwnerConfigStore", "patchRootInSingleSu exception: ${err.message}")
+            false
+        }
     }
 
     private fun readRoot(): Config? {
@@ -189,15 +199,24 @@ object OwnerConfigStore {
             set -eu
             target='$PATH'
             tmp="$PATH.tmp.${'$'}${'$'}"
+            trap 'rm -f "${'$'}tmp"' EXIT
             printf '%s' '$encoded' | base64 -d > "${'$'}tmp"
             chown 1002:1002 "${'$'}tmp"
             chmod 0600 "${'$'}tmp"
             mv -f "${'$'}tmp" "${'$'}target"
+            trap - EXIT
         """.trimIndent()
         return runCatching {
             val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-            process.inputStream.close()
-            process.waitFor() == 0
+            val output = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val exitCode = process.waitFor()
+            if (exitCode != 0) {
+                android.util.Log.w(
+                    "OwnerConfigStore",
+                    "writeRoot failed exit=$exitCode out=${output.trim().take(160)}"
+                )
+            }
+            exitCode == 0
         }.getOrDefault(false)
     }
 

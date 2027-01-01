@@ -125,10 +125,10 @@ fun FindMyNearbyScreen(
     val design = LocalDesign.current
     val isGlass = design.system == DesignSystem.Apple
 
-    val finder = remember(context) { NearbyFinder(context) }
+    val finder = remember(context) { NearbyFinder.getInstance(context) }
     val budSoundPlayer = remember(context) { BudSoundPlayer(context) }
     val caseSoundPlayer = remember(context) {
-        CaseSoundPlayer(context).apply { setMode(CaseSoundMode.AUTO) }
+        CaseSoundPlayer.getInstance(context).apply { setMode(CaseSoundMode.AUTO) }
     }
     val state by finder.state.collectAsState()
     val budSoundState by budSoundPlayer.state.collectAsState()
@@ -142,23 +142,25 @@ fun FindMyNearbyScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         finder.stop()
-        finder.start()
+        finder.acquire("findmy_nearby")
     }
 
     DisposableEffect(finder, budSoundPlayer, caseSoundPlayer, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    finder.start()
+                    finder.acquire("findmy_nearby")
                     budSoundPlayer.startMonitoring()
                     caseSoundPlayer.refreshOwnerBridgeStatus()
                     caseSoundPlayer.warmUp()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    finder.stop()
+                    finder.release("findmy_nearby")
                     budSoundPlayer.stopMonitoring()
                     budSoundPlayer.stop()
-                    caseSoundPlayer.stopSound()
+                    if (caseSoundPlayer.state.value.isPlaying) {
+                        caseSoundPlayer.stopSound()
+                    }
                 }
                 else -> Unit
             }
@@ -166,9 +168,11 @@ fun FindMyNearbyScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            finder.stop()
+            finder.release("findmy_nearby")
             budSoundPlayer.release()
-            caseSoundPlayer.close()
+            if (caseSoundPlayer.state.value.isPlaying) {
+                caseSoundPlayer.stopSound()
+            }
         }
     }
 

@@ -7,10 +7,10 @@ class BudPopupSessionTest {
     @Test fun eitherBudRefreshesSameSession() {
         val session = BudPopupSession()
         assertTrue(session.receive(100, 100))
-        assertFalse(session.receive(2800, 2900))
-        assertEquals(1L, session.remaining(5799))
-        assertEquals(0L, session.remaining(5800))
-        assertTrue(session.receive(5800, 5800))
+        assertFalse(session.receive(4_000, 4_100))
+        assertEquals(1L, session.remaining(11_499))
+        assertEquals(0L, session.remaining(11_500))
+        assertTrue(session.receive(11_500, 11_500))
     }
 
     @Test fun inEarRequiresANewSignal() {
@@ -24,25 +24,25 @@ class BudPopupSessionTest {
 
     @Test fun ignoresStaleAndOutOfOrderBatches() {
         val session = BudPopupSession()
-        assertFalse(session.receive(100, 3100))
-        assertTrue(session.receive(4000, 4050))
-        assertFalse(session.receive(3990, 4100))
-        assertEquals(2900L, session.remaining(4100))
+        assertFalse(session.receive(100, 7_600))
+        assertTrue(session.receive(8_000, 8_050))
+        assertFalse(session.receive(7_990, 8_100))
+        assertEquals(7_400L, session.remaining(8_100))
     }
 
-    @Test fun manualDismissBlocksUntilMoreThanThreeSecondsWithoutSignal() {
+    @Test fun manualDismissBlocksUntilFullBleSilence() {
         val session = BudPopupSession()
         assertTrue(session.receive(1_000, 1_000))
         session.dismiss()
         assertTrue(session.isDismissed(1_500))
         assertEquals(0L, session.remaining(1_500))
-        // Continuous packets while lid stays open must not reopen
-        assertFalse(session.receive(2_500, 2_500))
-        assertFalse(session.receive(5_500, 5_500)) // exactly 3000ms is not > 3s
-        assertTrue(session.isDismissed(6_000))
-        // Gap > 3s means lid was closed; next fresh packet reopens
-        assertFalse(session.isDismissed(8_501))
-        assertTrue(session.receive(8_501, 8_501))
+        // Continuous packets (including 3-5s crowded BLE gaps) while lid stays open must not reopen
+        assertFalse(session.receive(4_500, 4_500))
+        assertFalse(session.receive(9_000, 9_000))
+        assertTrue(session.isDismissed(14_000))
+        // Gap > 7.5s means lid was genuinely closed; next fresh packet reopens
+        assertFalse(session.isDismissed(16_501))
+        assertTrue(session.receive(16_501, 16_501))
     }
 
     @Test fun manualDismissClearedByInEar() {

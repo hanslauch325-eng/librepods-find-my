@@ -99,6 +99,13 @@ import me.kavishdevar.librepods.data.app.DesignSystem
 import me.kavishdevar.librepods.debug.FindMyAutoRefresh
 import me.kavishdevar.librepods.debug.FindMyKeyVault
 import me.kavishdevar.librepods.debug.FindMyRefreshResult
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import me.kavishdevar.librepods.findmy.CaseSoundMode
+import me.kavishdevar.librepods.findmy.CaseSoundPlayer
+import me.kavishdevar.librepods.findmy.NearbyFinder
+import me.kavishdevar.librepods.findmy.NearbyTargetKind
 import me.kavishdevar.librepods.findmy.lookUpAddress
 import me.kavishdevar.librepods.presentation.components.primitives.MaterialButtonStyle
 import me.kavishdevar.librepods.presentation.components.primitives.StyledButton
@@ -163,6 +170,41 @@ fun FindMyMapScreen(
     }
 
     LaunchedEffect(keys, locations) { reload() }
+
+    // Pre-start NearbyFinder BLE scanning + Owner GATT warm-up as soon as the Find My page opens
+    // so tapping Find Nearby shows live RSSI immediately (0ms wait) and Case Play Sound is instant.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val sharedFinder = remember(context) { NearbyFinder.getInstance(context) }
+    val sharedFinderState by sharedFinder.state.collectAsState()
+    val sharedCasePlayer = remember(context) {
+        CaseSoundPlayer.getInstance(context).apply { setMode(CaseSoundMode.AUTO) }
+    }
+    DisposableEffect(sharedFinder, sharedCasePlayer, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    sharedFinder.acquire("findmy_map")
+                    sharedCasePlayer.refreshOwnerBridgeStatus()
+                    sharedCasePlayer.warmUp()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    sharedFinder.release("findmy_map")
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            sharedFinder.release("findmy_map")
+        }
+    }
+    val mapLiveCaseMac = sharedFinderState.targets[NearbyTargetKind.CASE]?.matchedMac
+    LaunchedEffect(mapLiveCaseMac) {
+        if (!mapLiveCaseMac.isNullOrBlank()) {
+            sharedCasePlayer.warmUp(preferredMac = mapLiveCaseMac)
+        }
+    }
 
     LaunchedEffect(initialFocus) {
         if (initialFocus != null && initialFocus.triggerFetch && account.exists() && !busy) {

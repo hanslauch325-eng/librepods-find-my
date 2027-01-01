@@ -459,6 +459,13 @@ internal object ColorOsBluetooth {
             val requested = ints.getOrNull(1)
             val live = state(prefs, device)
             if (live == null || feature == null || requested == null) return@intercept chain.proceed()
+            // Ignore internal com.android.bluetooth self-calls (e.g. ColorOS AirPodsManager
+            // restoring a cached preset on connection). Real user changes arrive over Binder IPC
+            // from Settings, MyDevices, or SystemUI (callingUid != myUid).
+            if (android.os.Binder.getCallingUid() == android.os.Process.myUid()) {
+                Log.d(TAG, "Ignoring internal ColorOS preset write feature=0x${feature.toString(16)} val=$requested")
+                return@intercept if (method.returnType == java.lang.Boolean.TYPE) true else chain.proceed()
+            }
             when (feature) {
                 FEAT_ANC -> {
                     val mode = when (requested) {
@@ -468,10 +475,11 @@ internal object ColorOsBluetooth {
                     sendCommand(live.macAddress, "anc", mode)
                 }
                 FEAT_SPEAK_TO_CHAT, FEAT_OPLUS_SPEAK_TO_CHAT -> {
-                    sendCommand(live.macAddress, "ca", if (requested != 0) 1 else 0)
+                    // Apple/ColorOS AACP uses 1 = ON, 2 = OFF (and 0 = OFF). Never treat 2 as ON!
+                    sendCommand(live.macAddress, "ca", if (requested == 1) 1 else 0)
                 }
                 FEAT_WEAR_DETECT -> {
-                    sendCommand(live.macAddress, "ear", if (requested != 0) 1 else 0)
+                    sendCommand(live.macAddress, "ear", if (requested == 1) 1 else 0)
                 }
                 else -> return@intercept chain.proceed()
             }
@@ -494,6 +502,10 @@ internal object ColorOsBluetooth {
             val requested = chain.args.filterIsInstance<Int>().lastOrNull()
             val live = state(prefs, device)
             if (live == null || requested !in 1..4) return@intercept chain.proceed()
+            if (android.os.Binder.getCallingUid() == android.os.Process.myUid()) {
+                Log.d(TAG, "Ignoring internal ColorOS preset noise mode=$requested on connect")
+                return@intercept if (method.returnType == java.lang.Boolean.TYPE) true else chain.proceed()
+            }
             sendCommand(live.macAddress, "anc", requested!!)
             if (method.returnType == java.lang.Boolean.TYPE) true else chain.proceed()
         }
@@ -504,8 +516,13 @@ internal object ColorOsBluetooth {
         module.hook(method).intercept { chain ->
             val device = chain.args.filterIsInstance<BluetoothDevice>().firstOrNull()
             val live = state(prefs, device) ?: return@intercept chain.proceed()
+            if (android.os.Binder.getCallingUid() == android.os.Process.myUid()) {
+                Log.d(TAG, "Ignoring internal ColorOS preset setConversationAwareStatus on connect")
+                return@intercept if (method.returnType == java.lang.Boolean.TYPE) true else chain.proceed()
+            }
+            // Apple/ColorOS uses 1 = ON, 2 = OFF for integer status arguments.
             val enabled = chain.args.filterIsInstance<Boolean>().lastOrNull()
-                ?: (chain.args.filterIsInstance<Int>().lastOrNull()?.let { it != 0 })
+                ?: (chain.args.filterIsInstance<Int>().lastOrNull()?.let { it == 1 })
                 ?: return@intercept chain.proceed()
             sendCommand(live.macAddress, "ca", if (enabled) 1 else 0)
             if (method.returnType == java.lang.Boolean.TYPE) true else chain.proceed()

@@ -981,6 +981,41 @@ private fun ColorOsFindMyMapScreen(
 
     LaunchedEffect(keys, locations) { reload() }
 
+    // Pre-start NearbyFinder BLE scanning + Owner GATT warm-up as soon as the Find My page opens
+    // so tapping Find Nearby shows live RSSI immediately (0ms wait) and Case Play Sound is instant.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val sharedFinder = remember(context) { NearbyFinder.getInstance(context) }
+    val sharedFinderState by sharedFinder.state.collectAsState()
+    val sharedCasePlayer = remember(context) {
+        CaseSoundPlayer.getInstance(context).apply { setMode(CaseSoundMode.AUTO) }
+    }
+    DisposableEffect(sharedFinder, sharedCasePlayer, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    sharedFinder.acquire("coloros_findmy_map")
+                    sharedCasePlayer.refreshOwnerBridgeStatus()
+                    sharedCasePlayer.warmUp()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    sharedFinder.release("coloros_findmy_map")
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            sharedFinder.release("coloros_findmy_map")
+        }
+    }
+    val mapLiveCaseMac = sharedFinderState.targets[NearbyTargetKind.CASE]?.matchedMac
+    LaunchedEffect(mapLiveCaseMac) {
+        if (!mapLiveCaseMac.isNullOrBlank()) {
+            sharedCasePlayer.warmUp(preferredMac = mapLiveCaseMac)
+        }
+    }
+
     remember(context) {
         Configuration.getInstance().apply {
             load(context, context.getSharedPreferences("osmdroid", android.content.Context.MODE_PRIVATE))
@@ -1577,10 +1612,10 @@ private fun ColorOsFindMyNearbyScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val finder = remember(context) { NearbyFinder(context) }
+    val finder = remember(context) { NearbyFinder.getInstance(context) }
     val budSoundPlayer = remember(context) { BudSoundPlayer(context) }
     val caseSoundPlayer = remember(context) {
-        CaseSoundPlayer(context).apply { setMode(CaseSoundMode.AUTO) }
+        CaseSoundPlayer.getInstance(context).apply { setMode(CaseSoundMode.AUTO) }
     }
     val state by finder.state.collectAsState()
     val budSoundState by budSoundPlayer.state.collectAsState()
@@ -1594,23 +1629,25 @@ private fun ColorOsFindMyNearbyScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         finder.stop()
-        finder.start()
+        finder.acquire("coloros_findmy_nearby")
     }
 
     DisposableEffect(finder, budSoundPlayer, caseSoundPlayer, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    finder.start()
+                    finder.acquire("coloros_findmy_nearby")
                     budSoundPlayer.startMonitoring()
                     caseSoundPlayer.refreshOwnerBridgeStatus()
                     caseSoundPlayer.warmUp()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    finder.stop()
+                    finder.release("coloros_findmy_nearby")
                     budSoundPlayer.stopMonitoring()
                     budSoundPlayer.stop()
-                    caseSoundPlayer.stopSound()
+                    if (caseSoundPlayer.state.value.isPlaying) {
+                        caseSoundPlayer.stopSound()
+                    }
                 }
                 else -> Unit
             }
@@ -1618,9 +1655,11 @@ private fun ColorOsFindMyNearbyScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            finder.stop()
+            finder.release("coloros_findmy_nearby")
             budSoundPlayer.release()
-            caseSoundPlayer.close()
+            if (caseSoundPlayer.state.value.isPlaying) {
+                caseSoundPlayer.stopSound()
+            }
         }
     }
 

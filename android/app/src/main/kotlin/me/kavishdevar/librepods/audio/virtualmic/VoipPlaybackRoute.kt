@@ -208,32 +208,36 @@ internal object VoipPlaybackRoute {
 
     /**
      * Blocks PROXIMITY_SCREEN_OFF_WAKE_LOCK and DisplayPower(ProximityState)Controller's
-     * proximity sensor while High Quality Two-Way Audio is enabled and AirPods are the
-     * active A2DP audio output (or a VoIP call route is active).
+     * proximity sensor ONLY while High Quality Two-Way Audio is enabled AND AirPods are
+     * currently the active A2DP audio output.
      *
-     * VoIP apps (e.g. WhatsApp / MBWhatsApp) often acquire PROXIMITY_SCREEN_OFF_WAKE_LOCK
-     * slightly *before* calling AudioManager.setMode(MODE_IN_COMMUNICATION). Checking both
-     * active call state AND "HQ Two-Way enabled + AirPods active A2DP output" ensures the
-     * screen never blanks when the front camera / proximity sensor is covered.
+     * Never returns true from generic VoIP `communication` or `ringings` state alone, because
+     * those are also populated when calling on the phone earpiece/speaker without AirPods!
      */
     private fun isAirPodsVoipProximityBlocked(module: XposedModule): Boolean {
-        if (mediaCall != null) return true
-        if (hasActiveRinging()) return true
-        if (synchronized(lock) { active != null }) return true
-        if (communication != null) return true
-
         return runCatching {
-            val prefs = module.getRemotePreferences(VirtualMicIpc.TARGET_PACKAGE)
-            if (!prefs.getBoolean("vendor_id_hook", false) ||
-                !prefs.getBoolean(VoipCapture.CENTRAL, false) ||
-                !prefs.getBoolean(VirtualMicPrefs.KEY_ENABLED, false) ||
-                !prefs.getBoolean(VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
-            ) return@runCatching false
-
             val app = Class.forName("android.app.ActivityThread")
                 .getMethod("currentApplication").invoke(null) as? Context ?: return@runCatching false
             val audio = app.getSystemService(AudioManager::class.java) ?: return@runCatching false
-            knownMediaPort(module, audio) != null
+
+            // Hard requirement: AirPods must currently be the active A2DP media route.
+            // When AirPods are disconnected or audio is routed to earpiece/speaker, this returns null
+            // so the proximity sensor turns the screen off normally.
+            val airPodsPort = knownMediaPort(module, audio) ?: return@runCatching false
+
+            val call = mediaCall
+            if (call != null && call.port == airPodsPort && call.token.isBinderAlive) return@runCatching true
+            val route = synchronized(lock) { active }
+            if (route != null && route.deviceId == airPodsPort) return@runCatching true
+
+            // VoIP apps (e.g. WhatsApp / MBWhatsApp) often acquire PROXIMITY_SCREEN_OFF_WAKE_LOCK
+            // slightly *before* calling AudioManager.setMode(MODE_IN_COMMUNICATION). Allow blocking
+            // only if HQ Two-Way is explicitly enabled AND AirPods are already the active A2DP port.
+            val prefs = module.getRemotePreferences(VirtualMicIpc.TARGET_PACKAGE)
+            prefs.getBoolean("vendor_id_hook", false) &&
+                prefs.getBoolean(VoipCapture.CENTRAL, false) &&
+                prefs.getBoolean(VirtualMicPrefs.KEY_ENABLED, false) &&
+                prefs.getBoolean(VirtualMicPrefs.KEY_SPOOF_CALL_MODE, false)
         }.getOrDefault(false)
     }
 

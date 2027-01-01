@@ -213,6 +213,20 @@ class NearbyFinder(context: Context) {
 
         @Volatile
         private var cachedDerived: DerivedCache? = null
+
+        @Volatile
+        private var sharedInstance: NearbyFinder? = null
+
+        /**
+         * Returns the process-wide shared [NearbyFinder] so Find My Map, Find Nearby,
+         * ColorOS Native Settings, and Find Hub share live RSSI readings with 0ms wait.
+         */
+        fun getInstance(context: Context): NearbyFinder =
+            sharedInstance ?: synchronized(this) {
+                sharedInstance ?: NearbyFinder(context.applicationContext).also {
+                    sharedInstance = it
+                }
+            }
     }
 
     private data class ParsedBeaconRecord(
@@ -361,6 +375,33 @@ class NearbyFinder(context: Context) {
         return connectionMac(kind)?.let { seenFmnaStateByMac[it] }
     }
 
+    private val activeClients = mutableSetOf<String>()
+
+    /**
+     * Ref-counted start for shared callers (e.g. Find My Map + Find Nearby).
+     * Starts BLE scanning on the first active client and keeps live RSSI readings warm
+     * across screen transitions.
+     */
+    @Synchronized
+    fun acquire(clientId: String) {
+        activeClients += clientId
+        if (!started) {
+            start()
+        }
+    }
+
+    /**
+     * Ref-counted stop for shared callers. Only stops the BLE scan when no active
+     * client remains.
+     */
+    @Synchronized
+    fun release(clientId: String) {
+        activeClients -= clientId
+        if (activeClients.isEmpty()) {
+            stop()
+        }
+    }
+
     @Synchronized
     @SuppressLint("MissingPermission")
     fun start() {
@@ -404,6 +445,25 @@ class NearbyFinder(context: Context) {
 
         // Start BLE scan IMMEDIATELY (0 ms delay) while keys are loaded in parallel from cache/ratchet
         me.kavishdevar.librepods.core.bluetooth.ble.BLEManager.addCaseAdvListener(bleManagerCaseListener)
+        CaseSoundPlayer.getInstance(appContext).onConnectedCaseRssi = { mac, rssi ->
+            if (started) {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val caseTracker = trackers[NearbyTargetKind.CASE]
+                val findMyFresh = caseTracker != null &&
+                    caseTracker.lastFindMyElapsedMs > 0L &&
+                    (nowElapsed - caseTracker.lastFindMyElapsedMs) < FALLBACK_GRACE_MS
+                if (!findMyFresh) {
+                    recordSample(
+                        kind = NearbyTargetKind.CASE,
+                        rssi = rssi,
+                        source = NearbySignalSource.CONNECTED_RSSI,
+                        mac = mac,
+                        ratchetInfo = "Filter Accept List GATT",
+                        isFindMy = false
+                    )
+                }
+            }
+        }
         startBleScan(adapter)
         startTicker(newScope)
         startKeyRefreshLoop(newScope)
@@ -421,6 +481,7 @@ class NearbyFinder(context: Context) {
     @SuppressLint("MissingPermission")
     fun stop() {
         started = false
+        CaseSoundPlayer.getInstance(appContext).onConnectedCaseRssi = null
         me.kavishdevar.librepods.core.bluetooth.ble.BLEManager.removeCaseAdvListener(bleManagerCaseListener)
         stopBleScans()
         lastScanStartElapsedMs = 0L
@@ -1059,9 +1120,36 @@ class NearbyFinder(context: Context) {
     private fun startConnectedRssiFallback(parentScope: CoroutineScope) {
         rssiPollJob?.cancel()
         rssiPollJob = parentScope.launch {
+            var lastCaseAcceptListWarmAttemptMs = 0L
             while (isActive) {
                 delay(CONNECTED_RSSI_POLL_MS)
                 if (!hasConnectPermission()) continue
+                val nowElapsed = SystemClock.elapsedRealtime()
+
+                // 1) Charging Case hardware Filter Accept List / warm GATT RSSI path:
+                //    In crowded BLE environments (or once CaseSoundPlayer holds the warm Owner GATT
+                //    link and the Case reduces its advertisements), poll live baseband HCI_Read_RSSI
+                //    directly on the connected Case GATT link — 100% immune to BLE scan congestion!
+                val caseTracker = trackers[NearbyTargetKind.CASE]
+                val caseFindMyElapsed = if (caseTracker == null || caseTracker.lastFindMyElapsedMs == 0L) {
+                    nowElapsed - lastScanStartElapsedMs
+                } else {
+                    nowElapsed - caseTracker.lastFindMyElapsedMs
+                }
+                if (caseFindMyElapsed >= 1_500L) {
+                    val casePlayer = CaseSoundPlayer.getInstance(appContext)
+                    if (casePlayer.isCaseGattConnected()) {
+                        casePlayer.pollConnectedCaseRssi()
+                    } else if (caseFindMyElapsed >= 2_500L &&
+                        nowElapsed - lastCaseAcceptListWarmAttemptMs >= 8_000L &&
+                        _state.value.hasBeaconKeys
+                    ) {
+                        lastCaseAcceptListWarmAttemptMs = nowElapsed
+                        casePlayer.warmUp()
+                    }
+                }
+
+                // 2) Connected Buds RSSI fallback (Left/Right AirPods)
                 val device = activeAppleDevice()
                 if (device == null || device.connectionState.value != ConnectionState.CONNECTED) {
                     closeRssiGatt()
@@ -1076,7 +1164,6 @@ class NearbyFinder(context: Context) {
                     continue
                 }
 
-                val nowElapsed = SystemClock.elapsedRealtime()
                 val fallbackWaitMs = if (_state.value.hasBeaconKeys) {
                     GATT_FALLBACK_AFTER_MS
                 } else {

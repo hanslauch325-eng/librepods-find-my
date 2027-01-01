@@ -395,7 +395,7 @@ class FindHubServiceBridge(
             budSoundPlayer = BudSoundPlayer(appCtx).apply { startMonitoring() }
         }
         if (caseSoundPlayer == null) {
-            caseSoundPlayer = CaseSoundPlayer(appCtx).apply {
+            caseSoundPlayer = CaseSoundPlayer.getInstance(appCtx).apply {
                 setMode(CaseSoundMode.AUTO)
                 refreshOwnerBridgeStatus()
             }
@@ -463,9 +463,9 @@ class FindHubServiceBridge(
     private fun startNearbySession() {
         ensurePlayers()
         if (nearbyFinder == null) {
-            nearbyFinder = NearbyFinder(appCtx)
+            nearbyFinder = NearbyFinder.getInstance(appCtx)
         }
-        nearbyFinder?.start()
+        nearbyFinder?.acquire("findhub")
         liveNearbyState.value = liveNearbyState.value.copy(active = true)
         ensureStateCollector(startScan = true)
         Log.i(TAG, "Find Hub NearbyFinder session started")
@@ -474,9 +474,9 @@ class FindHubServiceBridge(
     private fun ensureStateCollector(startScan: Boolean) {
         if (nearbyCollectJob?.isActive == true) return
         ensurePlayers()
-        val finder = nearbyFinder ?: NearbyFinder(appCtx).also {
+        val finder = nearbyFinder ?: NearbyFinder.getInstance(appCtx).also {
             nearbyFinder = it
-            if (startScan) it.start()
+            if (startScan) it.acquire("findhub")
         }
         val bud = budSoundPlayer ?: return
         val caseP = caseSoundPlayer ?: return
@@ -526,7 +526,7 @@ class FindHubServiceBridge(
     private fun stopNearbySession() {
         nearbyCollectJob?.cancel()
         nearbyCollectJob = null
-        nearbyFinder?.stop()
+        nearbyFinder?.release("findhub")
         nearbyFinder = null
         liveNearbyState.value = NearbySnapshot(active = false)
         Log.i(TAG, "Find Hub NearbyFinder session stopped")

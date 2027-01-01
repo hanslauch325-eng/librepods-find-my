@@ -41,10 +41,13 @@ import kotlinx.coroutines.sync.withLock
 object CaseGattCoordinator {
     private const val TAG = "CaseGattCoordinator"
     const val POST_CLOSE_COOLDOWN_MS = 380L
-    /** Safety ceiling: no single Case GATT operation legitimately holds the lease longer than 35 s. */
+    /** Safety ceiling for active GATT operations (non-idle). */
     private const val MAX_LEASE_AGE_MS = 35_000L
+    /** Warm idle links (e.g. CaseSoundPlayer standby) can stay open longer, but yield instantly. */
+    private const val MAX_WARM_IDLE_AGE_MS = 120_000L
 
     enum class Priority {
+        WARM_IDLE,
         BACKGROUND,
         USER_HIGH
     }
@@ -82,15 +85,48 @@ object CaseGattCoordinator {
     fun currentOwner(): String? = activeLease?.owner
 
     /**
+     * Downgrades an active lease (e.g. `CaseSoundPlayer` entering idle warm standby) to
+     * [Priority.WARM_IDLE] so both `BACKGROUND` and `USER_HIGH` callers (e.g. `OwnerKeepAlive`)
+     * can preempt it cleanly instead of colliding on the same Case GATT link.
+     */
+    fun downgradeToWarmIdle(lease: Lease?, onPreempt: () -> Unit): Lease? {
+        if (lease == null) return null
+        val cur = activeLease
+        if (cur != null && cur.token == lease.token) {
+            val downgraded = cur.copy(
+                priority = Priority.WARM_IDLE,
+                acquiredAtElapsedMs = SystemClock.elapsedRealtime()
+            )
+            activeLease = downgraded
+            activeAbortCallback = onPreempt
+            return downgraded
+        }
+        return lease
+    }
+
+    /** Upgrades a [Priority.WARM_IDLE] lease back to [Priority.USER_HIGH] when Play Sound starts. */
+    fun upgradeToUserHigh(lease: Lease?): Lease? {
+        if (lease == null) return null
+        val cur = activeLease
+        if (cur != null && cur.token == lease.token) {
+            val upgraded = cur.copy(
+                priority = Priority.USER_HIGH,
+                acquiredAtElapsedMs = SystemClock.elapsedRealtime()
+            )
+            activeLease = upgraded
+            return upgraded
+        }
+        return null
+    }
+
+    /**
      * Requests exclusive ownership of the Charging Case BLE GATT slot.
      *
-     * - Automatically reclaims any stale lease older than [MAX_LEASE_AGE_MS] so a dropped
-     *   callback or cancelled coroutine can never deadlock background Owner pings.
-     * - For [Priority.BACKGROUND]: waits up to [waitTimeoutMs] if a short-lived session
-     *   (e.g. warm charging-sounds link) is finishing, then yields if still busy.
-     * - For [Priority.USER_HIGH]: preempts any active [Priority.BACKGROUND] session via its
-     *   [onPreempt] callback, waits up to [waitTimeoutMs] for release, and enforces the
-     *   Bluetooth post-close cooldown before returning a [Lease].
+     * - Automatically reclaims any stale lease (invoking its abort callback so no GATT stays open).
+     * - Any [Priority.WARM_IDLE] lease is preempted immediately by both [Priority.BACKGROUND]
+     *   and [Priority.USER_HIGH] callers.
+     * - For [Priority.USER_HIGH]: preempts any active [Priority.BACKGROUND] or [Priority.WARM_IDLE]
+     *   session via its [onPreempt] callback and enforces the post-close cooldown.
      */
     suspend fun acquire(
         owner: String,
@@ -109,12 +145,14 @@ object CaseGattCoordinator {
                 val granted = mutex.withLock {
                     val nowEl = SystemClock.elapsedRealtime()
                     var cur = activeLease
-                    if (cur != null && (nowEl - cur.acquiredAtElapsedMs) > MAX_LEASE_AGE_MS) {
+                    val maxAge = if (cur?.priority == Priority.WARM_IDLE) MAX_WARM_IDLE_AGE_MS else MAX_LEASE_AGE_MS
+                    if (cur != null && (nowEl - cur.acquiredAtElapsedMs) > maxAge) {
                         Log.w(
                             TAG,
                             "Reclaiming stale Case GATT lease held by ${cur.owner} " +
                                 "for ${(nowEl - cur.acquiredAtElapsedMs) / 1000}s"
                         )
+                        preemptFn = activeAbortCallback
                         activeLease = null
                         activeAbortCallback = null
                         lastReleaseElapsedMs = nowEl
@@ -133,6 +171,15 @@ object CaseGattCoordinator {
                                 Log.d(TAG, "Lease GRANTED to $owner ($priority, token=${lease.token})")
                                 lease
                             }
+                        }
+                        cur.priority == Priority.WARM_IDLE && priority != Priority.WARM_IDLE -> {
+                            preemptFn = activeAbortCallback
+                            Log.i(TAG, "Preempting WARM_IDLE lease ${cur.owner} for $priority $owner")
+                            null
+                        }
+                        priority == Priority.WARM_IDLE -> {
+                            // Never preempt active sessions just for a background warm-up.
+                            null
                         }
                         priority == Priority.BACKGROUND -> {
                             // Wait briefly up to waitTimeoutMs instead of failing immediately

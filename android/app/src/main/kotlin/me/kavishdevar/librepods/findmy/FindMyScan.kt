@@ -40,7 +40,9 @@ internal object FindMyScan {
             listeners.add(client)
             return
         }
-        val filters = FindMyBeaconMatcher.buildCaseAndFindMyScanFilters(known)
+        // Always use the compact 3-slot APCF-safe filter list (0xFCB2, 0x004C 0x12, 0x004C 0x07)
+        // so Qualcomm hardware filter tables never overflow (`availableSpace=0`) in crowded rooms.
+        val filters = FindMyBeaconMatcher.buildNearbyScanFilters()
         val wait = ScanBudget.reserve()
         check(wait == 0L) { "BLE scan limit, retry in $wait ms" }
         val session = Session(scanner)

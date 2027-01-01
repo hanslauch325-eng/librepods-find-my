@@ -1007,23 +1007,120 @@ class OwnerKeepAliveManager(context: Context) {
         try {
             // 1. Resolve Case MAC & latest passive adv (0x12 + 0x07/0x06 CaseAdv)
             val nowEl = SystemClock.elapsedRealtime()
-            val usedCachedHit =
+            val adapter = bluetoothManager?.adapter
+            var preConnectedWin: CaseAcceptListRace.Win? = null
+
+            // 1a. Live sighting from shared NearbyFinder (< 25s fresh -> 0ms!)
+            val liveNearbyHit: ScanHit? = runCatching {
+                val finder = NearbyFinder.getInstance(appContext)
+                val reading = finder.state.value.targets[NearbyTargetKind.CASE]
+                val mac = reading?.matchedMac?.uppercase(Locale.US)
+                val fresh = (reading?.msSinceLastPacket ?: Long.MAX_VALUE) <= 25_000L
+                if (!mac.isNullOrBlank() && fresh && adapter != null) {
+                    val dev = finder.latestDeviceFor(NearbyTargetKind.CASE)
+                        ?: remoteLeDevice(adapter, mac, addressType = 1)
+                    if (dev != null) {
+                        val step = table.byMac[mac]?.firstOrNull { it.kind == NearbyTargetKind.CASE }?.step ?: -1
+                        val fmna = finder.latestFmnaStateFor(NearbyTargetKind.CASE)
+                        val mode = if (fmna == "SEPARATED") CaseBeaconMode.SEPARATED else CaseBeaconMode.NEARBY
+                        ScanHit(dev, mac, step, mode, null, reading?.rawRssi ?: 0)
+                    } else null
+                } else null
+            }.getOrNull()
+
+            val usedCachedHit = liveNearbyHit == null &&
                 trigger == OwnerPingTrigger.REACTIVE_SEPARATED &&
-                    lastVerifiedMac != null &&
-                    lastVerifiedDevice != null &&
-                    lastVerifiedStep != null &&
-                    (nowEl - lastVerifiedAtElapsedMs) <= DIRECT_MAC_TTL_MS
-            var hit: ScanHit? = if (usedCachedHit) {
-                ScanHit(
-                    device = lastVerifiedDevice!!,
-                    macUpper = lastVerifiedMac!!,
-                    matchedStep = lastVerifiedStep!!,
-                    mode = _state.value.beaconMode,
-                    statusByte = null,
-                    rssi = 0
-                )
-            } else {
-                scanForCaseHit(table, backgroundMode = isBackgroundScan) { sawCaseAdvDuringPing = true }
+                lastVerifiedMac != null &&
+                lastVerifiedDevice != null &&
+                lastVerifiedStep != null &&
+                (nowEl - lastVerifiedAtElapsedMs) <= DIRECT_MAC_TTL_MS
+
+            // Race compact 3-slot APCF BLE scan IN PARALLEL with iOS-style hardware LE Filter Accept List
+            // across top 5 deterministic Case Random MACs (100% immune to crowded BLE & background scan limits!).
+            suspend fun raceScanAndAcceptList(): Pair<ScanHit?, CaseAcceptListRace.Win?> {
+                val directProbes = withContext(Dispatchers.Default) {
+                    buildDirectRatchetCaseProbes(table)
+                }
+                val acceptMacs = directProbes.map { it.macUpper }.distinct().take(5)
+                if (adapter == null || acceptMacs.isEmpty()) {
+                    return scanForCaseHit(table, backgroundMode = isBackgroundScan) { sawCaseAdvDuringPing = true } to null
+                }
+                val winner = CompletableDeferred<Pair<ScanHit?, CaseAcceptListRace.Win?>>()
+                val scanJob = scope.launch {
+                    val scanned = scanForCaseHit(table, backgroundMode = isBackgroundScan) { sawCaseAdvDuringPing = true }
+                    if (scanned != null) {
+                        winner.complete(scanned to null)
+                    }
+                }
+                val acceptJob = scope.launch {
+                    val win = CaseAcceptListRace.connectFirst(
+                        context = appContext,
+                        adapter = adapter,
+                        candidateMacs = acceptMacs,
+                        timeoutMs = SCAN_TIMEOUT_MS,
+                        onLog = ::appendLog
+                    )
+                    if (win != null) {
+                        val matchedProbe = directProbes.firstOrNull { it.macUpper == win.macUpper }
+                        val hitFromAccept = ScanHit(
+                            device = win.device,
+                            macUpper = win.macUpper,
+                            matchedStep = matchedProbe?.step ?: -1,
+                            mode = _state.value.beaconMode,
+                            statusByte = null,
+                            rssi = 0
+                        )
+                        if (!winner.complete(hitFromAccept to win)) {
+                            runCatching { win.gatt.disconnect() }
+                            runCatching { win.gatt.close() }
+                        }
+                    }
+                }
+                val result = try {
+                    withTimeoutOrNull(SCAN_TIMEOUT_MS + 300L) {
+                        // Also finish early if both jobs end without a hit.
+                        val bothDone = scope.launch {
+                            scanJob.join()
+                            acceptJob.join()
+                            winner.complete(null to null)
+                        }
+                        try {
+                            winner.await()
+                        } finally {
+                            bothDone.cancel()
+                        }
+                    } ?: (null to null)
+                } finally {
+                    scanJob.cancel()
+                    if (winner.isCompleted && winner.getCompleted().second == null) {
+                        acceptJob.cancel()
+                    } else if (!winner.isCompleted) {
+                        acceptJob.cancel()
+                    }
+                }
+                return result
+            }
+
+            var hit: ScanHit? = when {
+                liveNearbyHit != null -> {
+                    appendLog("Zero-scan fast path: using live NearbyFinder Case MAC ${liveNearbyHit.macUpper}")
+                    liveNearbyHit
+                }
+                usedCachedHit -> {
+                    ScanHit(
+                        device = lastVerifiedDevice!!,
+                        macUpper = lastVerifiedMac!!,
+                        matchedStep = lastVerifiedStep!!,
+                        mode = _state.value.beaconMode,
+                        statusByte = null,
+                        rssi = 0
+                    )
+                }
+                else -> {
+                    val (rHit, rWin) = raceScanAndAcceptList()
+                    preConnectedWin = rWin
+                    rHit
+                }
             }
 
             var succeeded = false
@@ -1046,6 +1143,11 @@ class OwnerKeepAliveManager(context: Context) {
                     deriveRotatingCaseLtkCandidates(table, activeHit.macUpper, activeHit.matchedStep)
                 }
                 if (candidates.isEmpty()) {
+                    preConnectedWin?.let { w ->
+                        runCatching { w.gatt.disconnect() }
+                        runCatching { w.gatt.close() }
+                        preConnectedWin = null
+                    }
                     lastErr = "Could not derive rotating Owner LTK for Case ${activeHit.macUpper}."
                     return false
                 }
@@ -1053,18 +1155,22 @@ class OwnerKeepAliveManager(context: Context) {
                 // 3. Connect + Send 4F860002 Keep-Alive FIRST + optional 0x180F Battery read
                 var retriedPrimary0x08 = false
                 for ((idx, cand) in candidates.take(5).withIndex()) {
+                    val initialWin = if (idx == 0) preConnectedWin?.takeIf { it.macUpper == activeHit.macUpper } else null
+                    if (initialWin != null) preConnectedWin = null
                     var result = executeSingleOwnerGattSession(
                         macUpper = activeHit.macUpper,
                         fallbackDevice = activeHit.device,
                         cand = cand,
                         connectTimeoutMs = GATT_CONNECT_TIMEOUT_MS,
-                        postConnectTimeoutMs = GATT_POST_CONNECT_TIMEOUT_MS
+                        postConnectTimeoutMs = GATT_POST_CONNECT_TIMEOUT_MS,
+                        preConnectedWin = initialWin
                     )
                     if (result.gattBatteryRead) sawGattBatteryDuringPing = true
                     if (result.connectedOnMac) sawCaseConnected = true
-                    // If the primary/learned LTK hit a transient 0x08 link supervision timeout
-                    // (e.g. Classic BT coexistence), retry the SAME LTK once before trying wrong neighbor steps.
-                    if (!result.success && !result.fatal && idx == 0 && result.transient0x08 && !retriedPrimary0x08) {
+                    // Only retry the SAME LTK on transient 0x08 if we don't have a fresh mac-step
+                    // waiting next in the queue (otherwise a stale learned-step wastes 7.5s twice!).
+                    val nextIsMacStep = candidates.getOrNull(1)?.label == "mac-step"
+                    if (!result.success && !result.fatal && idx == 0 && result.transient0x08 && !retriedPrimary0x08 && !nextIsMacStep) {
                         retriedPrimary0x08 = true
                         appendLog("Transient 0x08 on primary LTK step=${cand.step}; retrying same LTK after 800ms")
                         delay(800L)
@@ -1093,13 +1199,20 @@ class OwnerKeepAliveManager(context: Context) {
 
             if (hit != null) {
                 succeeded = tryHitCandidates(hit)
-                if (!succeeded && usedCachedHit && !sawCaseConnected) {
-                    appendLog("Cached Case MAC missed – running live BLE scan fallback")
-                    hit = scanForCaseHit(table, backgroundMode = isBackgroundScan) { sawCaseAdvDuringPing = true }
+                if (!succeeded && (usedCachedHit || liveNearbyHit != null) && !sawCaseConnected) {
+                    appendLog("Cached/live Case MAC missed – racing BLE scan + Filter Accept List fallback")
+                    val (rHit, rWin) = raceScanAndAcceptList()
+                    preConnectedWin = rWin
+                    hit = rHit
                     if (hit != null) {
                         succeeded = tryHitCandidates(hit)
                     }
                 }
+            }
+            preConnectedWin?.let { w ->
+                runCatching { w.gatt.disconnect() }
+                runCatching { w.gatt.close() }
+                preConnectedWin = null
             }
             if (!succeeded && hit == null) {
                 // Direct deterministic ratchet fallback: immune to Android/ColorOS BLE scan throttling
@@ -1727,12 +1840,17 @@ class OwnerKeepAliveManager(context: Context) {
         fallbackDevice: BluetoothDevice,
         cand: DerivedCaseLtk,
         connectTimeoutMs: Long = GATT_CONNECT_TIMEOUT_MS,
-        postConnectTimeoutMs: Long = GATT_POST_CONNECT_TIMEOUT_MS
+        postConnectTimeoutMs: Long = GATT_POST_CONNECT_TIMEOUT_MS,
+        preConnectedWin: CaseAcceptListRace.Win? = null
     ): GattSessionOutcome {
         val staged = withContext(Dispatchers.IO) {
             OwnerConfigStore.updateRandomSlot(mac = macUpper, ltk = cand.ltk, reverse = false)
         }
         if (!staged) {
+            preConnectedWin?.let { w ->
+                runCatching { w.gatt.disconnect() }
+                runCatching { w.gatt.close() }
+            }
             return GattSessionOutcome(false, fatal = true, error = "Could not stage Owner LTK slot (check root access).")
         }
         appendLog("Owner LTK staged: step=${cand.step} (${cand.label}, hash=${fnv1aHex(cand.ltk)})")
@@ -2127,14 +2245,27 @@ class OwnerKeepAliveManager(context: Context) {
         }
 
         teardownGattOnly()
-        activeGatt = leDevice.connectGatt(
-            appContext,
-            false,
-            gattCb,
-            BluetoothDevice.TRANSPORT_LE
-        )
-        if (activeGatt == null) {
-            return GattSessionOutcome(false, error = "connectGatt returned null.")
+        if (preConnectedWin != null) {
+            appendLog("Reusing hardware Filter Accept List connected GATT → $macUpper")
+            activeGatt = preConnectedWin.gatt
+            preConnectedWin.callback.delegate = gattCb
+            sawGattConnected = true
+            connectedDeferred.complete(true)
+            val started = preConnectedWin.gatt.discoverServices()
+            appendLog("discoverServices() (Filter Accept List) -> $started")
+            if (!started) {
+                outcome.complete(GattSessionOutcome(false, connectedOnMac = true, error = "discoverServices() returned false."))
+            }
+        } else {
+            activeGatt = leDevice.connectGatt(
+                appContext,
+                false,
+                gattCb,
+                BluetoothDevice.TRANSPORT_LE
+            )
+            if (activeGatt == null) {
+                return GattSessionOutcome(false, error = "connectGatt returned null.")
+            }
         }
 
         val gotConnected = withTimeoutOrNull(connectTimeoutMs) { connectedDeferred.await() }
@@ -2648,25 +2779,26 @@ class OwnerKeepAliveManager(context: Context) {
         val learnedStep = loadLearnedOwnerStep(nowMs)
         val wallStep = estimateWallClockPrimaryStep(caseRec, nowMs)
 
-        // Prioritize learnedStep FIRST even on primary MACs (the Case's advertised primary MAC
-        // can lag 1 step behind its internal LTK counter, e.g. MAC=1137 while live LTK=1138).
+        // The Case's primary ratchet only moves forward: if the live advertised primary MAC is
+        // at `matchedStep`, the active LTK is always >= `matchedStep` (either `matchedStep` or
+        // `matchedStep + 1` if the MAC lagged 1 step). Never let a stale `learnedStep < matchedStep`
+        // preempt `matchedStep` and waste 7-15s on 0x08 encryption timeouts!
         val matchedIsPrimary = matchedStep >= 0 && (wallStep == null || kotlin.math.abs(matchedStep - wallStep) <= 48)
         val steps = linkedSetOf<Int>()
+        if (matchedIsPrimary) {
+            if (learnedStep != null && learnedStep in matchedStep..(matchedStep + 2)) {
+                steps += learnedStep
+            }
+            steps += matchedStep
+            steps += matchedStep + 1
+            steps += matchedStep + 2
+            if (matchedStep > 0) steps += matchedStep - 1
+        }
         if (learnedStep != null) {
             steps += learnedStep
-        }
-        if (matchedIsPrimary) {
-            steps += matchedStep
-        }
-        if (learnedStep != null) {
             steps += learnedStep + 1
             steps += (learnedStep - 1).coerceAtLeast(0)
             steps += learnedStep + 2
-            steps += (learnedStep - 2).coerceAtLeast(0)
-        }
-        if (matchedIsPrimary) {
-            steps += matchedStep + 1
-            steps += (matchedStep - 1).coerceAtLeast(0)
         }
         if (wallStep != null) {
             steps += wallStep

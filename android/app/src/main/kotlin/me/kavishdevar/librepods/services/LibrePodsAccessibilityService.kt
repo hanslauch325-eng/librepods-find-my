@@ -189,13 +189,13 @@ class LibrePodsAccessibilityService: AccessibilityService() {
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                     val packageName = event.packageName?.toString() ?: return
                     val className = event.className?.toString().orEmpty()
-                    val isCamera = cameraPackages.contains(packageName) || packageName.contains("camera", ignoreCase = true)
-                    val isTransientOverlay = (packageName == "com.android.systemui" || packageName == "android") &&
-                        DIALOG_CLASS_KEYWORDS.any { className.contains(it, ignoreCase = true) }
+                    val isCamera = isCameraPackage(packageName)
+                    val isTransientOverlay = isTransientCameraOverlay(packageName, className)
                     if (isCamera) {
                         isCameraOpen.value = true
                     } else if (!isTransientOverlay) {
-                        isCameraOpen.value = false
+                        val rootPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+                        isCameraOpen.value = rootPkg != null && isCameraPackage(rootPkg)
                     }
 
                     if (autoConfirmPairing && packageName in BLUETOOTH_SETTINGS_PACKAGES &&
@@ -762,6 +762,40 @@ class LibrePodsAccessibilityService: AccessibilityService() {
         return false
     }
 
+    private fun isCameraPackage(packageName: String): Boolean =
+        cameraPackages.contains(packageName) || packageName.contains("camera", ignoreCase = true)
+
+    private fun isTransientCameraOverlay(packageName: String, className: String): Boolean {
+        if (packageName == "com.android.systemui" ||
+            packageName == "android" ||
+            packageName == this.packageName ||
+            packageName == "com.oplus.gesture" ||
+            packageName == "com.oplus.exsystemservice" ||
+            packageName == "com.oplus.uxdesign" ||
+            packageName == "com.coloros.floatassistant" ||
+            packageName == "com.heytap.mydevices" ||
+            packageName.contains("inputmethod", ignoreCase = true) ||
+            packageName.contains("keyboard", ignoreCase = true) ||
+            packageName.contains("gboard", ignoreCase = true)
+        ) {
+            return true
+        }
+        return DIALOG_CLASS_KEYWORDS.any { className.contains(it, ignoreCase = true) }
+    }
+
+    fun currentCameraPackage(): String? {
+        val rootPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        return rootPkg?.takeIf { isCameraPackage(it) }
+    }
+
+    fun isForegroundCameraActive(): Boolean {
+        val active = currentCameraPackage() != null
+        if (active && !isCameraOpen.value) {
+            isCameraOpen.value = true
+        }
+        return active || isCameraOpen.value
+    }
+
     fun triggerCameraShutterFallback(): Boolean {
         return try {
             val rootNode = rootInActiveWindow ?: return false
@@ -780,26 +814,33 @@ class LibrePodsAccessibilityService: AccessibilityService() {
             viewId.contains("capture_button") ||
             viewId.contains("btn_capture") ||
             viewId.contains("record_button") ||
+            viewId.contains("video_record") ||
             viewId.contains("take_photo") ||
             viewId.contains("take_picture") ||
+            viewId.contains("main_shutter") ||
+            viewId.contains("control_panel_shutter") ||
             contentDesc.contains("shutter") ||
             contentDesc.contains("auslöser") ||
+            contentDesc.contains("auslösen") ||
             contentDesc.contains("take photo") ||
             contentDesc.contains("take picture") ||
             contentDesc.contains("foto aufnehmen") ||
+            contentDesc.contains("video aufnehmen") ||
             contentDesc.contains("start recording") ||
             contentDesc.contains("stop recording") ||
             contentDesc.contains("aufnahme starten") ||
             contentDesc.contains("aufnahme stoppen")
 
-        if (isShutter) {
+        if (isShutter && node.isVisibleToUser) {
             if (node.isClickable && node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
                 Log.i("AccessibilityService", "Clicked camera shutter node (id=$viewId, desc=$contentDesc)")
                 return true
             }
             var parent = node.parent
             while (parent != null) {
-                if (parent.isClickable && parent.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
+                if (parent.isClickable && parent.isVisibleToUser &&
+                    parent.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                ) {
                     Log.i("AccessibilityService", "Clicked camera shutter parent (id=$viewId, desc=$contentDesc)")
                     return true
                 }

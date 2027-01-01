@@ -715,13 +715,29 @@ class LibrePodsService: Service() {
         return n.contains("airpods") || n.contains("beats") || n.contains("powerbeats")
     }
 
+    private var cameraOffDebounceJob: Job? = null
+
     private fun observeCameraState() {
         serviceCoroutineScope.launch(Dispatchers.IO) {
             LibrePodsAccessibilityService.isCameraOpen.collect { isCamera ->
-                Log.d(TAG, if (isCamera) "Camera is open" else "Camera is closed")
-                devices.value.values.filterIsInstance<AppleDevice>().forEach { dev ->
-                    runCatching { dev.updateCameraRawGestures(isCamera) }
-                        .onFailure { Log.w(TAG, "Failed to update camera raw gestures", it) }
+                cameraOffDebounceJob?.cancel()
+                if (isCamera) {
+                    Log.d(TAG, "Camera is open")
+                    devices.value.values.filterIsInstance<AppleDevice>().forEach { dev ->
+                        runCatching { dev.updateCameraRawGestures(true) }
+                            .onFailure { Log.w(TAG, "Failed to enable camera raw gestures", it) }
+                    }
+                } else {
+                    // Brief debounce on close so transient camera UI sheets/overlays don't drop raw gestures.
+                    cameraOffDebounceJob = serviceCoroutineScope.launch(Dispatchers.IO) {
+                        delay(350L)
+                        if (LibrePodsAccessibilityService.isCameraOpen.value) return@launch
+                        Log.d(TAG, "Camera is closed")
+                        devices.value.values.filterIsInstance<AppleDevice>().forEach { dev ->
+                            runCatching { dev.updateCameraRawGestures(false) }
+                                .onFailure { Log.w(TAG, "Failed to disable camera raw gestures", it) }
+                        }
+                    }
                 }
             }
         }
@@ -731,7 +747,8 @@ class LibrePodsService: Service() {
         serviceCoroutineScope.launch(Dispatchers.IO) {
             device.events.collect { event ->
                 if (event is me.kavishdevar.librepods.core.bluetooth.aacp.types.AppleEvent.StemPress) {
-                    val cameraOpen = LibrePodsAccessibilityService.isCameraOpen.value
+                    val cameraOpen = LibrePodsAccessibilityService.isCameraOpen.value ||
+                        (LibrePodsAccessibilityService.instance.value?.isForegroundCameraActive() == true)
                     val cameraAction = device.settings.value.cameraAction
                     Log.d(TAG, "StemPress: ${event.pressType} on ${event.bud} (cameraOpen=$cameraOpen, cameraAction=$cameraAction)")
                     if (cameraOpen && cameraAction != null && event.pressType == cameraAction) {
@@ -744,19 +761,29 @@ class LibrePodsService: Service() {
 
     private fun triggerCameraShutter() {
         serviceCoroutineScope.launch(Dispatchers.IO) {
+            // 1) Try direct Accessibility shutter button click first (<15ms, works across ColorOS/OPPO/
+            //    OnePlus/Google/Samsung cameras for both photo & video without altering system volume).
+            val acc = LibrePodsAccessibilityService.instance.value
+            val clicked = runCatching { acc?.triggerCameraShutterFallback() == true }.getOrDefault(false)
+            if (clicked) {
+                Log.i(TAG, "Camera shutter triggered via AccessibilityService shutter button")
+                return@launch
+            }
+            // 2) Fallback via PrivilegedShell keyevent: OPPO/OnePlus/ColorOS cameras ignore KEYCODE_CAMERA (27)
+            //    but always capture on KEYCODE_VOLUME_UP (24); use KEYCODE_CAMERA on other cameras first.
+            val camPkg = runCatching { acc?.currentCameraPackage() }.getOrNull().orEmpty()
+            val preferVolumeShutter = camPkg.contains("oplus", ignoreCase = true) ||
+                camPkg.contains("oppo", ignoreCase = true) ||
+                camPkg.contains("oneplus", ignoreCase = true)
+            val keyCode = if (preferVolumeShutter) "24" else "27"
             val shellRes = me.kavishdevar.librepods.core.privileged.PrivilegedShell.execArgs(
-                arrayOf("input", "keyevent", "27"),
+                arrayOf("input", "keyevent", keyCode),
                 timeoutMs = 2_500L
             )
             if (shellRes.isSuccess) {
-                Log.i(TAG, "Camera shutter triggered via PrivilegedShell (${shellRes.backend}, KEYCODE_CAMERA)")
-                return@launch
-            }
-            val clicked = LibrePodsAccessibilityService.instance.value?.triggerCameraShutterFallback() == true
-            if (clicked) {
-                Log.i(TAG, "Camera shutter triggered via AccessibilityService fallback")
+                Log.i(TAG, "Camera shutter triggered via PrivilegedShell (${shellRes.backend}, keyevent=$keyCode, pkg=$camPkg)")
             } else {
-                Log.w(TAG, "Camera shutter failed (backend=${shellRes.backend}, exit=${shellRes.exitCode}, accessibility fallback=false)")
+                Log.w(TAG, "Camera shutter failed (backend=${shellRes.backend}, exit=${shellRes.exitCode}, accessibility=false)")
             }
         }
     }
@@ -1540,10 +1567,18 @@ class LibrePodsService: Service() {
                     runCatching { device.restoreAutomaticControls() }
                         .onFailure { Log.w(TAG, "Failed to restore automatic controls", it) }
                     runCatching {
-                        device.updateCameraRawGestures(
-                            LibrePodsAccessibilityService.isCameraOpen.value,
-                            force = true
-                        )
+                        val camOpen = LibrePodsAccessibilityService.isCameraOpen.value
+                        device.updateCameraRawGestures(camOpen, force = true)
+                        if (camOpen) {
+                            serviceCoroutineScope.launch(Dispatchers.IO) {
+                                delay(1_200L)
+                                if (device.connectionState.value == ConnectionState.CONNECTED &&
+                                    LibrePodsAccessibilityService.isCameraOpen.value
+                                ) {
+                                    runCatching { device.updateCameraRawGestures(true, force = true) }
+                                }
+                            }
+                        }
                     }.onFailure { Log.w(TAG, "Failed to sync camera raw gestures on connect", it) }
                     } else if (previousConnectionState == ConnectionState.CONNECTED && state != ConnectionState.CONNECTED) {
                         val began = linkStartedAt.remove(device.macAddress)
@@ -1578,36 +1613,39 @@ class LibrePodsService: Service() {
             val suppressAutoConnectUntil = reconnectBlock(device.macAddress)
             var nextAttemptAt = 0L
             var consecutiveFailures = 0
-            combine(
-                device.connectionState,
-                device.settings.map { it.alwaysConnectWhenAccessoryDisconnected }.distinctUntilChanged(),
-                device.state.map { it.lastDisconnected }.distinctUntilChanged(),
-                suppressAutoConnectUntil
-            ) { connection, enabled, disconnectedAt, suppressedUntil ->
-                if (enabled && connection == ConnectionState.AVAILABLE) {
-                    maxOf(disconnectedAt + device.reconnectDelayMs(disconnectedAt), suppressedUntil)
-                } else null
-            }.distinctUntilChanged().collectLatest { allowedAt ->
-                if (allowedAt == null) {
-                    if (device.connectionState.value == ConnectionState.CONNECTED) {
-                        consecutiveFailures = 0
-                    }
-                    return@collectLatest
-                }
-                while (isActive) {
-                    val waitMs = maxOf(allowedAt, nextAttemptAt) - System.currentTimeMillis()
-                    if (waitMs > 0L) delay(waitMs)
-                    val now = System.currentTimeMillis()
-                    if (!isActive || !device.settings.value.alwaysConnectWhenAccessoryDisconnected ||
-                        outOfEarA2dpBlocked.contains(device.macAddress) ||
-                        now < suppressAutoConnectUntil.value || now < allowedAt ||
-                        device.connectionState.value != ConnectionState.AVAILABLE
-                    ) return@collectLatest
+            var connectJob: Job? = null
 
-                    val connected = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        if (device.settings.value.alwaysConnectWhenAccessoryDisconnected &&
-                            System.currentTimeMillis() >= suppressAutoConnectUntil.value
-                        ) {
+            fun launchAutoConnect(allowedAt: Long) {
+                if (connectJob?.isActive == true) return
+                connectJob = serviceCoroutineScope.launch(Dispatchers.IO) {
+                    try {
+                        while (isActive) {
+                            val waitMs = maxOf(allowedAt, nextAttemptAt) - System.currentTimeMillis()
+                            if (waitMs > 0L) delay(waitMs)
+                            val now = System.currentTimeMillis()
+                            val connState = device.connectionState.value
+                            if (!isActive ||
+                                !device.settings.value.alwaysConnectWhenAccessoryDisconnected ||
+                                outOfEarA2dpBlocked.contains(device.macAddress) ||
+                                now < suppressAutoConnectUntil.value ||
+                                connState == ConnectionState.CONNECTED
+                            ) {
+                                if (connState == ConnectionState.CONNECTED) consecutiveFailures = 0
+                                return@launch
+                            }
+                            // Wait briefly if another connect attempt is already in flight instead of cancelling.
+                            if (connState == ConnectionState.CONNECTING) {
+                                delay(400L)
+                                continue
+                            }
+                            if (connState != ConnectionState.AVAILABLE) {
+                                // In crowded BLE environments a brief RF drop can flicker DISCONNECTED;
+                                // give it a short grace window before aborting an active retry sequence.
+                                if (consecutiveFailures == 0) return@launch
+                                delay(600L)
+                                if (device.connectionState.value != ConnectionState.AVAILABLE) return@launch
+                            }
+
                             Log.i(TAG, "Auto-connect: available AirPods, requesting AACP + Audio (attempt=${consecutiveFailures + 1})")
                             // On retries (or when Classic ACL isn't up yet), nudge Classic Audio
                             // profiles first so the phone initiates the ACL before L2CAP AACP.
@@ -1617,7 +1655,7 @@ class LibrePodsService: Service() {
                                 delay(500L)
                             }
                             val ok = device.connectIfAvailable()
-                            if (ok) {
+                            if (ok || device.connectionState.value == ConnectionState.CONNECTED) {
                                 // Ensure Classic A2DP + HFP audio profiles are also connected so
                                 // audio routes cleanly and Android does not drop the idle ACL link.
                                 runCatching { device.enableAudio() }
@@ -1627,24 +1665,54 @@ class LibrePodsService: Service() {
                                     Log.i(TAG, "Auto-connect: A2DP still disconnected after AACP; calling connectA2dp()")
                                     runCatching { device.connectA2dp() }
                                 }
+                                consecutiveFailures = 0
+                                return@launch
                             } else if (consecutiveFailures == 0) {
                                 // First AACP attempt failed — wake Classic BT ACL immediately for fast retry.
                                 runCatching { device.enableAudio() }
                                     .onFailure { Log.w(TAG, "Auto-connect: fallback enableAudio failed", it) }
                             }
-                            ok
-                        } else {
-                            false
+
+                            consecutiveFailures++
+                            val retryDelay = when (consecutiveFailures) {
+                                1 -> 1_200L
+                                2 -> 2_500L
+                                else -> 4_000L
+                            }
+                            nextAttemptAt = System.currentTimeMillis() + retryDelay
+                        }
+                    } finally {
+                        if (device.connectionState.value == ConnectionState.CONNECTED) {
+                            consecutiveFailures = 0
                         }
                     }
-                    if (connected || device.connectionState.value == ConnectionState.CONNECTED) {
+                }
+            }
+
+            combine(
+                device.connectionState,
+                device.settings.map { it.alwaysConnectWhenAccessoryDisconnected }.distinctUntilChanged(),
+                device.state.map { it.lastDisconnected }.distinctUntilChanged(),
+                suppressAutoConnectUntil
+            ) { connection, enabled, disconnectedAt, suppressedUntil ->
+                Triple(connection, enabled, maxOf(disconnectedAt + device.reconnectDelayMs(disconnectedAt), suppressedUntil))
+            }.distinctUntilChanged().collect { (connection, enabled, allowedAt) ->
+                if (!enabled || outOfEarA2dpBlocked.contains(device.macAddress)) {
+                    connectJob?.cancel()
+                    connectJob = null
+                    return@collect
+                }
+                when (connection) {
+                    ConnectionState.CONNECTED -> {
                         consecutiveFailures = 0
-                        return@collectLatest
                     }
-                    consecutiveFailures++
-                    val retryDelay = if (consecutiveFailures == 1) 1_500L else 4_000L
-                    nextAttemptAt = System.currentTimeMillis() + retryDelay
-                    if (device.connectionState.value != ConnectionState.AVAILABLE) return@collectLatest
+                    ConnectionState.AVAILABLE -> {
+                        launchAutoConnect(allowedAt)
+                    }
+                    // Never cancel an in-flight connectJob when connectionState moves AVAILABLE -> CONNECTING!
+                    ConnectionState.CONNECTING,
+                    ConnectionState.DISCONNECTING,
+                    ConnectionState.DISCONNECTED -> Unit
                 }
             }
         }
@@ -1842,6 +1910,8 @@ class LibrePodsService: Service() {
                 me.kavishdevar.librepods.core.bluetooth.ble.BudPopupSession()
             }
             var lastHandled = 0L
+            var lastPopupShownAt = 0L
+            var closedSinceMs = 0L
             var pendingLidOpenForBattery = false
             var shownInCurrentOpen = false
             var previous = device.state.value.copy(caseLidOpen = false)
@@ -1853,14 +1923,23 @@ class LibrePodsService: Service() {
                     val closed = old.caseLidOpen && !state.caseLidOpen
                     val inEar = state.componentState.any { it.status == ComponentStatus.IN_EAR }
                     val now = android.os.SystemClock.elapsedRealtime()
-                    val bleSilentOver3s = lastHandled > 0L && (now - lastHandled) > 3_000L
-                    // Reset one-shot popup lock whenever the lid actually closed OR BLE has been
-                    // silent for >3s (AirPods often stop advertising on lid close without emitting
-                    // caseLidOpen=false, which otherwise left shownInCurrentOpen stuck at true!).
-                    if (bleSilentOver3s || (closed && !state.caseLidOpen)) {
+
+                    if (closed) {
+                        if (closedSinceMs == 0L) closedSinceMs = now
+                    } else if (state.caseLidOpen) {
+                        closedSinceMs = 0L
+                    }
+
+                    // Only treat BLE as genuinely silent after 7.5s (crowded BLE rooms easily see 3-5s gaps),
+                    // or when the lid has remained closed for >= 3.5s. This prevents false open->closed->open
+                    // loops from reopening the popup repeatedly!
+                    val bleSilentLongEnough = lastHandled > 0L && (now - lastHandled) >= 7_500L
+                    val lidClosedLongEnough = !state.caseLidOpen && closedSinceMs > 0L && (now - closedSinceMs) >= 3_500L
+                    if (bleSilentLongEnough || lidClosedLongEnough) {
                         shownInCurrentOpen = false
                         pendingLidOpenForBattery = false
                     }
+
                     val inCase = state.componentState.any { it.status == ComponentStatus.IN_CASE }
                     if (inCase) {
                         outOfEarA2dpBlocked.remove(device.macAddress)
@@ -1870,14 +1949,16 @@ class LibrePodsService: Service() {
                         outOfEarA2dpBlocked.remove(device.macAddress)
                         reconnectBlock(device.macAddress).value = 0L
                     } else if (!outOfEarA2dpBlocked.contains(device.macAddress) &&
-                        (opened || (seen > lastHandled && bleSilentOver3s))
+                        (opened || (seen > lastHandled && bleSilentLongEnough))
                     ) {
                         reconnectBlock(device.macAddress).value = 0L
                     }
                     val ours = ownsPopup(device)
                     if (inEar) {
                         session.inEar(seen)
-                        lastHandled = seen
+                        lastHandled = maxOf(lastHandled, seen)
+                        lastPopupShownAt = 0L
+                        closedSinceMs = 0L
                         pendingLidOpenForBattery = false
                         shownInCurrentOpen = false
                         if (ours && proximityCardWindow.isVisible) {
@@ -1897,11 +1978,11 @@ class LibrePodsService: Service() {
                     if (unpairedCardShown) return@collect
                     val budEnteredCase = hasBudInCase(device, state) && !hasBudInCase(device, old)
                     if (!canShowPopupData && !(ours && proximityCardWindow.isVisible)) {
-                        if (!shownInCurrentOpen && (opened || (seen > lastHandled && seen > 0L && now - seen < 3_000L))) {
+                        if (!shownInCurrentOpen && (opened || (seen > lastHandled && seen > 0L && now - seen < 7_500L))) {
                             pendingLidOpenForBattery = true
                         }
-                        // Keep dismissal timer alive on ongoing packets, but do not consume a fresh
-                        // open session before valid bud battery levels and at least one bud in case.
+                        // Keep dismissal timer and lastHandled fresh on ongoing packets, but do not
+                        // consume a fresh open session before valid bud battery levels and a bud in case.
                         if ((shownInCurrentOpen || session.isDismissed(now)) && seen > lastHandled) {
                             session.receive(seen, now)
                             lastHandled = seen
@@ -1919,16 +2000,22 @@ class LibrePodsService: Service() {
                         isNew
                     } else false
 
-                    // Trigger ONCE per open-lid session (either via fresh BLE after >3s silence, or
+                    // Hard anti-loop guard: never re-trigger within 10s unless there was genuine BLE silence.
+                    val inReopenCooldown = lastPopupShownAt > 0L &&
+                        (now - lastPopupShownAt) in 0L until 10_000L &&
+                        !bleSilentLongEnough
+
+                    // Trigger ONCE per open-lid session (either via fresh BLE after >7.5s silence, or
                     // via lid-open / bud-placed-in-case / delayed-battery). Works identically and
                     // instantaneously for BOTH ColorOS and non-ColorOS bottom popups!
                     val stateTrigger = (opened || budEnteredCase || pendingLidOpenForBattery) &&
                         !session.isDismissed(now) &&
-                        (state.caseLidOpen || (seen > 0L && now - seen < 3_000L))
+                        (state.caseLidOpen || (seen > 0L && now - seen < 7_500L))
 
-                    if (!shownInCurrentOpen && (newBleSession || stateTrigger) && (!proximityCardWindow.isVisible || ours)) {
+                    if (!shownInCurrentOpen && !inReopenCooldown && (newBleSession || stateTrigger) && (!proximityCardWindow.isVisible || ours)) {
                         pendingLidOpenForBattery = false
                         shownInCurrentOpen = true
+                        lastPopupShownAt = now
                         if (colorOsEnabled) {
                             showProximityCard(device, state)
                         } else {
@@ -1938,7 +2025,7 @@ class LibrePodsService: Service() {
                         scheduleProximityCardClose(device)
                     }
                     if (!ownsPopup(device) || !proximityCardWindow.isVisible) return@collect
-                    val closeDelay = session.remaining(now).takeIf { it > 0L } ?: 3_000L
+                    val closeDelay = maxOf(session.remaining(now), 5_500L)
                     lidCloseJob?.cancel()
                     lidCloseJob = serviceCoroutineScope.launch(Dispatchers.Main.immediate) {
                         delay(closeDelay)
@@ -1946,7 +2033,7 @@ class LibrePodsService: Service() {
                             device.budSignalElapsedMs.value == seen &&
                             !device.state.value.caseLidOpen
                         ) {
-                            Log.i(TAG, "No AirPod BLE signal for 3s and lid closed, closing popup")
+                            Log.i(TAG, "No AirPod BLE signal for ${closeDelay}ms and lid closed, closing popup")
                             shownInCurrentOpen = false
                             proximityCardWindow.close(lidClosed = true)
                         }
